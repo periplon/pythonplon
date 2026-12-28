@@ -1,0 +1,48 @@
+/// Shared guard-hook helpers used by the host bridges. Every impure host
+/// operation asks `pythonplon.ports.HostGuard` first and turns a `Deny`
+/// decision into a Python `PermissionError`.
+namespace pythonplon.domain
+
+/// Bound a guard target so audit records and error messages stay small.
+pub fn guard_target(s: str) -> str {
+    if s.len() > 512 && s.is_char_boundary(512) { s[0..512].clone() } else { s.clone() }
+}
+
+/// Ask the host guard. `None` means allowed; `Some(reason)` means denied.
+pub fn guard_denial_reason(op: str, target: str, detail: str) -> Option<str> needs { pythonplon.ports.HostGuard } {
+    let req = pythonplon.ports.GuardRequest { op: op.clone(), target: guard_target(target.clone()), detail: guard_target(detail.clone()) }
+    match pythonplon.ports.HostGuard.check(req) {
+        .Allow => .None
+        .Deny { reason } => .Some(reason.clone())
+    }
+}
+
+/// Denial as a ready Python `PermissionError`.
+pub fn guard_denial(op: str, target: str, detail: str) -> Option<PyErr> needs { pythonplon.ports.HostGuard } {
+    if guard_denial_reason(op.clone(), target.clone(), detail) is .Some(reason) {
+        .Some(make_err(CLS_PERMISSION_ERROR, "Permission denied: ${op} ${guard_target(target)} (${reason})"))
+    } else {
+        .None
+    }
+}
+
+/// Denial for filesystem operations: an `IoError` with kind `Denied`, which
+/// `host_io_error` maps to `PermissionError` with `errno` 13 and `filename`.
+pub fn guard_io_denial(op: str, target: str) -> Option<std.sys.IoError> needs { pythonplon.ports.HostGuard } {
+    if guard_denial_reason(op, target.clone(), "".clone()) is .Some(_reason) {
+        .Some(std.sys.io(.Denied, target.clone()))
+    } else {
+        .None
+    }
+}
+
+pub fn socket_addr_text(addr: std.sys.SocketAddr) -> str {
+    match addr {
+        .V4 { ip, port } => "${ip.text()}:${port}",
+        .V6 { ip, port, .. } => "[${ip.text()}]:${port}",
+    }
+}
+
+pub fn join_argv(argv: Vec<str>) -> str {
+    std.text.join(argv, " ")
+}

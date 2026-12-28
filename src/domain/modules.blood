@@ -10,7 +10,7 @@ fn mod_fn(mut attrs: Vec<(u32, Value)>, mut vm: Vm, name: str, id: BuiltinId) {
     mod_attr(mut attrs, mut vm, name, .Builtin(id))
 }
 
-pub fn import_module(prog: Program, mut vm: Vm, name: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn import_module(prog: Program, mut vm: Vm, name: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     import_module_scoped(prog, mut vm, name, 0, "")?
 }
 
@@ -49,7 +49,7 @@ fn find_loaded_module(vm: Vm, name: str) -> Option<Value> {
     .None
 }
 
-fn register_loaded(prog: Program, mut vm: Vm, name: str, v: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
+fn register_loaded(prog: Program, mut vm: Vm, name: str, v: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
     if vm.sys_modules is .Dict(did) {
         let k = new_str(mut vm, name)
         dict_set(prog, mut vm, did, k, v) catch { PyErr { .. } => return false }
@@ -57,7 +57,7 @@ fn register_loaded(prog: Program, mut vm: Vm, name: str, v: Value) -> bool needs
     true
 }
 
-fn unregister_loaded(prog: Program, mut vm: Vm, name: str) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
+fn unregister_loaded(prog: Program, mut vm: Vm, name: str) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
     if vm.sys_modules is .Dict(did) {
         let k = new_str(mut vm, name)
         return dict_delete(prog, mut vm, did, k) catch { PyErr { .. } => false }
@@ -79,7 +79,7 @@ fn env_lookup_sym(vm: Vm, env: u32, sym: u32) -> Option<Value> {
     .None
 }
 
-pub fn import_module_scoped(prog: Program, mut vm: Vm, name: str, level: u32, package: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn import_module_scoped(prog: Program, mut vm: Vm, name: str, level: u32, package: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let full = if level > 0 { resolve_relative_name(name, level, package) } else { name.clone() }
     if full.len() == 0 {
         fail make_err(CLS_IMPORT_ERROR, "attempted relative import with no known parent package")
@@ -113,12 +113,12 @@ pub fn import_module_scoped(prog: Program, mut vm: Vm, name: str, level: u32, pa
     fail make_err(CLS_MODULE_NOT_FOUND_ERROR, "No module named '${full}'")
 }
 
-fn finish_builtin(prog: Program, mut vm: Vm, name: str, v: Value) -> Value  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
+fn finish_builtin(prog: Program, mut vm: Vm, name: str, v: Value) -> Value  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
     let _ = register_loaded(prog, mut vm, name, v)
     v
 }
 
-fn load_program_module(prog: Program, mut vm: Vm, idx: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn load_program_module(prog: Program, mut vm: Vm, idx: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let name = prog.mod_infos[idx.to_u64()].name.clone()
     let path = prog.mod_infos[idx.to_u64()].path.clone()
     let is_pkg = prog.mod_infos[idx.to_u64()].is_pkg
@@ -178,7 +178,7 @@ fn load_program_module(prog: Program, mut vm: Vm, idx: u32) -> Value needs {std.
 }
 
 /// Names exported by a module for `from mod import *`.
-pub fn module_star_names(prog: Program, mut vm: Vm, m: Value) -> Vec<(u32, Value)> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn module_star_names(prog: Program, mut vm: Vm, m: Value) -> Vec<(u32, Value)> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let result: Vec<(u32, Value)> = Vec.new()
     let mid = match m { .Module(id) => id, _ => { fail make_err(CLS_TYPE_ERROR, "module expected") } }
     let menv = vm.modules[mid.to_u64()].env
@@ -240,7 +240,7 @@ pub fn current_package(mut vm: Vm, env: u32) -> str {
     ""
 }
 
-pub fn from_import_attr(prog: Program, mut vm: Vm, m: Value, modname: str, nm: str, level: u32, pkg: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn from_import_attr(prog: Program, mut vm: Vm, m: Value, modname: str, nm: str, level: u32, pkg: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let sym = vm_intern(mut vm, nm.clone())
     let got: Option<Value> = try {
         .Some(get_attr(prog, mut vm, m, sym)?)
@@ -264,14 +264,14 @@ pub fn from_import_attr(prog: Program, mut vm: Vm, m: Value, modname: str, nm: s
     fail make_err(CLS_IMPORT_ERROR, "cannot import name '${nm}' from '${disp}'")
 }
 
-pub fn register_main_module(prog: Program, mut vm: Vm, filename: str)  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
+pub fn register_main_module(prog: Program, mut vm: Vm, filename: str)  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
     let mid = vm.modules.len().to_u32()
     vm.modules.push(ModuleObj { name: "__main__", attrs: Vec.new(), env: 0, path: filename.clone(), ok: true })
     let v = Value.Module(mid)
     let _ = register_loaded(prog, mut vm, "__main__", v)
 }
 
-pub fn do_import_builtin(prog: Program, mut vm: Vm, name: str, fromlist: Vec<str>, level: u32, package: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn do_import_builtin(prog: Program, mut vm: Vm, name: str, fromlist: Vec<str>, level: u32, package: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if fromlist.len() > 0 {
         let full = import_module_scoped(prog, mut vm, name.clone(), level, package)?
         let base = if level > 0 { resolve_relative_name(name.clone(), level, package) } else { name.clone() }
@@ -302,7 +302,7 @@ pub fn new_instance_attrs_pub(mut vm: Vm, class: u32, move attrs: Vec<(u32, Valu
     push_instance_attrs(mut vm, class, move attrs)
 }
 
-fn build_builtins_module(prog: Program, mut vm: Vm) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn build_builtins_module(prog: Program, mut vm: Vm) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let attrs: Vec<(u32, Value)> = Vec.new()
     let n_syms = vm.symbols.len()
     for i in 0..n_syms {

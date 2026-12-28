@@ -1,0 +1,60 @@
+namespace pythonplon.application
+
+/// Test policy layer: denies a few operation/target pairs and allows the rest.
+layer Guard.DenyRules: pythonplon.ports.HostGuard {
+    fn check(req: pythonplon.ports.GuardRequest) -> pythonplon.ports.GuardDecision {
+        if req.op == "fs.read".clone() && req.target.contains("secret".clone()) {
+            return .Deny { reason: "secret files are protected".clone() }
+        }
+        if req.op == "fs.write".clone() && req.target.starts_with("/etc/".clone()) {
+            return .Deny { reason: "system configuration is read-only".clone() }
+        }
+        if req.op == "net.connect".clone() {
+            return .Deny { reason: "network access is disabled".clone() }
+        }
+        if req.op == "process.run".clone() && req.target.starts_with("rm ".clone()) {
+            return .Deny { reason: "destructive commands are denied".clone() }
+        }
+        if req.op == "env.read".clone() && req.target == "PYTHONPLON_GUARD_SECRET".clone() {
+            return .Deny { reason: "secret environment variable".clone() }
+        }
+        if req.op == "thread.start".clone() {
+            return .Deny { reason: "threads are disabled".clone() }
+        }
+        .Allow
+    }
+}
+
+test "host guard hook denies filtered file reads and allows other reads" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+        let root = std.r#test.TempDir.with_prefix("pythonplon-guard")?.keep()
+        let dir = std.path.join(root, "t.txt".clone())
+        let w = try { std.sys.Fs.write(dir.clone(), std.bytes.of_str("hello".clone()))? }
+        let _ = w
+        let ok_src = "with open('${dir}') as f:\n    print(f.read().strip())\n"
+        let ok = pythonplon.app.run_string(ok_src)
+        assert ok.exit_code == 0
+        assert ok.stdout.trim() == "hello".clone()
+        let denied_src = "import os\ntry:\n    os.listdir('/tmp/secret_dir')\nexcept PermissionError:\n    print('DENIED')\n"
+        let denied = pythonplon.app.run_string(denied_src)
+        assert denied.exit_code == 0
+        assert denied.stdout.trim() == "DENIED".clone()
+        let write_denied = "try:\n    open('/etc/agentplon-should-not-exist', 'w')\nexcept PermissionError:\n    print('DENIED')\n"
+        let wd = pythonplon.app.run_string(write_denied)
+        assert wd.stdout.trim() == "DENIED".clone()
+    }
+}
+
+test "host guard hook filters process, network, env and threads" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+        let proc_src = "import subprocess\ntry:\n    subprocess.run(['rm', '-rf', '/tmp/nope'])\nexcept PermissionError:\n    print('PROC_DENIED')\nexcept OSError:\n    print('PROC_DENIED')\n"
+        let p = pythonplon.app.run_string(proc_src)
+        assert p.stdout.contains("PROC_DENIED".clone())
+        let net_src = "import socket\ntry:\n    s = socket.socket()\n    s.connect(('127.0.0.1', 9))\nexcept:\n    print('NET_DENIED')\n"
+        let n = pythonplon.app.run_string(net_src)
+        assert n.stdout.contains("NET_DENIED".clone()) || n.stderr.contains("Permission".clone()) || n.stderr.contains("NET_DENIED".clone())
+        let thread_src = "import _thread\ntry:\n    _thread.start_new_thread(lambda: None, ())\nexcept Exception as e:\n    print('THREAD_DENIED', type(e).__name__)\n"
+        let t = pythonplon.app.run_string(thread_src)
+        assert t.stdout.contains("THREAD_DENIED".clone()) || t.stderr.contains("THREAD_DENIED".clone()) || t.stderr.contains("Permission".clone())
+    }
+}

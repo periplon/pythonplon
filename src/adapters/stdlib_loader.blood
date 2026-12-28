@@ -9,7 +9,7 @@ fn join_path(a: str, b: str) -> str {
     "${a}/${b}"
 }
 
-fn find_module_file(roots: Vec<str>, name: str) -> Option<(str, bool, bool)> needs { std.sys.Fs } {
+fn find_module_file(roots: Vec<str>, name: str) -> Option<(str, bool, bool)> needs { std.sys.Fs, pythonplon.ports.HostGuard } {
     let rel = if name == "_collections_impl" { "collections" } else { name.replace(".", "/") }
     let ri: u64 = 0
     let n_roots = roots.len()
@@ -82,7 +82,7 @@ fn enqueue_block_imports(mut prog: pythonplon.domain.Program, block: pythonplon.
     }
 }
 
-pub fn load_module_tree(mut prog: pythonplon.domain.Program, roots: Vec<str>) needs { std.sys.Fs } {
+pub fn load_module_tree(mut prog: pythonplon.domain.Program, roots: Vec<str>) needs { std.sys.Fs, pythonplon.ports.HostGuard } {
     let queue: Vec<str> = Vec.new()
     let queued: Map<str, bool> = Map.new()
     enqueue_block_imports(mut prog, prog.body, "", mut queue, mut queued, 0)

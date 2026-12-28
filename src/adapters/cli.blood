@@ -2,7 +2,7 @@
 /// `SourceLoader` port, runs it, and writes captured streams to stdio.
 namespace pythonplon.cli
 
-pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { std.sys.IoError } {
+pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { std.sys.IoError } {
     let raw: Vec<str> = Vec.with_capacity(4)
     let arg_i: u64 = 0
     while arg_i < 100000 {
@@ -122,7 +122,7 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
     run_loaded(mut prog, script, run_args, roots, needs_modules, dynamic, max_steps, timeout_ms)?
 }
 
-fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, load_mods: bool, dynamic: bool, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Threads } fails { std.sys.IoError } {
+fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, load_mods: bool, dynamic: bool, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { std.sys.IoError } {
     if load_mods {
         for r in roots.clone() {
             pythonplon.domain.program_add_path(mut prog, r.clone())
@@ -146,7 +146,7 @@ fn parent_dir(path: str) -> str {
     }
 }
 
-fn module_roots(script_dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+fn module_roots(script_dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, pythonplon.ports.HostGuard } {
     let roots: Vec<str> = Vec.new()
     if std.sys.Env.var("PYTHONPLON_PATH") is .Some(p) {
         for r in p.split(":") {

@@ -12,7 +12,7 @@ fn thread_spin() {
     while std.perf.now_ns() - t0 < 200000 {}
 }
 
-fn python_thread_entry(move job: HostThreadJob) -> u64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
+fn python_thread_entry(move job: HostThreadJob) -> u64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
     let vm = vm_take_blocking(job.holder)
     let task = vm.tuples.get_cloned(job.task_id) ?? Vec.new()
     if task.len() >= 2 {
@@ -40,10 +40,11 @@ fn python_thread_entry(move job: HostThreadJob) -> u64 needs {std.sys.Fs, std.sy
     0
 }
 
-pub fn host_thread_start(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random } fails { PyErr } {
+pub fn host_thread_start(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "thread_start expected callable") }
+    if guard_denial("thread.start".clone(), "thread".clone(), "spawn".clone()) is .Some(e) { fail e }
     let callargs: Vec<Value> = Vec.new()
     for i in 1..args.len() { callargs.push(args[i]) }
     let call_tuple = new_tuple(mut vm, move callargs)
@@ -71,7 +72,7 @@ pub fn host_thread_start(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
     }
 }
 
-pub fn host_thread_yield(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random } fails { PyErr } {
+pub fn host_thread_yield(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let ns: i64 = if args.len() > 0 { as_int(args[0]) ?? 0 } else { 0 }
@@ -100,7 +101,7 @@ pub fn host_thread_ident(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
     .Int(std.perf.thread_id().to_i64())
 }
 
-pub fn vm_thread_checkpoint(prog: Program, mut vm: Vm) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random } fails { PyErr } {
+pub fn vm_thread_checkpoint(prog: Program, mut vm: Vm) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, pythonplon.ports.HostGuard } fails { PyErr } {
     if vm.has_threads {
         vm.thread_quantum += 1
         if (vm.thread_quantum & 2047) == 0 {
@@ -359,7 +360,7 @@ fn func_is_mergeable(prog: Program, vm: Vm, fid: u32) -> bool {
     ext_block(prog, vm, f.body)
 }
 
-fn val_import(prog: Program, wvm: Vm, mut svm: Vm, v: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn val_import(prog: Program, wvm: Vm, mut svm: Vm, v: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     match v {
         .None | .Bool(_) | .Int(_) | .Float(_) => v,
         .Big(id) => {
@@ -417,7 +418,7 @@ fn val_import(prog: Program, wvm: Vm, mut svm: Vm, v: Value) -> Value needs { st
 
 fn new_complex_obj(re: f64, im: f64) -> ComplexObj { ComplexObj { re, im } }
 
-fn merge_scalar(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm, base_v: Value, work_v: Value, cur_v: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn merge_scalar(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm, base_v: Value, work_v: Value, cur_v: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if values_identical(base_v, work_v) { return cur_v }
     if base_v is .Int(b) && work_v is .Int(w) && cur_v is .Int(c) {
         return .Int(wrap_add(c, wrap_sub(w, b)))
@@ -431,7 +432,7 @@ fn merge_scalar(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm, base_v: Value, wor
     val_import(prog, wvm, mut svm, work_v)?
 }
 
-fn merge_lists(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn merge_lists(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let nbase = bvm.lists.len()
     for lid in 0..nbase {
         let bl = bvm.lists.get_cloned(lid) ?? Vec.new()
@@ -482,7 +483,7 @@ fn find_dict_val(vm: Vm, did: u64, key: Value) -> Option<(i64, Value)> {
     .None
 }
 
-fn merge_dicts(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn merge_dicts(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let nbase = bvm.dicts.len()
     for did in 0..nbase {
         let wentries = wvm.dicts.get_cloned(did) ?? Vec.new()
@@ -517,7 +518,7 @@ fn merge_dicts(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.s
     }
 }
 
-fn merge_sets(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn merge_sets(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let nbase = bvm.sets.len()
     for sid in 0..nbase {
         let wel = wvm.sets.get_cloned(sid) ?? Vec.new()
@@ -561,7 +562,7 @@ fn find_env_var(vm: Vm, env_id: u32, sym: u32) -> Option<i64> {
     .None
 }
 
-fn merge_envs(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn merge_envs(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let nbase = bvm.envs.len()
     for eid in 0..nbase {
         let bvars = bvm.envs[eid].vars.clone()
@@ -600,7 +601,7 @@ fn merge_envs(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sy
     }
 }
 
-fn merge_shared(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn merge_shared(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     merge_lists(prog, bvm, wvm, mut svm)?
     merge_dicts(prog, bvm, wvm, mut svm)?
     merge_sets(prog, bvm, wvm, mut svm)?
@@ -622,7 +623,7 @@ fn restore_shared_vm(mut vm: Vm) {
     vm_dispose_placeholder(move old_ph)
 }
 
-fn run_private_call(prog: Program, mut pvm: Vm, target: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> (u32, str, str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
+fn run_private_call(prog: Program, mut pvm: Vm, target: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> (u32, str, str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
     let mut_err_cls: u32 = 0
     let mut_err_msg = ""
     let res: Option<Value> = try {
@@ -639,7 +640,7 @@ fn run_private_call(prog: Program, mut pvm: Vm, target: Value, move args: Vec<Va
     (mut_err_cls, mut_err_msg, pvm.out.clone(), pvm.err_out.clone())
 }
 
-pub fn host_parallel_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn host_parallel_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = kwargs
     if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "parallel_call expected target and args") }
     let target = args[0]

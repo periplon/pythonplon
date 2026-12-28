@@ -15,7 +15,7 @@ fn is_iterator_value(v: Value) -> bool {
     v is .Iter(_)
 }
 
-pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     match v {
         .Iter(_) => v,
         .Gen(gid) => {
@@ -96,7 +96,7 @@ pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value needs {std.sys.Fs, 
     }
 }
 
-fn gen_next_step(prog: Program, mut vm: Vm, gid: u32) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn gen_next_step(prog: Program, mut vm: Vm, gid: u32) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let res: GenOutcome = gen_resume(prog, mut vm, gid, .Next, .None, PyErr {})?
     if res is .Yielded(v) { return .Some(v) }
     if res is .Returned(rv) {
@@ -106,7 +106,7 @@ fn gen_next_step(prog: Program, mut vm: Vm, gid: u32) -> Option<Value> needs {st
     .None
 }
 
-pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if iter_val is .Instance(_) {
         if get_dunder(mut vm, iter_val, "__next__") is .Some(m) {
             let res: Option<Value> = try {
@@ -432,7 +432,7 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> need
 }
 
 /// Drains an iterable into a `Vec<Value>`.
-pub fn collect_iter(prog: Program, mut vm: Vm, v: Value) -> Vec<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn collect_iter(prog: Program, mut vm: Vm, v: Value) -> Vec<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let out: Vec<Value> = Vec.new()
     let it = py_iter(prog, mut vm, v)?
     let going = true

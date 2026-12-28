@@ -15,7 +15,7 @@ fn list_contents_to(mut vm: Vm, lid: u32, move items: Vec<Value>) {
     vm.lists[lid.to_u64()] = items
 }
 
-fn set_from_iterable(prog: Program, mut vm: Vm, iterable: Value) -> u32 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn set_from_iterable(prog: Program, mut vm: Vm, iterable: Value) -> u32 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let s = new_set_empty(mut vm)
     if s is .Set(sid) {
         let items = collect_iter(prog, mut vm, iterable)?
@@ -25,14 +25,14 @@ fn set_from_iterable(prog: Program, mut vm: Vm, iterable: Value) -> u32 needs {s
     0
 }
 
-fn set_membership(prog: Program, mut vm: Vm, other: Value, x: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn set_membership(prog: Program, mut vm: Vm, other: Value, x: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if setlike_id(vm, other) is .Some(oid) {
         return set_index(prog, mut vm, oid, x)? is .Some(_)
     }
     py_contains(prog, mut vm, other, x)?
 }
 
-pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if b is .IntFromBytes { return int_from_bytes_impl(prog, mut vm, args, kwargs)? }
     if b is .DictFromkeys {
         need_count("fromkeys", args, 1, 2)?
@@ -323,7 +323,7 @@ pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value
     }
 }
 
-fn list_method(prog: Program, mut vm: Vm, b: BuiltinId, lid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn list_method(prog: Program, mut vm: Vm, b: BuiltinId, lid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if b is .ListAppend {
         need_count("append", args, 2, 2)?
         vm.lists[lid.to_u64()].push(args[1])
@@ -421,7 +421,7 @@ fn list_method(prog: Program, mut vm: Vm, b: BuiltinId, lid: u32, args: Vec<Valu
     fail make_err(CLS_RUNTIME_ERROR, "list method not implemented")
 }
 
-fn list_index_impl(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn list_index_impl(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     need_count("index", args, 2, 4)?
     let items = if is_list {
         match args[0] { .List(lid) => vm.lists.get_cloned(lid.to_u64()) ?? Vec.new(), _ => Vec.new() }
@@ -442,7 +442,7 @@ fn list_index_impl(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool) -
     fail make_err(CLS_VALUE_ERROR, "value is not in list")
 }
 
-fn count_in_seq(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool, id: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn count_in_seq(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool, id: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let items = if is_list {
         vm.lists.get_cloned(id.to_u64()) ?? Vec.new()
     } else {
@@ -455,7 +455,7 @@ fn count_in_seq(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool, id: 
     .Int(cnt)
 }
 
-fn tuple_method(prog: Program, mut vm: Vm, b: BuiltinId, tid: u32, args: Vec<Value>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn tuple_method(prog: Program, mut vm: Vm, b: BuiltinId, tid: u32, args: Vec<Value>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if b is .TupleIndex {
         return list_index_impl(prog, mut vm, args, false)?
     }
@@ -466,7 +466,7 @@ fn tuple_method(prog: Program, mut vm: Vm, b: BuiltinId, tid: u32, args: Vec<Val
     fail make_err(CLS_RUNTIME_ERROR, "tuple method not implemented")
 }
 
-fn dict_method(prog: Program, mut vm: Vm, b: BuiltinId, did: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn dict_method(prog: Program, mut vm: Vm, b: BuiltinId, did: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if b is .DictGet {
         need_count("get", args, 2, 3)?
         let default: Value = if args.len() == 3 { args[2] } else { .None }
@@ -561,7 +561,7 @@ fn dict_method(prog: Program, mut vm: Vm, b: BuiltinId, did: u32, args: Vec<Valu
     }
 }
 
-fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = kwargs
     let recv0 = args[0]
     let is_frozen = recv0 is .Instance(_)
@@ -695,7 +695,7 @@ fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<
     fail make_err(CLS_RUNTIME_ERROR, "set method not implemented")
 }
 
-fn int_from_bytes_impl(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn int_from_bytes_impl(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if args.len() < 1 || args.len() > 3 { fail make_err(CLS_TYPE_ERROR, "from_bytes() takes 1 to 3 arguments") }
     let bid = match byteslike_id(vm, args[0]) {
         .Some(id) => id,
@@ -805,7 +805,7 @@ fn int_to_bytes_signed(mut vm: Vm, recv: Value, args: Vec<Value>, kwargs: Vec<(u
 
 fn truthy_dummy() -> bool { false }
 
-fn int_to_bytes(prog: Program, mut vm: Vm, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn int_to_bytes(prog: Program, mut vm: Vm, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let len_v: Value = if args.len() >= 2 { args[1] }
         else if kw_lookup(vm, kwargs, "length") is .Some(lv) { lv }
         else { fail make_err(CLS_TYPE_ERROR, "to_bytes() missing required argument 'length'") }
@@ -822,7 +822,7 @@ fn int_to_bytes(prog: Program, mut vm: Vm, recv: Value, args: Vec<Value>, kwargs
     int_to_bytes_impl(mut vm, recv, full, kwargs)?
 }
 
-fn int_method(prog: Program, mut vm: Vm, b: BuiltinId, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn int_method(prog: Program, mut vm: Vm, b: BuiltinId, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let n = as_int(recv) ?? 0
     if b is .IntIndex { return .Int(n) }
     if b is .IntAsIntegerRatio {
@@ -849,7 +849,7 @@ fn int_method(prog: Program, mut vm: Vm, b: BuiltinId, recv: Value, args: Vec<Va
     fail make_err(CLS_RUNTIME_ERROR, "int method not implemented")
 }
 
-fn big_method(prog: Program, mut vm: Vm, b: BuiltinId, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn big_method(prog: Program, mut vm: Vm, b: BuiltinId, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let bid = match recv {
         .Big(id) => id,
         _ => 0,

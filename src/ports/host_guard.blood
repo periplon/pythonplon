@@ -1,0 +1,36 @@
+/// Port: policy hook consulted before every impure host operation performed
+/// on behalf of Python code (filesystem, sockets, processes, randomness,
+/// environment reads and OS threads). An embedding host replaces the default
+/// `Allow` layer with a policy layer to filter operations finely: the hook
+/// sees the operation kind, the target (path, host:port, command line,
+/// variable name, ...) and a short detail string, and answers Allow or Deny.
+namespace pythonplon.ports
+
+pub enum GuardDecision {
+    Allow
+    Deny { reason: str }
+}
+
+pub struct GuardRequest {
+    /// Operation class: `fs.read`, `fs.write`, `net.connect`, `net.listen`,
+    /// `net.send`, `net.recv`, `process.run`, `process.kill`, `env.read`,
+    /// `random.bytes`, `thread.start`, ...
+    pub op: str = ""
+    /// The resource the operation touches (path, address, command, name).
+    pub target: str = ""
+    /// Extra context (fd, size, ...); empty when not applicable.
+    pub detail: str = ""
+}
+
+/// `shareable` so layers over `std.sys.{Fs,Net,Process,Random}` can consult it.
+pub shareable service HostGuard default HostGuard.Allow {
+    fn check(req: GuardRequest) -> GuardDecision;
+}
+
+/// Default layer: allow every operation (embedding hosts opt in to filtering).
+pub layer HostGuard.Allow: HostGuard {
+    fn check(req: GuardRequest) -> GuardDecision {
+        let _ = req
+        GuardDecision.Allow
+    }
+}

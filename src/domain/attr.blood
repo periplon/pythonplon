@@ -21,7 +21,7 @@ pub fn ensure_hashable(vm: Vm, v: Value) -> () fails { PyErr } {
     }
 }
 
-fn dict_table_get_int(prog: Program, mut vm: Vm, did: u32, key: Value, n: i64, h: u64) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn dict_table_get_int(prog: Program, mut vm: Vm, did: u32, key: Value, n: i64, h: u64) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let nslots = vm.dict_index[did.to_u64()].len()
     if nslots == 0 { return .None }
     let mask = nslots - 1
@@ -42,7 +42,7 @@ fn dict_table_get_int(prog: Program, mut vm: Vm, did: u32, key: Value, n: i64, h
     .None
 }
 
-fn dict_table_get(prog: Program, mut vm: Vm, did: u32, key: Value, h: u64) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn dict_table_get(prog: Program, mut vm: Vm, did: u32, key: Value, h: u64) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let nslots = vm.dict_index[did.to_u64()].len()
     if nslots == 0 { return .None }
     let mask = nslots - 1
@@ -101,7 +101,7 @@ fn dict_table_insert_new(mut vm: Vm, did: u32) {
     vm.dict_index[did.to_u64()][mut_slot] = idx.to_u32()
 }
 
-pub fn dict_find(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn dict_find(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if key is .Int(n) {
         return dict_table_get_int(prog, mut vm, did, key, n, n.to_u64())?
     }
@@ -110,7 +110,7 @@ pub fn dict_find(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<u64>
     dict_table_get(prog, mut vm, did, key, h)?
 }
 
-pub fn dict_get_with_key(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn dict_get_with_key(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if key is .Int(n) {
         if (dict_table_get_int(prog, mut vm, did, key, n, n.to_u64())?) is .Some(i) {
             return .Some(vm.dicts[did.to_u64()][i].1)
@@ -124,14 +124,14 @@ pub fn dict_get_with_key(prog: Program, mut vm: Vm, did: u32, key: Value) -> Opt
     }
 }
 
-pub fn dict_get_int(prog: Program, mut vm: Vm, did: u32, n: i64) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn dict_get_int(prog: Program, mut vm: Vm, did: u32, n: i64) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if (dict_table_get_int(prog, mut vm, did, .Int(n), n, n.to_u64())?) is .Some(i) {
         return .Some(vm.dicts[did.to_u64()][i].1)
     }
     .None
 }
 
-pub fn dict_set(prog: Program, mut vm: Vm, did: u32, key: Value, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn dict_set(prog: Program, mut vm: Vm, did: u32, key: Value, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let mut_h: u64 = 0
     if key is .Int(n) {
         mut_h = n.to_u64()
@@ -159,7 +159,7 @@ fn dict_rebuild_index(mut vm: Vm, did: u32) {
     dict_table_rebuild(mut vm, did)
 }
 
-pub fn dict_delete(prog: Program, mut vm: Vm, did: u32, key: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn dict_delete(prog: Program, mut vm: Vm, did: u32, key: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let idx = dict_find(prog, mut vm, did, key)?
     if idx is .Some(i) {
         let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
@@ -181,7 +181,7 @@ pub fn dict_delete(prog: Program, mut vm: Vm, did: u32, key: Value) -> bool need
     }
 }
 
-pub fn set_index(prog: Program, mut vm: Vm, sid: u32, item: Value) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn set_index(prog: Program, mut vm: Vm, sid: u32, item: Value) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     ensure_hashable(vm, item)?
     let n = vm.sets[sid.to_u64()].len()
     for i in 0..n {
@@ -191,7 +191,7 @@ pub fn set_index(prog: Program, mut vm: Vm, sid: u32, item: Value) -> Option<u64
     .None
 }
 
-pub fn set_add(prog: Program, mut vm: Vm, sid: u32, item: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn set_add(prog: Program, mut vm: Vm, sid: u32, item: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if set_index(prog, mut vm, sid, item)? is .Some(_) {
         false
     } else {
@@ -408,7 +408,7 @@ fn unbound_builtin_method(cid: u32, name: str) -> Option<BuiltinId> {
     Option.None
 }
 
-pub fn attrs_to_dict_pub(prog: Program, mut vm: Vm, attrs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn attrs_to_dict_pub(prog: Program, mut vm: Vm, attrs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let d = new_dict_empty(mut vm)
     if d is .Dict(did) {
         for pair in attrs {
@@ -454,7 +454,7 @@ fn func_dict_attr(prog: Program, mut vm: Vm, obj: Value, fid: u32, name: str) ->
     .None
 }
 
-pub fn classmethod_get(prog: Program, mut vm: Vm, f: Value, cid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn classmethod_get(prog: Program, mut vm: Vm, f: Value, cid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if f is .Instance(did) {
         let dcls = inst_class(vm, did.to_u64())
         if lookup_class_attr(vm, dcls, "__get__") is .Some(getter) {
@@ -537,7 +537,7 @@ fn make_code_value(mut vm: Vm, fid: u32) -> Value {
     inst
 }
 
-pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if obj is .Module(mid) {
         if !sym_is(vm, name_sym, "__dict__") && !sym_is(vm, name_sym, "__class__") {
             let menv = vm.modules[mid.to_u64()].env
@@ -1210,7 +1210,7 @@ for pair in _iattrs_1 {
     }
 }
 
-pub fn set_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn set_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     match obj {
         .Instance(id) => {
             let cls = inst_class(vm, id.to_u64())
@@ -1318,7 +1318,7 @@ for pair in _iattrs_2 {
     }
 }
 
-pub fn del_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn del_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let name = sym_name(vm, name_sym)
     match obj {
         .Instance(id) => {
@@ -1456,7 +1456,7 @@ pub fn slice_bounds(vm: Vm, sid: u32, length: u64) -> (i64, i64, i64, u64) fails
 
 // ---- subscript -----------------------------------------------------------
 
-pub fn subscript_get(prog: Program, mut vm: Vm, obj: Value, key: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn subscript_get(prog: Program, mut vm: Vm, obj: Value, key: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if func_dict_fid(vm, obj) is .Some(fid) {
         let key_s = match key { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }
         for pair in vm.funcs[fid.to_u64()].attrs.clone() {
@@ -1705,7 +1705,7 @@ fn subscript_tuple(prog: Program, mut vm: Vm, tid: u32, key: Value) -> Value fai
     vm.tuples[tid.to_u64()][adj.to_u64()]
 }
 
-pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if func_dict_fid(vm, obj) is .Some(fid) {
         let key_s = match key { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }
         let sym = vm_intern(mut vm, key_s)
@@ -1811,7 +1811,7 @@ pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Val
     }
 }
 
-pub fn subscript_del(prog: Program, mut vm: Vm, obj: Value, key: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn subscript_del(prog: Program, mut vm: Vm, obj: Value, key: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if func_dict_fid(vm, obj) is .Some(fid) {
         let key_s = match key { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }
         let attrs = vm.funcs[fid.to_u64()].attrs.clone()
@@ -1909,7 +1909,7 @@ fn re_fast_kind_match(kind: u8, b: u8) -> bool {
     return !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
 }
 
-pub fn builtin_re_fast(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn builtin_re_fast(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 5 { fail make_err(CLS_TYPE_ERROR, "re_fast expected 5 arguments") }
@@ -2116,7 +2116,7 @@ pub fn re_groups_values(mut vm: Vm, spans: Value, text: Value) -> Value fails { 
     new_tuple(mut vm, move out)
 }
 
-pub fn builtin_re_groups(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn builtin_re_groups(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 2 { fail make_err(CLS_TYPE_ERROR, "re_groups expected 2 arguments") }
@@ -2170,7 +2170,7 @@ pub fn csv_row_value(mut vm: Vm, row: Value, lt: Value) -> Option<Value> {
     .Some(new_str_owned(mut vm, mut_out))
 }
 
-pub fn builtin_csv_row(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn builtin_csv_row(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 2 { fail make_err(CLS_TYPE_ERROR, "csv_row expected 2 arguments") }
@@ -2243,7 +2243,7 @@ pub fn csv_parse_unquoted(mut vm: Vm, text: Value, delim: Value, skipspace: bool
     .Some(new_list(mut vm, move rows))
 }
 
-pub fn builtin_csv_parse(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn builtin_csv_parse(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 3 { fail make_err(CLS_TYPE_ERROR, "csv_parse expected 3 arguments") }
@@ -2284,7 +2284,7 @@ pub fn csv_write_value(mut vm: Vm, file: Value, row: Value, lt: Value) -> Option
     .Some(.Int(n))
 }
 
-pub fn builtin_csv_write(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn builtin_csv_write(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 3 { fail make_err(CLS_TYPE_ERROR, "csv_write expected 3 arguments") }

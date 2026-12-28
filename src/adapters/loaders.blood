@@ -1,7 +1,7 @@
 /// Adapters implementing the `SourceLoader` port.
 namespace pythonplon.adapters.loaders
 
-pub layer SourceLoader.Live: pythonplon.ports.SourceLoader needs { std.sys.Fs } {
+pub layer SourceLoader.Live: pythonplon.ports.SourceLoader needs { std.sys.Fs, pythonplon.ports.HostGuard } {
     fn load(path: str) -> str fails { pythonplon.ports.LoadError } {
         let text = std.sys.Fs.read_text(path) catch {
             _ => fail pythonplon.ports.LoadError { path: path.clone(), detail: "cannot read file" }

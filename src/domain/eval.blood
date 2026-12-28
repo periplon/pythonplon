@@ -14,7 +14,7 @@ pub enum Flow {
 
 // ---- top-level execution -------------------------------------------------
 
-fn exec_block(prog: Program, mut vm: Vm, env: u32, block: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn exec_block(prog: Program, mut vm: Vm, env: u32, block: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let i: u64 = 0
     while i < block.len.to_u64() {
         let sid = prog.blocks[block.start.to_u64() + i]
@@ -35,7 +35,7 @@ fn exec_block(prog: Program, mut vm: Vm, env: u32, block: Block) -> Flow needs {
 }
 
 /// Runs a parsed program's module body in the global environment.
-pub fn exec_program(prog: Program, mut vm: Vm) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn exec_program(prog: Program, mut vm: Vm) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let f = exec_block(prog, mut vm, 0, prog.body)?
     match f {
         .Normal => f,
@@ -45,7 +45,7 @@ pub fn exec_program(prog: Program, mut vm: Vm) -> Flow needs {std.sys.Fs, std.sy
     }
 }
 
-fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if vm.has_threads { vm_thread_checkpoint(prog, mut vm)? }
     if vm.max_steps != 0 || vm.deadline_ns != 0 { vm_tick(mut vm)? }
     match prog.stmts[sid.to_u64()].kind {
@@ -284,7 +284,7 @@ fn block_docstring(prog: Program, block: Block) -> Option<str> {
     Option.None
 }
 
-fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Vec<Param>, body: Block, is_async: bool, first_line: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Vec<Param>, body: Block, is_async: bool, first_line: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     // Methods defined in a class body must not capture the class namespace.
     let cenv = env
     let mut_cenv = cenv
@@ -619,7 +619,7 @@ fn mro_strict_check(vm: Vm, cls: u32, bases_desc: str) -> () fails { PyErr } {
     }
 }
 
-fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u32>, keywords: Vec<CallArg>, body: Block, decorators: Vec<u32>) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u32>, keywords: Vec<CallArg>, body: Block, decorators: Vec<u32>) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let bases: Vec<u32> = Vec.new()
     let bases_desc: str = ""
     let raw_base_vals: Vec<Value> = Vec.new()
@@ -789,7 +789,7 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
     env_define(mut vm, env, name, final)
 }
 
-fn exec_while(prog: Program, mut vm: Vm, env: u32, cond: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn exec_while(prog: Program, mut vm: Vm, env: u32, cond: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let broke = false
     let going = true
     while going {
@@ -834,7 +834,7 @@ fn exec_while(prog: Program, mut vm: Vm, env: u32, cond: u32, body: Block, orels
     .Normal
 }
 
-fn exec_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn exec_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let iterable = eval_expr(prog, mut vm, env, iter_e)?
     let target_name = match prog.exprs[target.to_u64()].kind {
         .Name(sym) => sym,
@@ -933,7 +933,7 @@ fn exec_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body:
     .Normal
 }
 
-fn exec_try(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block, finalbody: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn exec_try(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block, finalbody: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let outcome: Flow = try {
         exec_try_inner(prog, mut vm, env, body, handlers, handler_blocks, orelse)?
     } catch {
@@ -952,7 +952,7 @@ fn exec_try(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Vec<Exce
     outcome
 }
 
-fn exec_try_inner(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn exec_try_inner(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let caught = false
     let f: Flow = try {
         exec_block(prog, mut vm, env, body)?
@@ -986,7 +986,7 @@ fn exc_match(mut vm: Vm, exc_cls: u32, typv: Value) -> bool fails { PyErr } {
     fail make_err(CLS_TYPE_ERROR, "catching classes that do not inherit from BaseException is not allowed")
 }
 
-fn handle_except(prog: Program, mut vm: Vm, env: u32, move e: PyErr, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn handle_except(prog: Program, mut vm: Vm, env: u32, move e: PyErr, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let inst = materialize_err(mut vm, e.clone())
     let exc_cls = class_of(vm, inst)
     for i in 0..handlers.len() {
@@ -1029,7 +1029,7 @@ fn special_method(mut vm: Vm, obj: Value, name: str) -> Option<Value> {
     }
 }
 
-fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64, body: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64, body: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if idx >= items.len() {
         return exec_block(prog, mut vm, env, body)?
     }
@@ -1069,7 +1069,7 @@ fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64
     flow_or_raise
 }
 
-fn exec_async_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn exec_async_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let iterable = eval_expr(prog, mut vm, env, iter_e)?
     let aiter = async_iter_make(prog, mut vm, iterable)?
     let broke = false
@@ -1095,7 +1095,7 @@ fn exec_async_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32,
     .Normal
 }
 
-fn exec_async_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64, body: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn exec_async_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64, body: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if idx >= items.len() {
         return exec_block(prog, mut vm, env, body)?
     }
@@ -1138,7 +1138,7 @@ fn exec_async_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, id
     flow_or_raise
 }
 
-fn set_exc_chain(prog: Program, mut vm: Vm, env: u32, inst: Value, cause_e: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn set_exc_chain(prog: Program, mut vm: Vm, env: u32, inst: Value, cause_e: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let cause_val: Value = .None
     let mut_cause = cause_val
     let suppress = cause_e != NO_ID
@@ -1166,7 +1166,7 @@ fn set_exc_chain(prog: Program, mut vm: Vm, env: u32, inst: Value, cause_e: u32)
     }
 }
 
-fn raise_error(prog: Program, mut vm: Vm, env: u32, exc_e: u32, cause_e: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn raise_error(prog: Program, mut vm: Vm, env: u32, exc_e: u32, cause_e: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if exc_e == NO_ID {
         if vm.exc_stack.len() > 0 {
             let e = vm.exc_stack[vm.exc_stack.len() - 1].clone()
@@ -1196,7 +1196,7 @@ fn raise_error(prog: Program, mut vm: Vm, env: u32, exc_e: u32, cause_e: u32) ->
 
 // ---- statements: assignment helpers --------------------------------------
 
-fn load_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn load_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     match prog.exprs[target.to_u64()].kind {
         .Name(sym) => {
             if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
@@ -1267,7 +1267,7 @@ fn load_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> Value needs 
     }
 }
 
-fn assign_target(prog: Program, mut vm: Vm, env: u32, target: u32, value: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn assign_target(prog: Program, mut vm: Vm, env: u32, target: u32, value: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let line = prog.exprs[target.to_u64()].line
     let _ = line
     match prog.exprs[target.to_u64()].kind {
@@ -1292,7 +1292,7 @@ fn assign_target(prog: Program, mut vm: Vm, env: u32, target: u32, value: Value)
     }
 }
 
-fn unpack_assign(prog: Program, mut vm: Vm, env: u32, targets: Vec<u32>, value: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn unpack_assign(prog: Program, mut vm: Vm, env: u32, targets: Vec<u32>, value: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if value is .Tuple(tid) {
         let n = vm.tuples[tid.to_u64()].len()
         if n == targets.len() {
@@ -1363,7 +1363,7 @@ fn unpack_assign(prog: Program, mut vm: Vm, env: u32, targets: Vec<u32>, value: 
     }
 }
 
-fn del_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn del_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     match prog.exprs[target.to_u64()].kind {
         .Name(sym) => {
             match env_get(vm, env, sym) {
@@ -1466,7 +1466,7 @@ pub struct AugTarget {
     name: u32
 }
 
-fn load_aug_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> (Value, AugTarget) needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn load_aug_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> (Value, AugTarget) needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     match prog.exprs[target.to_u64()].kind {
         .Name(sym) => {
             let v = load_target(prog, mut vm, env, target)?
@@ -1487,7 +1487,7 @@ fn load_aug_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> (Value, 
     }
 }
 
-fn store_aug_target(prog: Program, mut vm: Vm, env: u32, t: AugTarget, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn store_aug_target(prog: Program, mut vm: Vm, env: u32, t: AugTarget, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if t.kind == 0 { return env_set(mut vm, env, t.name, val)? }
     if t.kind == 1 { return set_attr(prog, mut vm, t.base, t.name, val)? }
     if t.kind == 2 { return subscript_set(prog, mut vm, t.base, t.key, val)? }
@@ -1530,7 +1530,7 @@ fn fast_int_op_i(op: BinOp, x: i64, y: i64) -> Option<i64> fails { PyErr } {
     .None
 }
 
-fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value_e: u32) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value_e: u32) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if prog.exprs[target.to_u64()].kind is .Name(sym) {
         let no_decls = vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0
         let mut_ti: i64 = -1
@@ -1653,7 +1653,7 @@ fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value
     aug_apply(prog, mut vm, env, target, op, cur, rhs, cache)?
 }
 
-fn aug_apply(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, cur: Value, rhs: Value, cache: AugTarget) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn aug_apply(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, cur: Value, rhs: Value, cache: AugTarget) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if cur is .Instance(_) && frozenset_id(vm, cur) is .None {
         let iname = inplace_dunder_name(op)
         if get_dunder(mut vm, cur, iname) is .Some(m) {
@@ -1769,7 +1769,7 @@ fn expr_slot_store(mut vm: Vm, eid: u32, depth: u64, slot: u64) {
     }
 }
 
-fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if vm.checks_on {
         if vm.has_threads { vm_thread_checkpoint(prog, mut vm)? }
         if vm.max_steps != 0 || vm.deadline_ns != 0 { vm_tick(mut vm)? }
@@ -2348,7 +2348,7 @@ fn eval_const(prog: Program, mut vm: Vm, cid: u32) -> Value fails { PyErr } {
     }
 }
 
-fn try_fast_new(prog: Program, mut vm: Vm, cid: u32, a0: Value, a1: Value, a2: Value, nargs: u32) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn try_fast_new(prog: Program, mut vm: Vm, cid: u32, a0: Value, a1: Value, a2: Value, nargs: u32) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if cid < CLS_COUNT { return .None }
     if vm.classes[cid.to_u64()].metaclass != CLS_TYPE { return .None }
     if vm.classes[cid.to_u64()].bases.len() != 1 { return .None }
@@ -2384,7 +2384,7 @@ fn try_fast_new(prog: Program, mut vm: Vm, cid: u32, a0: Value, a1: Value, a2: V
     .Some(inst)
 }
 
-fn fast_call0(prog: Program, mut vm: Vm, callee: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn fast_call0(prog: Program, mut vm: Vm, callee: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if callee is .Func(fid) { return .Some(call_func0(prog, mut vm, fid)?) }
     if callee is .Bound(bid) {
         let bd = vm.bounds[bid.to_u64()]
@@ -2407,7 +2407,7 @@ fn fast_call0(prog: Program, mut vm: Vm, callee: Value) -> Option<Value> needs {
     .None
 }
 
-fn fast_call1(prog: Program, mut vm: Vm, callee: Value, a0: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn fast_call1(prog: Program, mut vm: Vm, callee: Value, a0: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if callee is .Func(fid) { return .Some(call_func1(prog, mut vm, fid, a0)?) }
     if callee is .Bound(bid) {
         let bd = vm.bounds[bid.to_u64()]
@@ -2539,7 +2539,7 @@ fn fast_call1(prog: Program, mut vm: Vm, callee: Value, a0: Value) -> Option<Val
     .None
 }
 
-fn fast_call2(prog: Program, mut vm: Vm, callee: Value, a0: Value, a1: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn fast_call2(prog: Program, mut vm: Vm, callee: Value, a0: Value, a1: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if callee is .Func(fid) { return .Some(call_func2(prog, mut vm, fid, a0, a1)?) }
     if callee is .Bound(bid) {
         let bd = vm.bounds[bid.to_u64()]
@@ -2576,7 +2576,7 @@ fn fast_call2(prog: Program, mut vm: Vm, callee: Value, a0: Value, a1: Value) ->
     .None
 }
 
-fn fast_call3(prog: Program, mut vm: Vm, callee: Value, a0: Value, a1: Value, a2: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn fast_call3(prog: Program, mut vm: Vm, callee: Value, a0: Value, a1: Value, a2: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if callee is .Func(fid) { return .Some(call_function_fast(prog, mut vm, fid, a0, a1, a2, .None, 3)?) }
     if callee is .Builtin(b) {
         if b == .CsvWrite {
@@ -2596,7 +2596,7 @@ fn b_ends_name(vm: Vm, name: u32) -> bool {
     sym_is(vm, name, "endswith")
 }
 
-fn eval_call(prog: Program, mut vm: Vm, env: u32, func_e: u32, args: Vec<CallArg>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn eval_call(prog: Program, mut vm: Vm, env: u32, func_e: u32, args: Vec<CallArg>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if prog.exprs[func_e.to_u64()].kind is .Attr { obj, name } {
         let o = eval_expr(prog, mut vm, env, obj)?
         let nargs_call = args.len()
@@ -2749,7 +2749,7 @@ fn eval_call(prog: Program, mut vm: Vm, env: u32, func_e: u32, args: Vec<CallArg
     eval_call_with_callee(prog, mut vm, env, callee, args)?
 }
 
-fn eval_call_with_callee(prog: Program, mut vm: Vm, env: u32, callee: Value, args: Vec<CallArg>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn eval_call_with_callee(prog: Program, mut vm: Vm, env: u32, callee: Value, args: Vec<CallArg>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let nargs_call = args.len()
     if nargs_call == 0 {
         if callee is .Func(fid) { return call_function_fast(prog, mut vm, fid, .None, .None, .None, .None, 0)? }
@@ -2875,7 +2875,7 @@ fn is_mapping_instance(vm: Vm, v: Value) -> bool {
     }
 }
 
-fn comp_collect(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: u64, elt: u32, mut out: Vec<Value>) needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn comp_collect(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: u64, elt: u32, mut out: Vec<Value>) needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if idx >= gens.len() {
         let v = eval_expr(prog, mut vm, env, elt)?
         out.push(v)
@@ -2928,7 +2928,7 @@ fn comp_collect(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: u64, 
     }
 }
 
-fn comp_collect_dict(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: u64, key_e: u32, val_e: u32, mut ks: Vec<Value>, mut vs: Vec<Value>) needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn comp_collect_dict(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: u64, key_e: u32, val_e: u32, mut ks: Vec<Value>, mut vs: Vec<Value>) needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if idx >= gens.len() {
         let k = eval_expr(prog, mut vm, env, key_e)?
         let v = eval_expr(prog, mut vm, env, val_e)?
@@ -2983,7 +2983,7 @@ fn comp_collect_dict(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: 
     }
 }
 
-fn eval_fstring(prog: Program, mut vm: Vm, env: u32, parts: Vec<FPart>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn eval_fstring(prog: Program, mut vm: Vm, env: u32, parts: Vec<FPart>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     let out: str = ""
     for part in parts {
         match part {
