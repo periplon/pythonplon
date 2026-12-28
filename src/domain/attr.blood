@@ -30,7 +30,7 @@ pub fn dict_find(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<u64>
             let mut_idx = h0
             while mut_idx != std.u32.MAX {
                 let k = vm.dicts[did.to_u64()][mut_idx.to_u64()].0
-                if py_eq(prog, mut vm, k, key)? { return .Some(mut_idx.to_u64()) }
+                if values_identical(k, key) || py_eq(prog, mut vm, k, key)? { return .Some(mut_idx.to_u64()) }
                 mut_idx = vm.dict_next[did.to_u64()][mut_idx.to_u64()]
             }
             .None
@@ -56,7 +56,7 @@ pub fn dict_set(prog: Program, mut vm: Vm, did: u32, key: Value, val: Value) -> 
             let mut_idx = h0
             while mut_idx != std.u32.MAX {
                 let k = vm.dicts[did.to_u64()][mut_idx.to_u64()].0
-                if py_eq(prog, mut vm, k, key)? {
+                if values_identical(k, key) || py_eq(prog, mut vm, k, key)? {
                     vm.dicts[did.to_u64()][mut_idx.to_u64()] = (key, val)
                     return
                 }
@@ -115,7 +115,7 @@ pub fn set_index(prog: Program, mut vm: Vm, sid: u32, item: Value) -> Option<u64
     let n = vm.sets[sid.to_u64()].len()
     for i in 0..n {
         let x = vm.sets[sid.to_u64()][i]
-        if py_eq(prog, mut vm, x, item)? { return .Some(i) }
+        if values_identical(x, item) || py_eq(prog, mut vm, x, item)? { return .Some(i) }
     }
     .None
 }
@@ -770,9 +770,16 @@ pub fn slice_bounds(vm: Vm, sid: u32, length: u64) -> (i64, i64, i64, u64) fails
         if stop > start { start } else { stop }
     }
     let count: u64 = if step > 0 {
-        if norm_stop > start { ((norm_stop - start + step - 1) / step).to_u64() } else { 0 }
+        if norm_stop > start {
+            let span = norm_stop.to_u64().wrapping_sub(start.to_u64())
+            (span - 1) / step.to_u64() + 1
+        } else { 0 }
     } else {
-        if start > norm_stop { ((start - norm_stop + (-step) - 1) / (-step)).to_u64() } else { 0 }
+        if start > norm_stop {
+            let span = start.to_u64().wrapping_sub(norm_stop.to_u64())
+            let astep: u64 = if step == std.i64.MIN { 1u64 << 63 } else { (- step).to_u64() }
+            (span - 1) / astep + 1
+        } else { 0 }
     }
     (start, norm_stop, step, count)
 }

@@ -69,7 +69,6 @@ fn build_math_module(mut vm: Vm) -> Value {
     mod_fn(mut attrs, mut vm, "lcm", .MathLcm)
     mod_fn(mut attrs, mut vm, "dist", .MathDist)
     mod_fn(mut attrs, mut vm, "expm1", .MathExpm)
-    mod_fn(mut attrs, mut vm, "expm", .MathExpm)
     mod_fn(mut attrs, mut vm, "modf", .MathModf)
     mod_fn(mut attrs, mut vm, "remainder", .MathRemainder)
     let id = vm.modules.len().to_u32()

@@ -5,7 +5,7 @@ pythonplon is a Python 3 interpreter written in Blood. It follows **hexagonal ar
 
 ```
                  +-----------------------------------------------+
-   outside  ---> |  adapters/  (CLI, REPL, file system, stdio)   |
+   outside  ---> |  adapters/  (CLI, file system, stdio)          |
                  +----------------------+------------------------+
                                         | implements ports, calls
                                         v

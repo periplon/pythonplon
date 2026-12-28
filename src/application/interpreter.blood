@@ -17,6 +17,8 @@ pub enum Binding {
     Int { value: i64 }
     Float { value: f64 }
     Bool { value: bool }
+    None
+    BigInt { value: str }
 }
 
 /// Result of an embedded execution: the captured streams/exit status plus the
@@ -69,7 +71,8 @@ pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: V
     } catch {
         e => {
             let code = uncaught_exit_code(mut vm, e)
-            let text = format_uncaught(mut vm, e)
+            let is_exit = pythonplon.domain.is_subclass(vm, e.cls, pythonplon.domain.CLS_SYSTEM_EXIT) catch { pythonplon.domain.PyErr { .. } => false }
+            let text: str = if is_exit { "" } else { format_uncaught(mut vm, e) }
             let combined: str = ""
             combined.push(vm.err_out)
             combined.push(text)
@@ -99,6 +102,8 @@ fn binding_to_value(mut vm: pythonplon.domain.Vm, b: Binding) -> pythonplon.doma
         .Int { value } => .Int(value),
         .Float { value } => .Float(value),
         .Bool { value } => .Bool(value),
+        .None => pythonplon.domain.Value.None,
+        .BigInt { value } => pythonplon.domain.big_to_value(mut vm, pythonplon.domain.big_from_string(value, 10)),
     }
 }
 
@@ -107,8 +112,15 @@ fn extract_globals(vm: pythonplon.domain.Vm) -> Vec<(str, Binding)> {
     let vars = vm.envs[0].vars.clone()
     for pair in vars {
         let name = pythonplon.domain.sym_name(vm, pair.0)
+        if name.starts_with("__") { continue }
         let v = pair.1
-        if v is .Int(n) {
+        if v is .None {
+            out.push((name, Binding.None))
+        } else if v is .Big(id) {
+            let b = vm.bigs.get_cloned(id.to_u64()) ?? pythonplon.domain.big_zero()
+            let txt = pythonplon.domain.big_to_str(b)
+            out.push((name, Binding.BigInt { value: txt }))
+        } else if v is .Int(n) {
             out.push((name, Binding.Int { value: n }))
         } else if v is .Bool(bb) {
             out.push((name, Binding.Bool { value: bb }))
@@ -126,7 +138,7 @@ fn format_uncaught(mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> 
     let name = pythonplon.domain.class_name(vm, e.cls)
     let out: str = ""
     if e.line > 0 {
-        out.push("  File \"<string>\", line ${e.line}\n")
+        out.push("  File \"${vm.filename}\", line ${e.line}\n")
     }
     out.push(name)
     if e.msg.len() > 0 {

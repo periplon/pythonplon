@@ -22,8 +22,16 @@ pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value fails { PyErr } {
         .Tuple(id) => new_iter(mut vm, .Tuple(id)),
         .Str(id) => new_iter(mut vm, .Str(id)),
         .Bytes(id) => new_iter(mut vm, .Bytes(id)),
-        .Dict(id) => new_iter(mut vm, .DictKeys(id)),
-        .Set(id) => new_iter(mut vm, .Set(id)),
+        .Dict(id) => {
+            let it = new_iter(mut vm, .DictKeys(id))
+            if it is .Iter(iid) { vm.iters[iid.to_u64()].a = vm.dicts[id.to_u64()].len().to_i64() }
+            it
+        }
+        .Set(id) => {
+            let it = new_iter(mut vm, .Set(id))
+            if it is .Iter(iid) { vm.iters[iid.to_u64()].a = vm.sets[id.to_u64()].len().to_i64() }
+            it
+        }
         .Range(id) => {
             let r = vm.ranges[id.to_u64()]
             let it = new_iter(mut vm, .Range)
@@ -37,14 +45,18 @@ pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value fails { PyErr } {
         .Instance(_) => {
             if bytearray_id(vm, v) is .Some(bid) { return new_iter(mut vm, .Bytes(bid)) }
             if frozenset_id(vm, v) is .Some(fsid) {
-                return new_iter(mut vm, .Set(fsid))
+                let it = new_iter(mut vm, .Set(fsid))
+                if it is .Iter(iid) { vm.iters[iid.to_u64()].a = vm.sets[fsid.to_u64()].len().to_i64() }
+                return it
             }
             if v is .Instance(iid) {
                 let vcls = vm.instances[iid.to_u64()].class
                 if (vcls == CLS_DICT_KEYS || vcls == CLS_DICT_VALUES || vcls == CLS_DICT_ITEMS) && dict_view_dict_id(vm, iid) is .Some(did) {
-                    if vcls == CLS_DICT_KEYS { return new_iter(mut vm, .DictKeys(did)) }
-                    if vcls == CLS_DICT_VALUES { return new_iter(mut vm, .DictValues(did)) }
-                    return new_iter(mut vm, .DictItems(did))
+                    let it = if vcls == CLS_DICT_KEYS { new_iter(mut vm, .DictKeys(did)) }
+                        else if vcls == CLS_DICT_VALUES { new_iter(mut vm, .DictValues(did)) }
+                        else { new_iter(mut vm, .DictItems(did)) }
+                    if it is .Iter(newiid) { vm.iters[newiid.to_u64()].a = vm.dicts[did.to_u64()].len().to_i64() }
+                    return it
                 }
             }
             if get_dunder(mut vm, v, "__iter__") is .Some(m) {
@@ -124,6 +136,9 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> fail
             }
         }
         .DictKeys(did) => {
+            if vm.dicts[did.to_u64()].len().to_i64() != vm.iters[iid.to_u64()].a {
+                fail make_err(CLS_RUNTIME_ERROR, "dictionary changed size during iteration")
+            }
             let pos = vm.iters[iid.to_u64()].pos
             let n = vm.dicts[did.to_u64()].len()
             if pos >= n {
@@ -136,6 +151,9 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> fail
             }
         }
         .DictValues(did) => {
+            if vm.dicts[did.to_u64()].len().to_i64() != vm.iters[iid.to_u64()].a {
+                fail make_err(CLS_RUNTIME_ERROR, "dictionary changed size during iteration")
+            }
             let pos = vm.iters[iid.to_u64()].pos
             let n = vm.dicts[did.to_u64()].len()
             if pos >= n {
@@ -148,6 +166,9 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> fail
             }
         }
         .DictItems(did) => {
+            if vm.dicts[did.to_u64()].len().to_i64() != vm.iters[iid.to_u64()].a {
+                fail make_err(CLS_RUNTIME_ERROR, "dictionary changed size during iteration")
+            }
             let pos = vm.iters[iid.to_u64()].pos
             let n = vm.dicts[did.to_u64()].len()
             if pos >= n {
@@ -161,6 +182,9 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> fail
             }
         }
         .Set(sid) => {
+            if vm.sets[sid.to_u64()].len().to_i64() != vm.iters[iid.to_u64()].a {
+                fail make_err(CLS_RUNTIME_ERROR, "Set changed size during iteration")
+            }
             let pos = vm.iters[iid.to_u64()].pos
             let n = vm.sets[sid.to_u64()].len()
             if pos >= n {
@@ -181,7 +205,10 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> fail
                 vm.iters[iid.to_u64()].done = true
                 .None
             } else {
-                vm.iters[iid.to_u64()].a = cur + step
+                match add_checked(cur, step) {
+                    .Some(nxt) => vm.iters[iid.to_u64()].a = nxt
+                    .None => vm.iters[iid.to_u64()].done = true
+                }
                 .Some(.Int(cur))
             }
         }

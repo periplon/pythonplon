@@ -6,5 +6,5 @@ outside world.
 
 - `blood test` for the inner loop (sibling `*_tests.blood` files).
 - `blood check` and `blood lint` before committing.
-- `blood build pythonplon.adapters.cli.main -o ./pythonplon` builds the native binary.
+- `blood build pythonplon.cli.main -o ./pythonplon` builds the native binary.
 - `python3 tests/tools/oracle.py` runs the differential conformance suite against CPython.

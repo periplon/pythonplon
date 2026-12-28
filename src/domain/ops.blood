@@ -198,7 +198,11 @@ pub fn py_len(prog: Program, mut vm: Vm, v: Value) -> u64 fails { PyErr } {
         .Tuple(id) => vm.tuples[id.to_u64()].len(),
         .Dict(id) => vm.dicts[id.to_u64()].len(),
         .Set(id) => vm.sets[id.to_u64()].len(),
-        .Range(id) => range_len(vm.ranges[id.to_u64()]),
+        .Range(id) => {
+            let n = range_len(vm.ranges[id.to_u64()])
+            if n > 9223372036854775807u64 { fail make_err(CLS_OVERFLOW_ERROR, "Python int too large to convert to C ssize_t") }
+            n
+        }
         .Instance(_) => {
             if bytearray_id(vm, v) is .Some(bid) { return vm.bytes_objs[bid.to_u64()].len() }
             if frozenset_id(vm, v) is .Some(fsid) { return vm.sets[fsid.to_u64()].len() }
@@ -335,6 +339,14 @@ fn bytes_equal(vm: Vm, x: u32, y: u32) -> bool {
 }
 
 fn list_eq(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool fails { PyErr } {
+    vm.eq_depth += 1
+    if vm.eq_depth > 200 { vm.eq_depth -= 1; fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded in comparison") }
+    let r = list_eq_inner(prog, mut vm, x, y) catch { e => { vm.eq_depth -= 1; fail e } }
+    vm.eq_depth -= 1
+    r
+}
+
+fn list_eq_inner(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool fails { PyErr } {
     if x == y { return true }
     let a = vm.lists.get_cloned(x.to_u64()) ?? Vec.new()
     let b = vm.lists.get_cloned(y.to_u64()) ?? Vec.new()
@@ -346,6 +358,14 @@ fn list_eq(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool fails { PyErr } {
 }
 
 fn tuple_eq(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool fails { PyErr } {
+    vm.eq_depth += 1
+    if vm.eq_depth > 200 { vm.eq_depth -= 1; fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded in comparison") }
+    let r = tuple_eq_inner(prog, mut vm, x, y) catch { e => { vm.eq_depth -= 1; fail e } }
+    vm.eq_depth -= 1
+    r
+}
+
+fn tuple_eq_inner(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool fails { PyErr } {
     if x == y { return true }
     let a = vm.tuples.get_cloned(x.to_u64()) ?? Vec.new()
     let b = vm.tuples.get_cloned(y.to_u64()) ?? Vec.new()
@@ -357,6 +377,14 @@ fn tuple_eq(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool fails { PyErr } {
 }
 
 fn dict_eq(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool fails { PyErr } {
+    vm.eq_depth += 1
+    if vm.eq_depth > 200 { vm.eq_depth -= 1; fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded in comparison") }
+    let r = dict_eq_inner(prog, mut vm, x, y) catch { e => { vm.eq_depth -= 1; fail e } }
+    vm.eq_depth -= 1
+    r
+}
+
+fn dict_eq_inner(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool fails { PyErr } {
     if x == y { return true }
     let a = vm.dicts.get_cloned(x.to_u64()) ?? Vec.new()
     let b = vm.dicts.get_cloned(y.to_u64()) ?? Vec.new()
@@ -661,7 +689,7 @@ pub fn values_identical(a: Value, b: Value) -> bool {
         (.Bool(x), .Bool(y)) => x == y,
         (.Int(x), .Int(y)) => x == y,
         (.Big(x), .Big(y)) => x == y,
-        (.Float(x), .Float(y)) => x == y,
+        (.Float(x), .Float(y)) => std.f64.to_bits(x) == std.f64.to_bits(y),
         (.Str(x), .Str(y)) => x == y,
         (.Bytes(x), .Bytes(y)) => x == y,
         (.List(x), .List(y)) => x == y,
@@ -692,28 +720,28 @@ pub fn py_contains(prog: Program, mut vm: Vm, container: Value, item: Value) -> 
         .List(id) => {
             let items = vm.lists.get_cloned(id.to_u64()) ?? Vec.new()
             for x in items {
-                if py_eq(prog, mut vm, x, item)? { return true }
+                if values_identical(x, item) || py_eq(prog, mut vm, x, item)? { return true }
             }
             false
         }
         .Tuple(id) => {
             let items = vm.tuples.get_cloned(id.to_u64()) ?? Vec.new()
             for x in items {
-                if py_eq(prog, mut vm, x, item)? { return true }
+                if values_identical(x, item) || py_eq(prog, mut vm, x, item)? { return true }
             }
             false
         }
         .Set(id) => {
             let items = vm.sets.get_cloned(id.to_u64()) ?? Vec.new()
             for x in items {
-                if py_eq(prog, mut vm, x, item)? { return true }
+                if values_identical(x, item) || py_eq(prog, mut vm, x, item)? { return true }
             }
             false
         }
         .Dict(id) => {
             let entries = vm.dicts.get_cloned(id.to_u64()) ?? Vec.new()
             for pair in entries {
-                if py_eq(prog, mut vm, pair.0, item)? { return true }
+                if values_identical(pair.0, item) || py_eq(prog, mut vm, pair.0, item)? { return true }
             }
             false
         }
@@ -883,14 +911,14 @@ pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value
             }
         }
         .Mul => {
-            if (a is .Str(_)) && is_intlike(b) { return str_repeat(mut vm, a, as_int(b) ?? 0) }
-            if (b is .Str(_)) && is_intlike(a) { return str_repeat(mut vm, b, as_int(a) ?? 0) }
-            if (a is .List(_)) && is_intlike(b) { return list_repeat(mut vm, a, as_int(b) ?? 0) }
-            if (b is .List(_)) && is_intlike(a) { return list_repeat(mut vm, b, as_int(a) ?? 0) }
-            if (a is .Tuple(_)) && is_intlike(b) { return tuple_repeat(mut vm, a, as_int(b) ?? 0) }
-            if (b is .Tuple(_)) && is_intlike(a) { return tuple_repeat(mut vm, b, as_int(a) ?? 0) }
-            if byteslike_id(vm, a) is .Some(_) && is_intlike(b) { return bytes_repeat(mut vm, a, as_int(b) ?? 0) }
-            if byteslike_id(vm, b) is .Some(_) && is_intlike(a) { return bytes_repeat(mut vm, b, as_int(a) ?? 0) }
+            if (a is .Str(_)) && is_intlike(b) { return str_repeat(mut vm, a, repeat_n(mut vm, b)?) }
+            if (b is .Str(_)) && is_intlike(a) { return str_repeat(mut vm, b, repeat_n(mut vm, a)?) }
+            if (a is .List(_)) && is_intlike(b) { return list_repeat(mut vm, a, repeat_n(mut vm, b)?) }
+            if (b is .List(_)) && is_intlike(a) { return list_repeat(mut vm, b, repeat_n(mut vm, a)?) }
+            if (a is .Tuple(_)) && is_intlike(b) { return tuple_repeat(mut vm, a, repeat_n(mut vm, b)?) }
+            if (b is .Tuple(_)) && is_intlike(a) { return tuple_repeat(mut vm, b, repeat_n(mut vm, a)?) }
+            if byteslike_id(vm, a) is .Some(_) && is_intlike(b) { return bytes_repeat(mut vm, a, repeat_n(mut vm, b)?) }
+            if byteslike_id(vm, b) is .Some(_) && is_intlike(a) { return bytes_repeat(mut vm, b, repeat_n(mut vm, a)?) }
         }
         .Mod => {
             if a is .Str(_) {
@@ -986,6 +1014,14 @@ fn dunder_symbol(op: BinOp) -> str {
         .BitOr => "|"
         .BitXor => "^"
     }
+}
+
+fn repeat_n(mut vm: Vm, v: Value) -> i64 fails { PyErr } {
+    if v is .Big(_) { fail make_err(CLS_OVERFLOW_ERROR, "cannot fit 'int' into an index-sized integer") }
+    let _ = vm
+    let n = as_int(v) ?? 0
+    if n > 20000000 { fail make_err(CLS_MEMORY_ERROR, "repeated sequence is too long") }
+    n
 }
 
 fn str_repeat(mut vm: Vm, sval: Value, n: i64) -> Value {
@@ -1320,11 +1356,15 @@ pub fn py_hash(prog: Program, mut vm: Vm, v: Value) -> i64 fails { PyErr } {
         .None => 0,
         .Bool(b) => if b { 1 } else { 0 },
         .Int(n) => n,
-        .Big(id) => {
-            let b = vm.bigs.get_cloned(id.to_u64()) ?? big_zero()
-            if b.limbs.len() == 0 { 0 } else { b.limbs[0].to_i64() }
+        .Big(id) => hash_big(vm.bigs.get_cloned(id.to_u64()) ?? big_zero()),
+        .Float(x) => {
+            if x == 0.0 { 0 }
+            else if std.f64.is_finite(x) && x == std.f64.floor(x) {
+                hash_big(big_from_f64_int(x))
+            } else {
+                x.to_i64()
+            }
         }
-        .Float(x) => if x == 0.0 { 0 } else { x.to_i64() },
         .Str(id) => fnv1a_str(vm.strings[id.to_u64()]),
         .Bytes(id) => fnv1a_bytes_ref(vm.bytes_objs[id.to_u64()]),
         .Tuple(id) => {
@@ -1357,6 +1397,23 @@ pub fn py_hash(prog: Program, mut vm: Vm, v: Value) -> i64 fails { PyErr } {
         }
         .List(_) | .Dict(_) | .Set(_) => fail make_err(CLS_TYPE_ERROR, "unhashable type: '${type_name(vm, v)}'"),
         _ => class_of(vm, v).to_i64(),
+    }
+}
+
+/// Hash of an exact integer; matches `Int` hashes for values fitting in i64
+/// and `Float` hashes for integral floats (equal numeric values hash equal).
+pub fn hash_big(b: BigInt) -> i64 {
+    match big_fits_i64(b) {
+        .Some(n) => n,
+        .None => {
+            let h: u64 = 0xcbf29ce484222325
+            let mut_h = h
+            for i in 0..b.limbs.len() {
+                mut_h = (mut_h ^ b.limbs[i].to_u64()).wrapping_mul(0x100000001b3)
+            }
+            if b.neg { mut_h = ~mut_h }
+            mut_h.to_i64()
+        }
     }
 }
 

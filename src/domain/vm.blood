@@ -149,6 +149,10 @@ pub struct Vm {
     cur_env: u32
     cur_func: u32
     cur_owner: u32
+    filename: str
+    expr_depth: u32
+    repr_depth: u32
+    eq_depth: u32
 }
 
 // ---- construction --------------------------------------------------------
@@ -195,6 +199,10 @@ pub fn vm_init(prog: Program) -> Vm {
         cur_env: NO_ENV,
         cur_func: std.u32.MAX,
         cur_owner: NO_CLASS,
+        filename: prog.filename.clone(),
+        expr_depth: 0,
+        repr_depth: 0,
+        eq_depth: 0,
     }
     for s in prog.symbols {
         vm.symbols.push(s.clone())

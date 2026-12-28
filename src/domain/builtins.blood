@@ -256,7 +256,8 @@ fn builtin_minmax(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
 
 fn builtin_sum(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     need_count("sum", args, 1, 2)?
-    let start: Value = if args.len() == 2 { args[1] } else { .Int(0) }
+    let kw_start = kw_lookup(vm, kwargs, "start")
+    let start: Value = if kw_start is .Some(sv) { sv } else if args.len() == 2 { args[1] } else { .Int(0) }
     if start is .Str(_) { fail make_err(CLS_TYPE_ERROR, "sum() can't sum strings [use ''.join(seq) instead]") }
     let items = collect_iter(prog, mut vm, args[0])?
     let acc = start
@@ -355,7 +356,8 @@ fn builtin_reversed(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
 
 fn builtin_enumerate(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     need_count("enumerate", args, 1, 2)?
-    let start: i64 = if args.len() == 2 { as_int(args[1]) ?? 0 } else { 0 }
+    let kw_start = kw_lookup(vm, kwargs, "start")
+    let start: i64 = if kw_start is .Some(sv) { as_int(sv) ?? 0 } else if args.len() == 2 { as_int(args[1]) ?? 0 } else { 0 }
     let it = py_iter(prog, mut vm, args[0])?
     if it is .Iter(iid) {
         let wrap = new_iter(mut vm, .Enumerate { inner: iid })
@@ -719,6 +721,13 @@ fn builtin_pow(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
     let exp = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "pow() 3rd argument not allowed unless all arguments are integers")
     let md = as_int(args[2]) ?? fail make_err(CLS_TYPE_ERROR, "pow() 3rd argument not allowed unless all arguments are integers")
     if md == 0 { fail make_err(CLS_VALUE_ERROR, "pow() 3rd argument cannot be 0") }
+    if md == std.i64.MIN {
+        if exp < 0 { fail make_err(CLS_VALUE_ERROR, "base is not invertible for the given modulus") }
+        let pw = big_pow(big_from_i64(base), exp.to_u64())
+        let (q, r) = big_divmod(pw, big_from_i64(md))
+        let _ = q
+        return big_to_value(mut vm, r)
+    }
     if exp < 0 {
         let inv = mod_inverse(base, md)?
         return mod_pow(inv, - exp, md)?

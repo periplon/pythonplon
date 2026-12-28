@@ -9,7 +9,7 @@ blood test
 # ok listed=0 picked=41 executed=41 passed=41 failed=0 skipped=0 refused=0
 ```
 Covers lexer (15 tests), parser (17 tests), embedding/application API (8 tests) and the embedding
-demo (1 test). `blood check` passes; `blood lint` reports **0 errors, 0 warnings** (19 stylistic
+demo (1 test). `blood check` passes; `blood lint` reports **0 errors, 0 warnings** (17 stylistic
 advice items, e.g. `unmarked_copy` on plain data structs and `bool_param_flag` on internal
 formatters).
 
@@ -160,3 +160,32 @@ audit surfaced edge-case defects. The following were fixed and re-verified with 
   augmented-assignment target re-evaluation for subscript/attribute targets; walrus targets are
   not statically pre-declared for `UnboundLocalError` checks; f-string sub-expression syntax
   errors report relative line numbers.
+
+### Second audit round (resource safety and embedding contract)
+
+Following the independent review recorded in `docs/AUDIT.md`, these additional defects were fixed
+and re-verified:
+
+- Embedding/CLI contract: `package.blood` entry corrected to `pythonplon.cli.main`; runtime errors
+  now carry the statement line and report the real filename (`File "script.py", line N`);
+  uncaught `sys.exit(n)` exits with status `n` and writes no traceback; CLI no longer doubles
+  trailing newlines on stderr; embedding `Binding` gained `None` and `BigInt { value: str }`;
+  extracted globals skip dunder names (`__name__`, `__file__`).
+- Resource safety: range iteration terminates on i64 overflow; `slice_bounds` computes lengths in
+  u64; format width/precision and `%` width/precision are capped at 1e6; `pow(..., -2**63)` uses an
+  exact big-int path; sequence repetition rejects BigInt counts and caps repeats; parser nesting is
+  depth-limited (300/400); evaluator expression nesting is depth-limited (4000) and cyclic
+  `repr`/container equality raise `RecursionError` instead of overflowing the native stack;
+  mutating a dict or set while iterating raises `RuntimeError`; `len(range(...))` beyond `i64`
+  raises `OverflowError`.
+- Data model: NaN identity and membership use identity-or-equality (`x is x`, `x in [x]`,
+  `x in {x: 1}`); numeric hashing is consistent across `int`/`BigInt`/integral `float` (equal values
+  have equal hashes, e.g. `int(1e300)` and `1e300`); module-level `return`/`break`/`continue` are
+  rejected as `SyntaxError`; `sum(..., start=)` and `enumerate(..., start=)` keywords are honoured;
+  bogus `math.expm` alias removed (`expm1` remains).
+
+Remaining known limitations after this round: `yield`/generators and `contextlib`; complex numbers;
+augmented-assignment target re-evaluation for subscript/attribute targets; walrus targets are not
+statically pre-declared; positional-only `/` parameters are not enforced; `round` on BigInt ignores
+`ndigits`; f-string sub-expression syntax errors report relative line numbers; sets use linear
+storage (dictionary O(1) hashing is implemented, set hashing index is not).

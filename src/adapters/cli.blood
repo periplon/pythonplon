@@ -19,7 +19,7 @@ pub fn main() -> u8 needs { pythonplon.ports.SourceLoader, std.sys.Stdio, std.sy
         }
         let o = pythonplon.app.run_string(args[1].clone())
         if o.stdout.len() > 0 { std.sys.Stdio.write_out(o.stdout)? }
-        if o.stderr.len() > 0 { std.sys.Stdio.eprintln(o.stderr) }
+        if o.stderr.len() > 0 { std.sys.Stdio.eprintln(strip_trailing_nl(o.stderr)) }
         return o.exit_code
     }
     let script = args[0]
@@ -34,6 +34,14 @@ pub fn main() -> u8 needs { pythonplon.ports.SourceLoader, std.sys.Stdio, std.sy
     }
     let outcome = pythonplon.app.run_source(source, script, run_args)
     if outcome.stdout.len() > 0 { std.sys.Stdio.write_out(outcome.stdout)? }
-    if outcome.stderr.len() > 0 { std.sys.Stdio.eprintln(outcome.stderr) }
+    if outcome.stderr.len() > 0 { std.sys.Stdio.eprintln(strip_trailing_nl(outcome.stderr)) }
     outcome.exit_code
+}
+
+fn strip_trailing_nl(s: str) -> str {
+    if s.len() > 0 && s.byte(s.len() - 1) == '\n' {
+        let v: view str = s[0..s.len() - 1]
+        return v.to_owned()
+    }
+    s.clone()
 }

@@ -7,6 +7,7 @@ pub struct Parser {
     toks: Vec<Token>
     lex_strings: Vec<str>
     lex_bytes: Vec<Vec<u8>>
+    depth: u32
 }
 
 // ---- token helpers -------------------------------------------------------
@@ -70,7 +71,7 @@ pub fn parse_source(source: str, filename: str) -> Program fails { PyErr } {
         body: empty_block(),
         filename: filename.clone(),
     }
-    let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools }
+    let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0 }
     parse_module(mut prog, mut p)?
     prog
 }
@@ -676,6 +677,22 @@ fn parse_expr_list(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
 // ---- expressions ---------------------------------------------------------
 
 fn parse_test(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    p.depth += 1
+    if p.depth > 300 {
+        p.depth -= 1
+        fail syntax("too many nested parentheses", cur(p).line)
+    }
+    let r = parse_test_inner(mut prog, mut p) catch {
+        e => {
+            p.depth -= 1
+            fail e
+        }
+    }
+    p.depth -= 1
+    r
+}
+
+fn parse_test_inner(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     let k = cur_kind(p)
     if k == .KwLambda {
         return parse_lambda(mut prog, mut p)?
@@ -878,9 +895,12 @@ fn parse_factor(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     if k == .Plus || k == .Minus || k == .Tilde {
         let line = cur(p).line
         advance(mut p)
-        let operand = parse_factor(mut prog, mut p)?
+        p.depth += 1
+        if p.depth > 400 { p.depth -= 1; fail syntax("too many nested operators", line) }
+        let operand_id = parse_factor(mut prog, mut p)?
+        p.depth -= 1
         let op: UnaryOp = if k == .Plus { .UAdd } else if k == .Minus { .USub } else { .Invert }
-        return add_expr(mut prog, move ExprKind.Unary { op, operand }, line)
+        return add_expr(mut prog, move ExprKind.Unary { op, operand: operand_id }, line)
     }
     parse_power(mut prog, mut p)?
 }
@@ -1520,7 +1540,7 @@ fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32) 
                 let expr_src = slice_owned(raw_text, expr_start, expr_end).trim()
                 // Parse the embedded expression with a fresh sub-parser sharing the program.
                 let lx = lex(expr_src)?
-                let sp = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools }
+                let sp = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0 }
                 let eid = parse_test(mut prog, mut sp)?
                 if cur_kind(sp) == .Newline { advance(mut sp) }
                 if cur_kind(sp) != .Eof {

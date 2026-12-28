@@ -18,7 +18,16 @@ fn exec_block(prog: Program, mut vm: Vm, env: u32, block: Block) -> Flow fails {
     let i: u64 = 0
     while i < block.len.to_u64() {
         let sid = prog.blocks[block.start.to_u64() + i]
-        let f = exec_stmt(prog, mut vm, env, sid)?
+        let f = exec_stmt(prog, mut vm, env, sid) catch {
+            e => {
+                if e.line == 0 {
+                    let ln = prog.stmts[sid.to_u64()].line
+                    let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: ln, has_obj: e.has_obj, obj: e.obj }
+                    fail owned
+                }
+                fail e
+            }
+        }
         if !(f is .Normal) { return f }
         i += 1
     }
@@ -27,7 +36,13 @@ fn exec_block(prog: Program, mut vm: Vm, env: u32, block: Block) -> Flow fails {
 
 /// Runs a parsed program's module body in the global environment.
 pub fn exec_program(prog: Program, mut vm: Vm) -> Flow fails { PyErr } {
-    exec_block(prog, mut vm, 0, prog.body)?
+    let f = exec_block(prog, mut vm, 0, prog.body)?
+    match f {
+        .Normal => f,
+        .Return(_) => fail make_err(CLS_SYNTAX_ERROR, "'return' outside function"),
+        .Break => fail make_err(CLS_SYNTAX_ERROR, "'break' outside loop"),
+        .Continue => fail make_err(CLS_SYNTAX_ERROR, "'continue' not properly in loop"),
+    }
 }
 
 fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow fails { PyErr } {
@@ -985,6 +1000,22 @@ fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value
 // ---- expressions ---------------------------------------------------------
 
 fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails { PyErr } {
+    vm.expr_depth += 1
+    if vm.expr_depth > 4000 {
+        vm.expr_depth -= 1
+        fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded")
+    }
+    let r = eval_expr_inner(prog, mut vm, env, eid) catch {
+        e => {
+            vm.expr_depth -= 1
+            fail e
+        }
+    }
+    vm.expr_depth -= 1
+    r
+}
+
+fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails { PyErr } {
     match prog.exprs[eid.to_u64()].kind {
         .Const(cid) => eval_const(prog, mut vm, cid)?,
         .Name(sym) => {
