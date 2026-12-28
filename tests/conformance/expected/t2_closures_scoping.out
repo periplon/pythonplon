@@ -1,0 +1,40 @@
+PASS late_binding_all_last [3, 3, 3, 3]
+PASS default_arg_capture [0, 1, 2, 3]
+PASS factory_capture [10, 20, 30, 40]
+PASS shared_cell_set 10
+PASS shared_cell_inc 12
+PASS independent_closures (12, 1)
+PASS mutable_log_first 1
+PASS mutable_log_second 2
+PASS mutable_log_entries ['a', 'b']
+PASS read_at_call_time 2
+PASS depth3_call 6
+PASS depth3_partial 30
+PASS nested_recursion 720
+PASS inner_callable_in_scope 42
+PASS inner_not_visible_outside 'hidden'
+PASS shadow_returns_local 'local'
+PASS shadow_global_intact 'global'
+PASS unbound_local_error 'UnboundLocalError'
+PASS unbound_local_even_in_dead_branch 'unbound'
+PASS nested_global 5
+PASS nested_global_persisted 5
+PASS nonlocal_aug_values (20, 20, 40)
+PASS counter_factory_1 101
+PASS counter_factory_2 110
+PASS counter_factory_default 1
+PASS comprehension_result [0, 1, 2]
+PASS comprehension_no_leak 'kept'
+PASS toggle_1 'on'
+PASS toggle_2 'off'
+PASS toggle_3 'on'
+PASS func_attr_set 'yes'
+PASS func_attr_does_not_affect_call 1
+PASS func_name 'with_attr'
+PASS bind_pattern [0, 1, 2]
+PASS mutable_default_first 1
+PASS mutable_default_second 2
+PASS mutable_default_third 3
+PASS none_default_first 1
+PASS none_default_second 1
+SUMMARY passed=39 failed=0

@@ -1,0 +1,101 @@
+PASS partition_sep_found ('a', '=', 'b=c')
+PASS partition_sep_missing ('abc', '', '')
+PASS rpartition_found ('a=b', '=', 'c')
+PASS rpartition_missing ('', '', 'abc')
+PASS split_empty_sep_error 'cannot'
+PASS split_empty_sep 'ValueError'
+INFO split_empty_sep empty separator
+PASS split_whitespace_tabs ['a', 'b', 'c']
+PASS split_whitespace_multiple ['a', 'b']
+PASS split_whitespace_emptystr []
+PASS split_whitespace_spaces []
+PASS split_sep_empty_str ['']
+PASS split_sep_trailing ['a', 'b', '']
+PASS split_sep_leading ['', 'a', 'b']
+PASS rsplit_default ['a  b', 'c']
+PASS split_maxsplit_zero ['a b c']
+PASS splitlines_keeps_blank ['a', '', 'b']
+PASS splitlines_keepends ['a\n', 'b']
+PASS splitlines_trailing ['a', 'b']
+PASS splitlines_empty []
+PASS partition_multi_char ('hello', '--', 'world')
+PASS join_tuple 'a:b'
+PASS join_generator '0-1-2'
+PASS join_single 'x'
+PASS join_empty_list ''
+PASS startswith_pos True
+PASS startswith_neg True
+PASS endswith_pos False
+PASS endswith_slice False
+PASS find_pos 3
+PASS find_bounds -1
+PASS rfind_pos 3
+PASS find_empty 0
+PASS find_empty_pos 2
+PASS rfind_empty 3
+PASS index_missing 'nope'
+PASS index_missing_error 'ValueError'
+INFO index_missing substring not found
+PASS rindex 5
+PASS rindex_missing 'ValueError'
+PASS replace_empty_old '-a-b-c-'
+PASS replace_no_match 'abc'
+PASS replace_multi_char 'aaXcc'
+PASS strip_newline 'hi'
+PASS strip_none_lstrip 'hi'
+PASS strip_chars_multiple 'hi'
+PASS strip_chars_order 'hi'
+PASS upper_mixed 'ABC123'
+PASS lower_mixed 'abc123'
+PASS casefold 'hello'
+PASS capitalize_empty ''
+PASS capitalize_first 'Abc def'
+PASS title_apostrophe "Don'T Stop"
+PASS title_empty ''
+PASS swapcase_chars 'Ab1'
+PASS center_odd_pad '-x--'
+PASS center_no_pad 'hello'
+PASS center_default_space '  hi  '
+PASS ljust_no_pad 'hello'
+PASS rjust_default '  hi'
+PASS zfill_zero_len '000'
+PASS zfill_plus '+007'
+PASS zfill_negative '-007'
+PASS ljust_custom 'a**'
+PASS isalpha_unicode True
+PASS isalpha_empty False
+PASS isdigit_superscript True
+PASS isdecimal (True, False)
+PASS isnumeric True
+PASS isalnum_empty False
+PASS isalnum_false False
+PASS isspace_empty False
+PASS isspace_newline True
+PASS isascii_true True
+PASS isascii_false False
+PASS isidentifier (True, False)
+PASS isprintable (True, False)
+PASS isprintable_space True
+PASS isupper_no_cased (False, False)
+PASS istitle (True, False)
+PASS lower_digits 'a1'
+PASS expandtabs_default 'a       b'
+PASS expandtabs_4 'a   b'
+PASS format_map '1-2'
+PASS removeprefix 'bar'
+PASS removesuffix 'foo'
+PASS removeprefix_absent 'foobar'
+PASS encode_decode_roundtrip 'héllo'
+PASS encode_bytes_type 'bytes'
+PASS str_concat_int_error 'type_error'
+PASS str_plus_int 'TypeError'
+INFO str_plus_int can only concatenate str (not "int") to str
+PASS str_index_error 'IndexError'
+INFO str_index_error string index out of range
+PASS str_mul_big 200
+PASS min_max_str ('e', 'o')
+PASS sorted_chars ['e', 'h', 'l', 'l', 'o']
+PASS any_in_word False
+PASS all_digits_gen True
+PASS str_repr_escapes '"a\'b\\n"'
+SUMMARY passed=96 failed=0

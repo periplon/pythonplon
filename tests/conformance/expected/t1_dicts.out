@@ -1,0 +1,61 @@
+PASS literal {'a': 1, 'b': 2}
+PASS empty {}
+PASS int_keys {1: 'one', 2: 'two'}
+PASS mixed_keys {'x': 1, 2: 'y', (3, 4): True}
+PASS nested_values {'a': [1, 2], 'b': {'c': 3}}
+PASS from_pairs {'a': 1, 'b': 2}
+PASS from_kwargs {'a': 1, 'b': 2}
+PASS dict_zip {'a': 1, 'b': 2}
+PASS len 3
+PASS len_empty 0
+PASS lookup 2
+PASS lookup_int 'one'
+PASS lookup_tuple_key 'pair'
+PASS in_key True
+PASS in_key_false False
+PASS not_in True
+PASS get_present 1
+PASS get_missing None
+PASS get_default 99
+PASS get_present_default 1
+PASS pop_present 1
+PASS pop_default_missing -1
+PASS insert {'a': 1, 'b': 2, 'c': 3}
+PASS overwrite {'a': 10, 'b': 2, 'c': 3}
+PASS delete {'a': 10, 'c': 3}
+PASS keys_order ['a', 'c']
+PASS values_order [10, 3]
+PASS items_order [('a', 10), ('c', 3)]
+PASS keys_type 'dict_keys'
+PASS items_to_list [('x', 1), ('y', 2)]
+PASS overwrite_keeps_order ['a', 'b', 'c']
+PASS delete_reinsert_moves_end ['b', 'c', 'a']
+PASS dict_from_strings {'a': 'b', 'c': 'd'}
+PASS update_dict {'a': 1, 'b': 20, 'c': 30}
+PASS update_pairs {'a': 1, 'b': 20, 'c': 30, 'd': 40}
+PASS update_kwargs 50
+PASS copy_shallow_aliases_value [1, 2]
+PASS copy_distinct_dict False
+PASS setdefault_missing 5
+PASS setdefault_present 1
+PASS setdefault_present_value {'k': 1}
+PASS setdefault_inserts 2
+PASS setdefault_inserted 2
+PASS alias_mutation {'a': 1, 'b': 2}
+PASS alias_identity True
+PASS equality_ignores_order True
+PASS nested_eq True
+PASS not_equal False
+PASS bool_empty False
+PASS bool_nonempty True
+PASS iteration_order ['z', 'a', 'm']
+PASS items_unpack ['one1', 'two2']
+PASS count_dict {'a': 3, 'b': 2, 'c': 1}
+PASS count_keys ['a', 'b', 'c']
+PASS keyerror_type 'KeyError'
+PASS keyerror_arg ('missing',)
+PASS pop_keyerror ('nope',)
+PASS nested_update 31
+PASS dict_type 'dict'
+PASS dict_bool_type True
+SUMMARY passed=60 failed=0

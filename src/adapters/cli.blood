@@ -1,0 +1,25 @@
+/// Command-line adapter: reads argv, loads the script through the
+/// `SourceLoader` port, runs it, and writes captured streams to stdio.
+namespace pythonplon.cli
+
+pub fn main() -> u8 needs { pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() == 0 {
+        std.sys.Stdio.eprintln("usage: pythonplon <script.py> [args...]")
+        return 64
+    }
+    let script = args[0]
+    let run_args: Vec<str> = Vec.new()
+    run_args.push(script.clone())
+    for i in 1..args.len() { run_args.push(args[i].clone()) }
+    let source = pythonplon.ports.SourceLoader.load(script) catch {
+        e => {
+            std.sys.Stdio.eprintln("pythonplon: cannot open file '${e.path}': ${e.detail}")
+            return 2
+        }
+    }
+    let outcome = pythonplon.app.run_source(source, script, run_args)
+    if outcome.stdout.len() > 0 { std.sys.Stdio.write_out(outcome.stdout)? }
+    if outcome.stderr.len() > 0 { std.sys.Stdio.eprintln(outcome.stderr) }
+    outcome.exit_code
+}

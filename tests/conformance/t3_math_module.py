@@ -80,12 +80,13 @@ check("prod_basic", math.prod([1, 2, 3, 4]), 24)
 check("prod_empty", math.prod([]), 1)
 check("prod_start", math.prod([2, 3], start=10), 60)
 check("prod_range", math.prod(range(1, 6)), 120)
+check("comb_k_gt_n", math.comb(5, 6), 0)
 try:
-    math.comb(5, 6)
-    check("comb_invalid", "no error", "ValueError")
+    math.comb(5, -1)
+    check("comb_negative", "no error", "ValueError")
 except ValueError as exc:
-    check("comb_invalid", type(exc).__name__, "ValueError")
-    print("INFO comb_invalid", str(exc))
+    check("comb_negative", type(exc).__name__, "ValueError")
+    print("INFO comb_negative", str(exc))
 
 # Floating point helpers.
 check("fabs_pos", math.fabs(3.5), 3.5)

@@ -1,0 +1,55 @@
+PASS complex_unpack (1, 2, 3, [4, 5, 6])
+PASS str_and_list_unpack ('a', 'b', [3])
+PASS range_star_unpack (0, [1, 2, 3, 4], 5)
+PASS star_prefix_two (['a', 'b'], 'c', 'd')
+PASS unpack_too_many 'ValueError'
+INFO unpack_too_many too many values to unpack (expected 2)
+PASS unpack_too_few 'ValueError'
+INFO unpack_too_few not enough values to unpack (expected 3, got 2)
+PASS list_star_middle [1, 2, 3, 4]
+PASS list_star_twice [1, 2, 3]
+PASS tuple_star_literal (1, 2)
+PASS set_star_literal [1, 2, 3]
+PASS dict_star_merge {'a': 1, 'b': 3, 'c': 4}
+PASS dict_star_order ['z', 'a', 'm']
+PASS dict_star_empty {'a': 1}
+PASS call_mixed_1 (1, 2, 0, (), [])
+PASS call_mixed_star (1, 2, 3, (4,), [])
+PASS call_mixed_kw (1, 2, 3, (), [('extra', 4)])
+PASS call_mixed_all (1, 2, 3, (), [('x', 5), ('y', 6)])
+PASS call_star_generator_expr 9
+PASS call_star_vars (1, 2, 3, (), [])
+PASS call_duplicate_kw 'TypeError'
+INFO duplicate_kw report() got multiple values for argument 'a'
+PASS call_got_multiple_values 'TypeError'
+INFO multiple_values report() got multiple values for argument 'c'
+PASS del_multiple_names 'deleted'
+PASS del_two_indices [1, 2, 3, 5]
+PASS del_nested_subscript [[1], [], [3]]
+PASS del_two_dict_keys {'b': 2}
+PASS del_two_attrs (False, False)
+PASS del_parenthesized_targets 'deleted'
+PASS aug_attr 22
+PASS aug_nested_subscript [[1, 2], [13, 4]]
+PASS aug_dict_list {'a': [5]}
+PASS aug_computed_index [15, 20]
+PASS chained_assign_calls 1
+PASS chained_assign_values ([7], [7], [7])
+PASS chained_assign_alias True
+PASS chained_assign_mutation [7, 8]
+PASS walrus_if 5
+PASS walrus_while_total 10
+PASS walrus_while_i 4
+PASS walrus_in_comprehension [4, 6]
+PASS walrus_leaks_to_scope 6
+PASS walrus_simple_expr 15
+PASS walrus_z 10
+PASS walrus_in_call_args (1, 2, 0, (), [])
+PASS walrus_k 1
+PASS swap_simple (2, 1)
+PASS swap_subscripts [3, 2, 1]
+PASS swap_dict_values {'a': 2, 'b': 1}
+PASS unpack_return (2, 9, 15)
+PASS unpack_return_star (1, [5, 9])
+PASS for_target_subscript [(1, 10), (2, 20)]
+SUMMARY passed=50 failed=0

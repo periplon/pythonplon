@@ -1,0 +1,73 @@
+/// Application use case: parse and execute Python source, returning captured
+/// standard streams and the process exit status. No host services are needed.
+namespace pythonplon.app
+
+pub struct Outcome {
+    stdout: str = ""
+    stderr: str = ""
+    exit_code: u8 = 0
+}
+
+/// Executes `source` under `filename` with the given `argv` (sys.argv).
+pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome {
+    let prog: pythonplon.domain.Program = pythonplon.domain.parse_source(source, filename) catch {
+        e => {
+            let text: str = ""
+            if e.line > 0 {
+                text.push("  File \"${filename}\", line ${e.line}\n")
+            }
+            text.push("SyntaxError: ${e.msg}\n")
+            return Outcome { stdout: "", stderr: text, exit_code: 1 }
+        }
+    }
+    let vm = pythonplon.domain.vm_init(prog)
+    vm.argv = argv.clone()
+    let flow = pythonplon.domain.exec_program(prog, mut vm) catch {
+        e => {
+            let code = uncaught_exit_code(mut vm, e)
+            let text = format_uncaught(mut vm, e)
+            let combined: str = ""
+            combined.push(vm.err_out)
+            combined.push(text)
+            return Outcome { stdout: vm.out, stderr: combined, exit_code: code }
+        }
+    }
+    let _ = flow
+    Outcome { stdout: vm.out, stderr: vm.err_out, exit_code: 0 }
+}
+
+/// Convenience entry point for tests.
+pub fn run_string(source: str) -> Outcome {
+    run_source(source, "<string>", ["<string>"])
+}
+
+fn format_uncaught(mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> str {
+    let name = pythonplon.domain.class_name(vm, e.cls)
+    let out: str = ""
+    if e.line > 0 {
+        out.push("  File \"<string>\", line ${e.line}\n")
+    }
+    out.push(name)
+    if e.msg.len() > 0 {
+        out.push(": ")
+        out.push(e.msg)
+    }
+    out.push("\n")
+    out
+}
+
+fn uncaught_exit_code(mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> u8 {
+    if pythonplon.domain.is_subclass(vm, e.cls, pythonplon.domain.CLS_SYSTEM_EXIT) catch { _ => false } {
+        let inst = pythonplon.domain.materialize_err(mut vm, e)
+        let args = pythonplon.domain.get_exc_args(vm, inst)
+        if args.len() > 0 {
+            if args[0] is .Int(n) { return (n & 0xFF).to_u8() }
+            if args[0] is .Bool(b) { return if b { 1 } else { 0 } }
+            if !(args[0] is .None) {
+                return 1
+            }
+        }
+        return 0
+    }
+    1
+}

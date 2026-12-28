@@ -1,0 +1,77 @@
+PASS str_slice 'cde'
+PASS list_slice [2, 3, 4]
+PASS tuple_slice (2, 3, 4)
+PASS range_slice [2, 3, 4]
+PASS range_slice_type 'range'
+PASS range_step_slice [1, 3, 5]
+PASS str_neg_indices 'fg'
+PASS list_neg_indices [5, 6]
+PASS str_neg_start 'fgh'
+PASS list_neg_end [0, 1, 2, 3, 4]
+PASS str_clamp_end 'fgh'
+PASS list_clamp_start [0, 1]
+PASS list_fully_out []
+PASS str_reverse_limits ''
+PASS list_empty_bounds []
+PASS str_step_2 'aceg'
+PASS str_step_3 'beh'
+PASS list_step_3 [0, 3, 6]
+PASS tuple_step_neg (7, 5, 3, 1)
+PASS range_step_2 [0, 2, 4, 6]
+PASS str_reverse 'hgfedcba'
+PASS list_reverse [7, 6, 5, 4, 3, 2, 1, 0]
+PASS str_reverse_partial 'fedc'
+PASS list_reverse_partial [6, 4]
+PASS str_neg_step_clamp 'hgfedcb'
+PASS list_neg_step_neg_bounds [7, 6, 5, 4]
+PASS tuple_reverse_step_1 (7, 6, 5)
+PASS neg_step_start_stop_equal []
+PASS neg_step_start_lt_stop []
+PASS neg_step_zero_stop [4, 3, 2, 1, 0]
+PASS neg_step_zero_stop_neg [7, 6]
+PASS neg_step_none_both [0, 2, 4, 6]
+PASS neg_step_none_both_minus1 [7, 6, 5, 4, 3, 2, 1, 0]
+PASS zero_step_list 'ValueError'
+INFO zero_step slice step cannot be zero
+PASS zero_step_str 'ValueError'
+PASS slice_apply_list [1, 3]
+PASS slice_apply_str 'bd'
+PASS slice_apply_tuple (1, 3)
+PASS slice_attrs (1, 5, 2)
+PASS slice_defaults (None, 3, None)
+PASS slice_indices_len (1, 4, 2)
+PASS slice_indices_neg (4, -1, -1)
+PASS slice_indices_clamp (0, 5, 3)
+PASS slice_eq True
+PASS slice_copy_independent [1, 2, 3]
+PASS slice_reverse_copy [3, 2, 1]
+PASS slice_assign_same_len [0, 'a', 'b', 3, 4]
+PASS slice_assign_shrink [0, 9, 3, 4]
+PASS slice_assign_grow [0, 7, 8, 9, 10, 3, 4]
+PASS slice_assign_prefix [-2, -1, 0, 1, 2]
+PASS slice_assign_append [0, 1, 2, 3]
+PASS slice_assign_delete_tail [0, 1]
+PASS slice_assign_replace_all [9]
+PASS slice_assign_iterator [0, 'x', 'y', 3]
+PASS extended_slice_assign ['a', 1, 'b', 3, 'c', 5]
+PASS extended_slice_mismatch 'ValueError'
+INFO extended_mismatch attempt to assign sequence of size 1 to extended slice of size 2
+PASS extended_slice_too_long 'ValueError'
+PASS tuple_slice_assign 'TypeError'
+INFO tuple_slice_assign 'tuple' object does not support item assignment
+PASS del_slice [0, 3, 4, 5]
+PASS del_extended_slice [1, 3, 5]
+PASS del_all []
+PASS del_reverse_step [0, 2, 4]
+PASS del_empty_slice [0, 1, 2]
+PASS neg_slice_assign [0, 1, 2, 3, 9, 10]
+PASS neg_slice_delete [0, 1, 4]
+PASS shallow_slice_alias [[1, 9], [2], [3]]
+PASS shallow_slice_distinct_outer False
+PASS str_large_start ''
+PASS str_neg_big 'ab'
+PASS str_empty_slice ''
+PASS str_step_large 'a'
+PASS slice_expr [2, 3, 4]
+PASS slice_neg_expr [6, 7]
+SUMMARY passed=73 failed=0

@@ -1,0 +1,53 @@
+PASS single_mro ['A', 'object']
+PASS diamond_mro ['D', 'B', 'C', 'A', 'object']
+PASS diamond_who 'D'
+PASS cooperative_chain 'D>B>C>A'
+PASS b_chain 'B>A'
+PASS c_chain 'C>A'
+PASS a_chain 'A'
+PASS diamond_instance_of_all [True, True, True, True, True]
+PASS diamond_issubclass True
+PASS mro_issubclass_b_c False
+PASS reverse_mro ['E', 'C', 'B', 'A', 'object']
+PASS reverse_chain 'C>B>A'
+PASS cooperative_init_log ['Combined-before', 'Mix1-before', 'Mix2-before', 'Base1', 'Mix2-after', 'Mix1-after', 'Combined-after']
+PASS zero_arg_super 'child+parent'
+PASS explicit_super 'parent'
+PASS mro_conflict 'TypeError'
+INFO mro_conflict Cannot create a consistent method resolution
+order (MRO) for bases A, D
+PASS classmethod_factory_type 'Widget'
+PASS classmethod_factory_name 'plain'
+PASS classmethod_cls_dispatch 'FancyWidget'
+PASS classmethod_inherited_attr 'Widget:base'
+PASS classmethod_override_attr 'FancyWidget:fancy'
+PASS classmethod_counter 2
+PASS classmethod_super_chain True
+PASS classmethod_super_name 'f2'
+PASS classmethod_counter_2 3
+PASS staticmethod_call_class 5
+PASS staticmethod_call_instance 9
+PASS staticmethod_no_self 'staticmethod'
+PASS classmethod_type 'classmethod'
+PASS instance_not_bound_classmethod_result 3
+PASS classmethod_via_instance 'Widget:base'
+PASS not_implemented 'NotImplementedError'
+INFO not_implemented subclass must implement area
+PASS polymorphic_describe ['area=9', 'area=10']
+PASS area_type 'area'
+PASS instance_class 'Widget'
+PASS type_is_class True
+PASS subclass_class_attr_inherit 3
+PASS set_class_attr_on_subclass_isolated 3
+PASS subclass_attr_overridden 100
+PASS shared_class_list [1]
+PASS assigned_instance_attr [1]
+PASS instance_attr_own [9]
+PASS new_init_events ['new:5', 'init:5']
+PASS new_init_value 5
+PASS new_returns_instance True
+PASS init_subclass_registry ['alpha', 'beta']
+PASS init_subclass_dispatch 'Beta'
+PASS distinct_instances False
+PASS class_bool True
+SUMMARY passed=49 failed=0

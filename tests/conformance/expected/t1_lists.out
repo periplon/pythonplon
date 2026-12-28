@@ -1,0 +1,71 @@
+PASS literal [1, 2, 3]
+PASS empty []
+PASS mixed_types [1, 'two', 3.0, True, None]
+PASS nested [[1, 2], [3, [4]]]
+PASS list_from_range [0, 1, 2, 3, 4]
+PASS list_from_str ['a', 'b', 'c']
+PASS list_from_tuple [1, 2, 3]
+PASS len 3
+PASS len_empty 0
+PASS index_0 10
+PASS index_neg 30
+PASS index_neg2 20
+PASS slice_basic [1, 2, 3]
+PASS slice_start [3, 4]
+PASS slice_end [0, 1]
+PASS slice_neg [3, 4]
+PASS slice_step [0, 2, 4]
+PASS slice_reverse [3, 2, 1, 0]
+PASS slice_copy_independent [1, 2]
+PASS concat [1, 2, 3, 4]
+PASS repeat [0, 0, 0, 0]
+PASS repeat_zero []
+PASS in_true True
+PASS in_false False
+PASS not_in True
+PASS eq True
+PASS neq False
+PASS lt_lex True
+PASS lt_prefix True
+PASS append [1, 2, 3, 4]
+PASS extend [1, 2, 3, 4, 5, 6]
+PASS extend_str [1, 2, 3, 4, 5, 6, 'a', 'b']
+PASS remove [1, 2, 4, 5, 6, 'a', 'b']
+PASS pop_default 'b'
+PASS pop_after [1, 2, 4, 5, 6, 'a']
+PASS pop_index 4
+PASS pop_index_after [1, 2, 5, 6, 'a']
+PASS insert_front [0, 1, 2, 5, 6, 'a']
+PASS insert_middle [0, 1, 99, 2, 5, 6, 'a']
+PASS insert_end [0, 1, 99, 2, 5, 6, 'a', 'end']
+PASS index_method 4
+PASS count_method 3
+PASS sort_returns_none None
+PASS sort_ascending [1, 2, 3]
+PASS sort_reverse [3, 2, 1]
+PASS reverse [1, 2, 3]
+PASS setitem [1, 20, 3]
+PASS setitem_neg [1, 20, 30]
+PASS slice_assign_grow [100, 200, 300, 30]
+PASS slice_assign_shrink [100, 30]
+PASS del_index [30]
+PASS del_slice_all []
+PASS copy_independent_src [1, 2]
+PASS copy_independent_dst [1, 2, 3]
+PASS alias_mutates [1, 2, 9]
+PASS is_alias True
+PASS nested_mutation [[1, 10], [2]]
+PASS repeat_mutation [0, 5, 0]
+PASS sum_list 10
+PASS min_list 1
+PASS max_list 3
+PASS reversed_list [3, 2, 1]
+PASS sorted_returns_new [1, 2, 3]
+PASS sorted_does_not_mutate [3, 1, 2]
+PASS sorted_result [1, 2, 3]
+PASS nested_loops [3, 7]
+PASS list_type 'list'
+PASS list_bool_empty False
+PASS list_bool_nonempty True
+PASS repr_nested "[1, 'a', [True, None]]"
+SUMMARY passed=70 failed=0

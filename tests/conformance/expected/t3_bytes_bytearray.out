@@ -1,0 +1,137 @@
+PASS bytes_literal b'abc'
+PASS bytes_single_quotes b'abc'
+PASS bytes_empty b''
+PASS bytes_type 'bytes'
+PASS bytes_repr_simple "b'abc'"
+PASS bytes_repr_escape "b'a\\nb'"
+PASS bytes_repr_hex "b'\\x00\\xff'"
+PASS bytes_raw_literal b'a\\nb'
+PASS bytes_len 5
+PASS bytes_len_empty 0
+PASS bytes_bool_empty False
+PASS bytes_bool_nonempty True
+PASS bytes_concat b'foobar'
+PASS bytes_repeat b'ababab'
+PASS bytes_repeat_zero b''
+PASS bytes_index_int_type 'int'
+PASS bytes_index_0 97
+PASS bytes_index_1 98
+PASS bytes_index_neg 99
+PASS bytes_slice b'bcd'
+PASS bytes_slice_step b'ace'
+PASS bytes_slice_reverse b'cba'
+PASS bytes_iter_ints [65, 66]
+PASS bytes_in_int True
+PASS bytes_in_int_false False
+PASS bytes_in_bytes True
+PASS bytes_not_in_bytes False
+PASS bytes_compare_eq True
+PASS bytes_compare_str False
+PASS bytes_compare_lt True
+PASS bytes_compare_lt2 True
+PASS bytes_from_list b'ABC'
+PASS bytes_from_tuple b'ab'
+PASS bytes_from_range b'\x00\x01\x02'
+PASS bytes_from_bytes b'abc'
+PASS bytes_zeros b'\x00\x00\x00'
+PASS bytes_zero_len b''
+PASS bytes_from_str_utf8 b'h\xc3\xa9llo'
+PASS bytes_from_bytearray b'xy'
+PASS bytes_out_of_range 'ValueError'
+INFO bytes_range bytes must be in range(0, 256)
+PASS decode_ascii 'hello'
+PASS decode_utf8 'héllo'
+PASS encode_ascii b'abc'
+PASS encode_utf8 b'h\xc3\xa9llo'
+PASS encode_utf8_len 6
+PASS encode_roundtrip 'π≈3.14'
+PASS encode_type 'bytes'
+PASS decode_invalid_utf8 'UnicodeDecodeError'
+PASS encode_non_ascii 'UnicodeEncodeError'
+PASS encode_ignore b'hllo'
+PASS decode_replace 'a�b'
+PASS bytes_upper b'HELLO'
+PASS bytes_lower b'hello'
+PASS bytes_strip b'hi'
+PASS bytes_lstrip b'hi'
+PASS bytes_rstrip b'hi'
+PASS bytes_strip_chars b'hi'
+PASS bytes_split_default [b'a', b'b', b'c']
+PASS bytes_split_sep [b'a', b'b', b'c']
+PASS bytes_split_maxsplit [b'a', b'b,c']
+PASS bytes_rsplit [b'a,b', b'c']
+PASS bytes_splitlines [b'a', b'b', b'c']
+PASS bytes_join b'a-b-c'
+PASS bytes_join_empty b''
+PASS bytes_replace b'bonono'
+PASS bytes_replace_count b'bonona'
+PASS bytes_find 2
+PASS bytes_find_missing -1
+PASS bytes_rfind 4
+PASS bytes_index_method 2
+PASS bytes_count 3
+PASS bytes_startswith True
+PASS bytes_endswith True
+PASS bytes_startswith_pos True
+PASS bytes_isdigit (True, False)
+PASS bytes_isalpha (True, False)
+PASS bytes_isspace True
+PASS bytes_islower True
+PASS bytes_isupper True
+PASS bytes_capitalize b'Hello'
+PASS bytes_title b'Hello World'
+PASS bytes_center b'**hi**'
+PASS bytes_ljust b'hi...'
+PASS bytes_rjust b'...hi'
+PASS bytes_zfill b'00042'
+PASS bytes_zfill_neg b'-0042'
+PASS bytes_partition (b'a', b'=', b'b=c')
+PASS bytes_hex '414243'
+PASS bytes_fromhex b'ABC'
+PASS bytes_fromhex_upper b'\xff'
+PASS bytes_removesuffix b'foo'
+PASS bytes_removeprefix b'bar'
+PASS bytes_ord_single 65
+PASS bytes_min 97
+PASS bytes_max 99
+PASS bytes_sorted [97, 98, 99]
+PASS bytearray_type 'bytearray'
+PASS bytearray_repr "bytearray(b'abc')"
+PASS bytearray_eq_bytes True
+PASS bytearray_index_int 97
+PASS bytearray_len 3
+PASS bytearray_append bytearray(b'abcd')
+PASS bytearray_extend b'abcdef'
+PASS bytearray_extend_ints b'abcdefgh'
+PASS bytearray_setitem b'Abcdefgh'
+PASS bytearray_setitem_neg b'AbcdefgZ'
+PASS bytearray_slice_assign b'AXYdefgZ'
+PASS bytearray_slice_grow b'A12345defgZ'
+PASS bytearray_del_slice b'A345defgZ'
+PASS bytearray_insert b'A-345defgZ'
+PASS bytearray_pop 90
+PASS bytearray_after_pop b'A-345defg'
+PASS bytearray_remove b'A345defg'
+PASS bytearray_reverse b'gfed543A'
+PASS bytearray_clear 0
+PASS bytearray_iadd b'hi'
+PASS bytearray_iadd_identity True
+PASS bytearray_iadd_alias_sees b'hi!'
+PASS bytearray_mul bytearray(b'abab')
+PASS bytearray_from_str_encoding 6
+PASS bytearray_from_str_decode 'héllo'
+PASS bytearray_from_list bytearray(b'AB')
+PASS bytearray_compare_bytearray True
+PASS bytes_immutable_setitem 'TypeError'
+INFO bytes_immutable 'bytes' object does not support item assignment
+PASS bytes_list_comp b'ABC'
+PASS bytearray_sum 198
+PASS bytes_reversed b'cba'
+PASS bytes_zip [(65, 49), (66, 50)]
+PASS bytes_format_repr_str "b'abc'"
+PASS bytes_hash_stable True
+PASS bytearray_unhashable 'TypeError'
+PASS bytearray_hash_error 'TypeError'
+PASS bytes_isinstance True
+PASS bytearray_isinstance True
+SUMMARY passed=134 failed=0

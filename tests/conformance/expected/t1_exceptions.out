@@ -1,0 +1,56 @@
+PASS caught_type 'ValueError'
+PASS caught_str 'bad value'
+PASS caught_args ('bad value',)
+PASS order_basic ['try', 'except']
+PASS else_finally_order ['try', 'else', 'finally']
+PASS except_finally_order ['try', 'except', 'finally']
+PASS catch_value 'value'
+PASS catch_type 'type'
+PASS catch_zero 'zero'
+PASS catch_key 'key'
+PASS catch_index 'index'
+PASS catch_name 'name'
+PASS catch_attr 'attr'
+PASS catch_overflow 'overflow'
+PASS catch_none 'none'
+PASS tuple_catch_first 'multi:ValueError'
+PASS tuple_catch_second 'multi:TypeError'
+PASS tuple_catch_other 'other:KeyError'
+PASS zero_is_exception True
+PASS zero_is_arithmetic True
+PASS key_is_lookup True
+PASS index_is_lookup True
+PASS value_is_exception True
+PASS exception_is_base True
+PASS value_not_keyerror False
+PASS catch_via_base 'IndexError'
+PASS catch_exception 'rt'
+PASS rereraise ('inner',)
+PASS raise_new 'converted'
+PASS multi_args (1, 'two', [3])
+PASS multi_args_str "(1, 'two', [3])"
+PASS empty_args ()
+PASS empty_str ''
+PASS zero_div_true ('ZeroDivisionError', ('division by zero',))
+PASS zero_div_floor ('ZeroDivisionError', ('integer division or modulo by zero',))
+PASS zero_mod ('ZeroDivisionError', ('integer division or modulo by zero',))
+PASS index_error_list ('IndexError', ('list index out of range',))
+PASS index_error_tuple ('IndexError', ('tuple index out of range',))
+PASS key_error ('KeyError', ('x',))
+PASS name_error_type ('NameError', ("name 'undefined_name_xyz' is not defined",))
+PASS type_error_add ('TypeError', ("unsupported operand type(s) for +: 'int' and 'str'",))
+PASS value_error_int ('ValueError', ("invalid literal for int() with base 10: 'abc'",))
+PASS attr_error ('AttributeError', ("'int' object has no attribute '__nonexistent_attr__'",))
+PASS custom_is_exception True
+PASS custom_child True
+PASS custom_caught_as_base 'NotFound'
+PASS custom_message 'missing: user42'
+PASS custom_attr 'user42'
+PASS finally_runs_on_propagate ['finally', 'outer caught']
+PASS finally_return_value 'from-try'
+PASS finally_return_ran 'finally-return'
+PASS finally_override_return 2
+PASS raise_in_except ['handling', 'second']
+PASS nested_handler_order ['inner', 'outer', 'done']
+PASS exception_in_loop 204
+SUMMARY passed=55 failed=0

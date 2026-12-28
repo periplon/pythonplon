@@ -1,0 +1,347 @@
+/// Python iteration protocol (`iter` / `next`) and iterator objects.
+namespace pythonplon.domain
+
+fn utf8_width_at(s: str, pos: u64) -> u64 {
+    if pos >= s.len() { return 0 }
+    let b = s.byte(pos)
+    if b < 128 { 1 }
+    else if (b & 0xE0) == 0xC0 { 2 }
+    else if (b & 0xF0) == 0xE0 { 3 }
+    else if (b & 0xF8) == 0xF0 { 4 }
+    else { 1 }
+}
+
+fn is_iterator_value(v: Value) -> bool {
+    v is .Iter(_)
+}
+
+pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value fails { PyErr } {
+    match v {
+        .Iter(_) => v,
+        .List(id) => new_iter(mut vm, .List(id)),
+        .Tuple(id) => new_iter(mut vm, .Tuple(id)),
+        .Str(id) => new_iter(mut vm, .Str(id)),
+        .Bytes(id) => new_iter(mut vm, .Bytes(id)),
+        .Dict(id) => new_iter(mut vm, .DictKeys(id)),
+        .Set(id) => new_iter(mut vm, .Set(id)),
+        .Range(id) => {
+            let r = vm.ranges[id.to_u64()]
+            let it = new_iter(mut vm, .Range)
+            if it is .Iter(iid) {
+                vm.iters[iid.to_u64()].a = r.start
+                vm.iters[iid.to_u64()].b = r.stop
+                vm.iters[iid.to_u64()].c = r.step
+            }
+            it
+        }
+        .Instance(_) => {
+            if frozenset_id(vm, v) is .Some(fsid) {
+                return new_iter(mut vm, .Set(fsid))
+            }
+            if v is .Instance(iid) {
+                let vcls = vm.instances[iid.to_u64()].class
+                if (vcls == CLS_DICT_KEYS || vcls == CLS_DICT_VALUES || vcls == CLS_DICT_ITEMS) && dict_view_dict_id(vm, iid) is .Some(did) {
+                    if vcls == CLS_DICT_KEYS { return new_iter(mut vm, .DictKeys(did)) }
+                    if vcls == CLS_DICT_VALUES { return new_iter(mut vm, .DictValues(did)) }
+                    return new_iter(mut vm, .DictItems(did))
+                }
+            }
+            if get_dunder(mut vm, v, "__iter__") is .Some(m) {
+                let it = call_value(prog, mut vm, m, [], [])?
+                if is_iterator_value(it) { return it }
+                // Some protocols return an object with __next__; wrap it.
+                return new_iter(mut vm, .UserObj { obj: it })
+            }
+            if get_dunder(mut vm, v, "__getitem__") is .Some(_) {
+                return new_iter(mut vm, .UserObj { obj: v })
+            }
+            fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, v)}' object is not iterable")
+        }
+        _ => fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, v)}' object is not iterable"),
+    }
+}
+
+pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> fails { PyErr } {
+    if !(iter_val is .Iter(_)) {
+        fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, iter_val)}' object is not an iterator")
+    }
+    let iid = match iter_val {
+        .Iter(i) => i,
+        _ => 0,
+    }
+    if vm.iters[iid.to_u64()].done { return .None }
+    let kind = vm.iters[iid.to_u64()].kind
+    match kind {
+        .List(lid) => {
+            let pos = vm.iters[iid.to_u64()].pos
+            let n = vm.lists[lid.to_u64()].len()
+            if pos >= n {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                let v = vm.lists[lid.to_u64()].get_cloned(pos) ?? .None
+                vm.iters[iid.to_u64()].pos = pos + 1
+                .Some(v)
+            }
+        }
+        .Tuple(tid) => {
+            let pos = vm.iters[iid.to_u64()].pos
+            let n = vm.tuples[tid.to_u64()].len()
+            if pos >= n {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                let v = vm.tuples[tid.to_u64()].get_cloned(pos) ?? .None
+                vm.iters[iid.to_u64()].pos = pos + 1
+                .Some(v)
+            }
+        }
+        .Str(sid) => {
+            let pos = vm.iters[iid.to_u64()].pos
+            let s = str_content(vm, sid)
+            if pos >= s.len() {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                let w = utf8_width_at(s, pos)
+                let piece: view str = s[pos..pos + w]
+                let ch = new_str(mut vm, piece.to_owned())
+                vm.iters[iid.to_u64()].pos = pos + w
+                .Some(ch)
+            }
+        }
+        .Bytes(bid) => {
+            let pos = vm.iters[iid.to_u64()].pos
+            let n = vm.bytes_objs[bid.to_u64()].len()
+            if pos >= n {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                let b = vm.bytes_objs[bid.to_u64()][pos]
+                vm.iters[iid.to_u64()].pos = pos + 1
+                .Some(.Int(b.to_i64()))
+            }
+        }
+        .DictKeys(did) => {
+            let pos = vm.iters[iid.to_u64()].pos
+            let n = vm.dicts[did.to_u64()].len()
+            if pos >= n {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                let entry = vm.dicts[did.to_u64()].get_cloned(pos) ?? (.None, .None)
+                vm.iters[iid.to_u64()].pos = pos + 1
+                .Some(entry.0)
+            }
+        }
+        .DictValues(did) => {
+            let pos = vm.iters[iid.to_u64()].pos
+            let n = vm.dicts[did.to_u64()].len()
+            if pos >= n {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                let entry = vm.dicts[did.to_u64()].get_cloned(pos) ?? (.None, .None)
+                vm.iters[iid.to_u64()].pos = pos + 1
+                .Some(entry.1)
+            }
+        }
+        .DictItems(did) => {
+            let pos = vm.iters[iid.to_u64()].pos
+            let n = vm.dicts[did.to_u64()].len()
+            if pos >= n {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                let entry = vm.dicts[did.to_u64()].get_cloned(pos) ?? (.None, .None)
+                vm.iters[iid.to_u64()].pos = pos + 1
+                let pair: Vec<Value> = [entry.0, entry.1]
+                .Some(new_tuple(mut vm, move pair))
+            }
+        }
+        .Set(sid) => {
+            let pos = vm.iters[iid.to_u64()].pos
+            let n = vm.sets[sid.to_u64()].len()
+            if pos >= n {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                let v = vm.sets[sid.to_u64()].get_cloned(pos) ?? .None
+                vm.iters[iid.to_u64()].pos = pos + 1
+                .Some(v)
+            }
+        }
+        .Range => {
+            let cur = vm.iters[iid.to_u64()].a
+            let stop = vm.iters[iid.to_u64()].b
+            let step = vm.iters[iid.to_u64()].c
+            let has = if step > 0 { cur < stop } else { cur > stop }
+            if !has {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                vm.iters[iid.to_u64()].a = cur + step
+                .Some(.Int(cur))
+            }
+        }
+        .Seq(sid) => {
+            let pos = vm.iters[iid.to_u64()].pos
+            let n = vm.seq_pool[sid.to_u64()].len()
+            if pos >= n {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                let v = vm.seq_pool[sid.to_u64()].get_cloned(pos) ?? .None
+                vm.iters[iid.to_u64()].pos = pos + 1
+                .Some(v)
+            }
+        }
+        .Enumerate { inner } => {
+            let nx = py_next(prog, mut vm, .Iter(inner))?
+            if nx is .Some(x) {
+                let cnt = vm.iters[iid.to_u64()].a
+                vm.iters[iid.to_u64()].a = cnt + 1
+                let pair: Vec<Value> = [.Int(cnt), x]
+                let t = new_tuple(mut vm, move pair)
+                .Some(t)
+            } else {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            }
+        }
+        .Zip(zid) => {
+            let vals: Vec<Value> = Vec.new()
+            let mut_done = false
+            let iters = vm.zip_pool[zid.to_u64()].clone()
+            for sub in iters {
+                match py_next(prog, mut vm, .Iter(sub))? {
+                    .Some(x) => vals.push(x)
+                    .None => mut_done = true
+                }
+            }
+            if mut_done {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                .Some(new_tuple(mut vm, move vals))
+            }
+        }
+        .Map { func, inner } => {
+            match py_next(prog, mut vm, .Iter(inner))? {
+                .Some(x) => {
+                    let r = call_value(prog, mut vm, func, [x], [])?
+                    .Some(r)
+                }
+                .None => {
+                    vm.iters[iid.to_u64()].done = true
+                    .None
+                }
+            }
+        }
+        .StarMap { func, inner } => {
+            match py_next(prog, mut vm, .Iter(inner))? {
+                .Some(x) => {
+                    let call_args = if x is .Tuple(tid) {
+                        vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
+                    } else {
+                        let one: Vec<Value> = [x]
+                        one
+                    }
+                    let r = call_value(prog, mut vm, func, move call_args, Vec.new())?
+                    .Some(r)
+                }
+                .None => {
+                    vm.iters[iid.to_u64()].done = true
+                    .None
+                }
+            }
+        }
+        .Filter { func, inner } => {
+            let searching = true
+            let found: Option<Value> = .None
+            while searching {
+                match py_next(prog, mut vm, .Iter(inner))? {
+                    .Some(x) => {
+                        let keep: Value = if func is .None { x } else { call_value(prog, mut vm, func, [x], [])? }
+                        if truthy(prog, mut vm, keep)? {
+                            found = .Some(x)
+                            return found
+                        }
+                    }
+                    .None => {
+                        vm.iters[iid.to_u64()].done = true
+                        return .None
+                    }
+                }
+            }
+            found
+        }
+        .CallSentinel { func, sentinel } => {
+            let r = call_value(prog, mut vm, func, [], [])?
+            if py_eq(prog, mut vm, r, sentinel)? {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                .Some(r)
+            }
+        }
+        .UserObj { obj } => {
+            // Try __next__, then the sequence protocol via __getitem__.
+            let nextname = vm_intern(mut vm, "__next__")
+            let _ = nextname
+            if get_dunder(mut vm, obj, "__next__") is .Some(m) {
+                let res: Option<Value> = try {
+                    let r = call_value(prog, mut vm, m, [], [])?
+                    .Some(r)
+                } catch {
+                    e => {
+                        if is_subclass(vm, e.cls, CLS_STOP_ITERATION)? {
+                            vm.iters[iid.to_u64()].done = true
+                            .None
+                        } else {
+                            fail e
+                        }
+                    }
+                }
+                return res
+            }
+            // Sequence protocol: __getitem__(n) until IndexError.
+            if get_dunder(mut vm, obj, "__getitem__") is .Some(m) {
+                let idx = vm.iters[iid.to_u64()].a
+                let res: Option<Value> = try {
+                    let r = call_value(prog, mut vm, m, [.Int(idx)], [])?
+                    .Some(r)
+                } catch {
+                    e => {
+                        if is_subclass(vm, e.cls, CLS_INDEX_ERROR)? || is_subclass(vm, e.cls, CLS_STOP_ITERATION)? {
+                            .None
+                        } else {
+                            fail e
+                        }
+                    }
+                }
+                if res is .Some(_) {
+                    vm.iters[iid.to_u64()].a = idx + 1
+                } else {
+                    vm.iters[iid.to_u64()].done = true
+                }
+                return res
+            }
+            fail make_err(CLS_TYPE_ERROR, "iterator is not usable")
+        }
+    }
+}
+
+/// Drains an iterable into a `Vec<Value>`.
+pub fn collect_iter(prog: Program, mut vm: Vm, v: Value) -> Vec<Value> fails { PyErr } {
+    let out: Vec<Value> = Vec.new()
+    let it = py_iter(prog, mut vm, v)?
+    let going = true
+    while going {
+        match py_next(prog, mut vm, it)? {
+            .Some(x) => out.push(x)
+            .None => going = false
+        }
+    }
+    out
+}

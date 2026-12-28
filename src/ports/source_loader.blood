@@ -1,0 +1,12 @@
+/// Port: how the application obtains Python source text from a named origin
+/// without knowing whether that origin is a file, memory, or a network.
+namespace pythonplon.ports
+
+pub struct LoadError {
+    path: str = ""
+    detail: str = ""
+}
+
+pub service SourceLoader default pythonplon.adapters.loaders.SourceLoader.Live {
+    fn load(path: str) -> str fails { LoadError };
+}

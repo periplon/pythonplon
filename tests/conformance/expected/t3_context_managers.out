@@ -1,0 +1,34 @@
+PASS basic_with_value 'A'
+PASS basic_with_events ['enter:a', 'body:A', 'exit:a']
+PASS nested_with_events ['enter:outer', 'enter:inner', 'body:OUTERINNER', 'exit:inner', 'exit:outer']
+PASS multi_with_events ['enter:first', 'enter:second', 'both:FIRSTSECOND', 'exit:second', 'exit:first']
+PASS propagated_exception 'boom'
+PASS exit_saw_exception [('ValueError', 'boom')]
+PASS suppress_reached False
+PASS nonsuppress_events ['before-raise', 'not-suppressed']
+PASS suppress_exception ['start', 'after']
+PASS suppress_nonmatching_type 'KeyError'
+PASS suppress_no_exception 'no-error'
+PASS enter_return_value 1
+PASS none_exit_propagates 'RuntimeError'
+PASS clean_enter_value 123
+PASS clean_exit_args ['enter', ('exit', None, None, None)]
+PASS restore_inside True
+PASS restore_returns_obj True
+PASS restore_outside False
+PASS restore_after_exception False
+PASS contextmanager_value 'JOB'
+PASS contextmanager_events ['enter:job', 'body:JOB', 'exit:job']
+PASS contextmanager_exception_propagates 'fail'
+PASS contextmanager_finally_ran ['enter:err', 'exit:err']
+PASS contextmanager_suppress_value 'ok'
+PASS contextmanager_suppressed True
+PASS contextlib_suppress True
+PASS contextlib_suppress_no_error 42
+PASS contextmanager_propagate ['enter:prop', 'exit:prop', 'caught']
+PASS with_exit_on_break 2
+PASS with_exit_on_return ('value',)
+PASS enter_none_value None
+PASS with_non_context_manager 'AttributeError'
+INFO with_non_cm __enter__
+SUMMARY passed=32 failed=0

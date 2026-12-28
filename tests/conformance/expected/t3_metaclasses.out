@@ -1,0 +1,51 @@
+PASS type_class_name 'Dynamic'
+PASS type_class_attr 5
+PASS type_class_method 10
+PASS type_class_instance True
+PASS type_class_base (<class 'object'>,)
+PASS type_class_method_name 'dynamic_method'
+PASS type_with_base_method 'base'
+PASS type_with_sub_method 'sub'
+PASS type_isinstance_base True
+PASS meta_created_attr True
+PASS meta_type_is_meta True
+PASS meta_instance_is_not_meta False
+PASS meta_log_new_first 'new'
+PASS meta_log_new_name 'WithMeta'
+PASS meta_log_init_second ('init', 'WithMeta')
+PASS meta_log_len 2
+PASS plugin_meta_injected 'myplugin'
+PASS plugin_meta_run 'running'
+PASS plugin_meta_validation 'TypeError'
+INFO plugin_meta_validation run must be callable
+PASS registry_keys ['AlphaHandler', 'BetaHandler']
+PASS registry_base_excluded False
+PASS registry_lookup 'BetaHandler'
+PASS handler_meta_inherited True
+PASS handler_instance_type True
+PASS singleton_identity True
+PASS singleton_value 42
+PASS singleton_shared_state 99
+PASS singleton_per_class True
+PASS meta_call_instance (1, 2)
+PASS meta_call_logged [('Tracked', (1,), [('y', 2)])]
+PASS dynamic_metaclass_created True
+PASS dynamic_metaclass_attr True
+PASS dynamic_metaclass_tag 'dyn-meta'
+PASS init_subclass_hooks [('HookA', 'default'), ('HookB', 'custom')]
+PASS set_name_hook [('UsesDescriptor', 'field'), ('UsesDescriptor', 'other')]
+PASS derived_metaclass True
+PASS derived_is_subclass True
+PASS class_is_type_instance True
+PASS type_of_class 'MetaB'
+PASS type_of_instance 'ClassWithMetaB'
+PASS meta_getattr_existing 1
+PASS meta_getattr_fallback 'meta-missing:unknown_thing'
+PASS prepare_attrs (1, 2, 3)
+PASS prepare_meta True
+PASS prepare_metaclass_base True
+PASS meta_attr_class_access True
+PASS class_attr_visible_on_instance 1
+PASS dynamic_init 7
+PASS dynamic_callable True
+SUMMARY passed=49 failed=0

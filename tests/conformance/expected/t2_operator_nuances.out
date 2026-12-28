@@ -1,0 +1,91 @@
+PASS floordiv_pos_pos 2
+PASS floordiv_neg_pos -3
+PASS floordiv_pos_neg -3
+PASS floordiv_neg_neg 2
+PASS mod_pos_pos 1
+PASS mod_neg_pos 2
+PASS mod_pos_neg -2
+PASS mod_neg_neg -1
+PASS floordiv_float 2.0
+PASS floordiv_float_neg -3.0
+PASS mod_float_neg 2.0
+PASS divmod_neg_neg (2, -1)
+PASS identity_divmod [7, -7, 7, -7]
+PASS power_right_assoc 512
+PASS power_parens 64
+PASS unary_minus_power -4
+PASS negative_base_power 4
+PASS power_minus_one_prec 0.5
+PASS mul_before_add 14
+PASS parens_override 20
+PASS sub_left_assoc 5
+PASS div_left_assoc 5.0
+PASS mod_same_prec_mul 2
+PASS shift_less_than_add 12
+PASS bitand_less_than_eq True
+PASS xor_precedence 0
+PASS or_precedence 0
+PASS not_in_precedence False
+PASS unary_not_vs_eq True
+PASS ternary_low_prec 7
+PASS compare_lower_than_bitwise True
+PASS chain_true True
+PASS chain_called_once [2]
+PASS chain_false_short False
+PASS chain_stopped_early [2]
+PASS chain_equal True
+PASS chain_mixed True
+PASS chain_fail_link False
+PASS chain_none True
+PASS chain_in True
+PASS and_short_result False
+PASS and_short_side ['a']
+PASS or_short_result True
+PASS or_short_side ['c']
+PASS and_long 5
+PASS and_long_side ['e', 'f']
+PASS or_long 9
+PASS or_long_side ['g', 'h']
+PASS ternary_short 1
+PASS ternary_side ['t']
+PASS list_equal_not_identical (True, False)
+PASS list_alias_identical True
+PASS none_identity (True, True)
+PASS small_int_identity_common True
+PASS int_equals_float True
+PASS str_equal True
+PASS is_not True
+PASS bool_identity True
+PASS tuple_literal_const True
+PASS eq_different_types (False, False, False)
+PASS neq_different_types True
+PASS order_types_error 'typeerror'
+PASS mixed_order_typeerror 'TypeError'
+INFO mixed_order '<' not supported between instances of 'int' and 'str'
+PASS iadd_int 8
+PASS isub_int 6
+PASS imul_int 24
+PASS ifloordiv_int 4
+PASS ipow_int 16
+PASS imod_int 1
+PASS ilshift_int 16
+PASS irshift_int 4
+PASS ior_int 7
+PASS iand_int 6
+PASS ixor_int 7
+PASS iadd_list_mutates [1, 2, 3]
+PASS iadd_list_identity True
+PASS add_list_new [1, 2]
+PASS iadd_tuple (1, 2, 3)
+PASS iadd_str 'abcd'
+PASS imul_str 'abcdabcd'
+PASS sub_aug_list [1, 12, 3]
+PASS sub_aug_dict {'k': 5}
+PASS in_range (True, False)
+PASS in_dict_keys True
+PASS in_str_sub True
+PASS in_str_empty True
+PASS bool_cmp_result_type 'bool'
+PASS neg_zero_int (0, 0)
+PASS floor_minus_zero_float -0.0
+SUMMARY passed=89 failed=0

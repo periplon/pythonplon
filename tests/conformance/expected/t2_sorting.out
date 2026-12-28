@@ -1,0 +1,60 @@
+PASS sorted_ints [1, 2, 3, 4, 5]
+PASS sorted_already [1, 2, 3]
+PASS sorted_reverse_simple [3, 2, 1]
+PASS sorted_strings ['apple', 'banana', 'cherry']
+PASS sorted_case_sensitive ['A', 'B', 'a', 'b']
+PASS sorted_by_upper_key ['A', 'a', 'b', 'B']
+PASS sorted_string_chars ['a', 'b', 'c', 'd']
+PASS sorted_empty []
+PASS sorted_single [7]
+PASS sorted_tuple_input [1, 2, 3]
+PASS sorted_set_input [2, 5, 8]
+PASS sorted_range_input [1, 2, 3, 4, 5]
+PASS sorted_dict_keys ['a', 'b', 'c']
+PASS sorted_does_not_mutate ([3, 2, 1], [2, 1, 3])
+PASS key_len ['fig', 'pear', 'kiwi', 'plum', 'apple']
+PASS key_len_reverse ['apple', 'pear', 'kiwi', 'plum', 'fig']
+PASS key_last_char ['apple', 'fig', 'kiwi', 'plum', 'pear']
+PASS key_tuple ['aa', 'ba', 'ab', 'bb']
+PASS key_abs [0, -1, 2, 3, -5]
+PASS key_abs_reverse [-5, 3, 2, -1, 0]
+PASS key_negative [3, 2, 1]
+PASS key_returns_bool [0, 0, 1, 1]
+PASS key_const [3, 1, 2]
+PASS stability_key [('a', 2), ('a', 4), ('b', 1), ('b', 3), ('b', 5)]
+PASS stability_reverse [('b', 1), ('b', 3), ('b', 5), ('a', 2), ('a', 4)]
+PASS multi_key_sort [('a', 3), ('b', 2), ('c', 1), ('c', 2)]
+PASS multi_key_reverse_both [('c', 2), ('c', 1), ('b', 2), ('a', 3)]
+PASS sort_returns_none None
+PASS sort_mutates [1, 2, 3, 4, 5]
+PASS sort_reverse_mutates [5, 4, 3, 2, 1]
+PASS sort_key_mutates [3, 4, 1, 5, 2]
+PASS sort_stability_inplace [(0, 'a'), (0, 'b'), (1, 'x'), (1, 'y')]
+PASS sort_key_result [1, 2, 3]
+PASS sort_key_called_once 3
+PASS sort_key_called_elements [1, 2, 3]
+PASS min_key_age ('bob', 25)
+PASS max_key_age ('cat', 40)
+PASS min_key_first_tie ('a', 1)
+PASS max_key_first_tie ('a', 1)
+PASS min_string_len 'b'
+PASS max_string_len 'aaa'
+PASS min_empty_default 0
+PASS max_empty_default None
+PASS tuple_sort [(0, 9), (1, 2), (1, 3)]
+PASS tuple_sort_len [(1,), (1, 2), (1, 2, 3)]
+PASS list_of_lists [[1, 1], [1, 2], [2, 1]]
+PASS nested_tuple_key ['a2', 'a10', 'b1']
+PASS bool_sorts_as_int [False, False, True, True]
+PASS float_sort [-1.0, -0.5, 0.0, 2.5]
+PASS dict_items_sorted [('fig', 1), ('apple', 2), ('kiwi', 3), ('pear', 3)]
+PASS dict_insertion_order_preserved ['pear', 'apple', 'kiwi', 'fig']
+PASS reverse_tuple_list [(3, 4), (1, 2)]
+PASS custom_lt_sort '[Item(1), Item(2), Item(3)]'
+PASS custom_lt_repr '[Item(1), Item(2), Item(3)]'
+PASS sorted_map [-3, -2, -1]
+PASS sorted_filter [0, 2, 4, 6, 8]
+PASS sorted_big_len 15
+PASS sorted_big_bounds (2, 100)
+PASS sorted_big_is_sorted True
+SUMMARY passed=59 failed=0

@@ -1,0 +1,518 @@
+/// Builtin methods for list, tuple, dict, set, int, float and object.
+namespace pythonplon.domain
+
+fn need_self(args: [Value], what: str) -> () fails { PyErr } {
+    if args.len() == 0 {
+        fail make_err(CLS_TYPE_ERROR, "descriptor '${what}' requires a receiver")
+    }
+}
+
+fn set_contents_to(mut vm: Vm, sid: u32, move items: Vec<Value>) {
+    vm.sets[sid.to_u64()] = items
+}
+
+fn list_contents_to(mut vm: Vm, lid: u32, move items: Vec<Value>) {
+    vm.lists[lid.to_u64()] = items
+}
+
+fn set_from_iterable(prog: Program, mut vm: Vm, iterable: Value) -> u32 fails { PyErr } {
+    let s = new_set_empty(mut vm)
+    if s is .Set(sid) {
+        let items = collect_iter(prog, mut vm, iterable)?
+        for x in items { let _ = set_add(prog, mut vm, sid, x)? }
+        return sid
+    }
+    0
+}
+
+fn set_membership(prog: Program, mut vm: Vm, other: Value, x: Value) -> bool fails { PyErr } {
+    if setlike_id(vm, other) is .Some(oid) {
+        return set_index(prog, mut vm, oid, x)? is .Some(_)
+    }
+    py_contains(prog, mut vm, other, x)?
+}
+
+pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    if b is .DictFromkeys {
+        need_count("fromkeys", args, 1, 2)?
+        let d = new_dict_empty(mut vm)
+        if d is .Dict(did) {
+            let val: Value = if args.len() == 2 { args[1] } else { .None }
+            let keys = collect_iter(prog, mut vm, args[0])?
+            for k in keys { dict_set(prog, mut vm, did, k, val)? }
+        }
+        return d
+    }
+    if b is .ObjectInit || b is .ObjectNew {
+        return Value.None
+    }
+    if b is .ExcInit {
+        if args.len() > 0 {
+            let rest: Vec<Value> = Vec.new()
+            for i in 1..args.len() { rest.push(args[i]) }
+            set_exc_args(mut vm, args[0], move rest)
+        }
+        return Value.None
+    }
+    need_self(args, "method")?
+    let recv = args[0]
+    match recv {
+        .List(lid) => list_method(prog, mut vm, b, lid, args, kwargs)?,
+        .Tuple(tid) => tuple_method(prog, mut vm, b, tid, args)?,
+        .Dict(did) => dict_method(prog, mut vm, b, did, args, kwargs)?,
+        .Set(sid) => set_method(prog, mut vm, b, sid, args, kwargs)?,
+        .Instance(fid) if vm.instances[fid.to_u64()].class == CLS_FROZENSET => set_method(prog, mut vm, b, 0, args, kwargs)?,
+        .Int(_) | .Bool(_) => int_method(b, recv)?,
+        .Big(_) => big_method(mut vm, b, recv)?,
+        .Float(x) => {
+            if b is .FloatHex { return new_str(mut vm, f64_hex(x)) }
+            float_method(b, x)?
+        }
+        _ => fail make_err(CLS_TYPE_ERROR, "descriptor requires a compatible receiver"),
+    }
+}
+
+fn list_method(prog: Program, mut vm: Vm, b: BuiltinId, lid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    if b is .ListAppend {
+        need_count("append", args, 2, 2)?
+        vm.lists[lid.to_u64()].push(args[1])
+        return .None
+    }
+    if b is .ListExtend {
+        need_count("extend", args, 2, 2)?
+        let extra = collect_iter(prog, mut vm, args[1])?
+        for x in extra { vm.lists[lid.to_u64()].push(x) }
+        return .None
+    }
+    if b is .ListInsert {
+        need_count("insert", args, 3, 3)?
+        let n = vm.lists[lid.to_u64()].len()
+        let mut_i = py_index(vm, args[1])?
+        let len = n.to_i64()
+        if mut_i < 0 { mut_i += len; if mut_i < 0 { mut_i = 0 } }
+        else if mut_i > len { mut_i = len }
+        let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
+        let out: Vec<Value> = Vec.new()
+        for i in 0..n {
+            if i.to_i64() == mut_i { out.push(args[2]) }
+            out.push(items[i])
+        }
+        if mut_i.to_u64() >= n { out.push(args[2]) }
+        list_contents_to(mut vm, lid, move out)
+        return .None
+    }
+    if b is .ListPop {
+        let n = vm.lists[lid.to_u64()].len()
+        if n == 0 { fail make_err(CLS_INDEX_ERROR, "pop from empty list") }
+        let mut_i: i64 = if args.len() > 1 { py_index(vm, args[1])? } else { -1 }
+        if mut_i < 0 { mut_i += n.to_i64() }
+        if mut_i < 0 || mut_i >= n.to_i64() { fail make_err(CLS_INDEX_ERROR, "pop index out of range") }
+        let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
+        let picked = items[mut_i.to_u64()]
+        let out: Vec<Value> = Vec.new()
+        for i in 0..n {
+            if i.to_i64() != mut_i { out.push(items[i]) }
+        }
+        list_contents_to(mut vm, lid, move out)
+        return picked
+    }
+    if b is .ListRemove {
+        need_count("remove", args, 2, 2)?
+        let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
+        let mut_found: i64 = -1
+        for i in 0..items.len() {
+            if mut_found < 0 && py_eq(prog, mut vm, items[i], args[1])? { mut_found = i.to_i64() }
+        }
+        if mut_found < 0 { fail make_err(CLS_VALUE_ERROR, "list.remove(x): x not in list") }
+        let out: Vec<Value> = Vec.new()
+        for i in 0..items.len() {
+            if i.to_i64() != mut_found { out.push(items[i]) }
+        }
+        list_contents_to(mut vm, lid, move out)
+        return .None
+    }
+    if b is .ListIndex {
+        return list_index_impl(prog, mut vm, args, true)?
+    }
+    if b is .ListCount {
+        need_count("count", args, 2, 2)?
+        return count_in_seq(prog, mut vm, args, true, lid)?
+    }
+    if b is .ListSort {
+        let key_v = kw_lookup(vm, kwargs, "key")
+        let rev_v = kw_lookup(vm, kwargs, "reverse")
+        let reverse = if rev_v is .Some(rv) { truthy(prog, mut vm, rv)? } else { false }
+        let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
+        let sorted = sort_values(prog, mut vm, move items, key_v, reverse)?
+        if sorted is .List(nid) {
+            let new_items = vm.lists.get_cloned(nid.to_u64()) ?? Vec.new()
+            list_contents_to(mut vm, lid, move new_items)
+        }
+        return .None
+    }
+    if b is .ListReverse {
+        let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
+        let out: Vec<Value> = Vec.new()
+        let mut_i: i64 = items.len().to_i64() - 1
+        while mut_i >= 0 {
+            out.push(items[mut_i.to_u64()])
+            mut_i -= 1
+        }
+        list_contents_to(mut vm, lid, move out)
+        return .None
+    }
+    if b is .ListClear {
+        vm.lists[lid.to_u64()].truncate(0)
+        return .None
+    }
+    if b is .ListCopy {
+        let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
+        return new_list(mut vm, move items)
+    }
+    fail make_err(CLS_RUNTIME_ERROR, "list method not implemented")
+}
+
+fn list_index_impl(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool) -> Value fails { PyErr } {
+    need_count("index", args, 2, 4)?
+    let items = if is_list {
+        match args[0] { .List(lid) => vm.lists.get_cloned(lid.to_u64()) ?? Vec.new(), _ => Vec.new() }
+    } else {
+        match args[0] { .Tuple(tid) => vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new(), _ => Vec.new() }
+    }
+    let n = items.len().to_i64()
+    let mut_start: i64 = if args.len() > 2 { py_index(vm, args[2])? } else { 0 }
+    let mut_end: i64 = if args.len() > 3 { py_index(vm, args[3])? } else { n }
+    if mut_start < 0 { mut_start += n; if mut_start < 0 { mut_start = 0 } }
+    if mut_end < 0 { mut_end += n; if mut_end < 0 { mut_end = 0 } }
+    if mut_end > n { mut_end = n }
+    let mut_i = mut_start
+    while mut_i < mut_end {
+        if py_eq(prog, mut vm, items[mut_i.to_u64()], args[1])? { return .Int(mut_i) }
+        mut_i += 1
+    }
+    fail make_err(CLS_VALUE_ERROR, "value is not in list")
+}
+
+fn count_in_seq(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool, id: u32) -> Value fails { PyErr } {
+    let items = if is_list {
+        vm.lists.get_cloned(id.to_u64()) ?? Vec.new()
+    } else {
+        vm.tuples.get_cloned(id.to_u64()) ?? Vec.new()
+    }
+    let cnt: i64 = 0
+    for x in items {
+        if py_eq(prog, mut vm, x, args[1])? { cnt += 1 }
+    }
+    .Int(cnt)
+}
+
+fn tuple_method(prog: Program, mut vm: Vm, b: BuiltinId, tid: u32, args: Vec<Value>) -> Value fails { PyErr } {
+    if b is .TupleIndex {
+        return list_index_impl(prog, mut vm, args, false)?
+    }
+    if b is .TupleCount {
+        need_count("count", args, 2, 2)?
+        return count_in_seq(prog, mut vm, args, false, tid)?
+    }
+    fail make_err(CLS_RUNTIME_ERROR, "tuple method not implemented")
+}
+
+fn dict_method(prog: Program, mut vm: Vm, b: BuiltinId, did: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    if b is .DictGet {
+        need_count("get", args, 2, 3)?
+        let default: Value = if args.len() == 3 { args[2] } else { .None }
+        match dict_get_with_key(prog, mut vm, did, args[1])? {
+            .Some(v) => v
+            .None => default
+        }
+    } else if b is .DictKeys {
+        new_dict_view(mut vm, CLS_DICT_KEYS, did)
+    } else if b is .DictValues {
+        new_dict_view(mut vm, CLS_DICT_VALUES, did)
+    } else if b is .DictItems {
+        new_dict_view(mut vm, CLS_DICT_ITEMS, did)
+    } else if b is .DictPop {
+        need_count("pop", args, 2, 3)?
+        match dict_get_with_key(prog, mut vm, did, args[1])? {
+            .Some(v) => {
+                let _ = dict_delete(prog, mut vm, did, args[1])?
+                v
+            }
+            .None => {
+                if args.len() == 3 { args[2] } else {
+                    fail key_error(mut vm, args[1])
+                }
+            }
+        }
+    } else if b is .DictPopitem {
+        let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
+        if entries.len() == 0 {
+            let k = new_str(mut vm, "popitem(): dictionary is empty")
+            fail key_error(mut vm, k)
+        }
+        let last = entries[entries.len() - 1]
+        let _ = dict_delete(prog, mut vm, did, last.0)?
+        let kv: Vec<Value> = [last.0, last.1]
+        new_tuple(mut vm, move kv)
+    } else if b is .DictUpdate {
+        if args.len() > 1 {
+            let src = args[1]
+            if src is .Dict(sid) {
+                let es = vm.dicts.get_cloned(sid.to_u64()) ?? Vec.new()
+                for en in es { dict_set(prog, mut vm, did, en.0, en.1)? }
+            } else if src is .Instance(_) && lookup_class_attr(vm, class_of(vm, src), "keys") is .Some(_) {
+                let keys_sym = vm_intern(mut vm, "keys")
+                let keysv = get_attr(prog, mut vm, src, keys_sym)?
+                let keys = call_value(prog, mut vm, keysv, Vec.new(), Vec.new())?
+                let ks = collect_iter(prog, mut vm, keys)?
+                for k in ks {
+                    let v = subscript_get(prog, mut vm, src, k)?
+                    dict_set(prog, mut vm, did, k, v)?
+                }
+            } else {
+                let items = collect_iter(prog, mut vm, src)?
+                for pair in items {
+                    let elems = collect_iter(prog, mut vm, pair)?
+                    if elems.len() != 2 {
+                        fail make_err(CLS_VALUE_ERROR, "dictionary update sequence element has length ${elems.len()}; 2 is required")
+                    }
+                    dict_set(prog, mut vm, did, elems[0], elems[1])?
+                }
+            }
+        }
+        for pair in kwargs {
+            let k = new_str(mut vm, sym_name(vm, pair.0))
+            dict_set(prog, mut vm, did, k, pair.1)?
+        }
+        .None
+    } else if b is .DictSetdefault {
+        need_count("setdefault", args, 2, 3)?
+        let default: Value = if args.len() == 3 { args[2] } else { .None }
+        match dict_get_with_key(prog, mut vm, did, args[1])? {
+            .Some(v) => v
+            .None => {
+                dict_set(prog, mut vm, did, args[1], default)?
+                default
+            }
+        }
+    } else if b is .DictClear {
+        vm.dicts[did.to_u64()].truncate(0)
+        .None
+    } else if b is .DictCopy {
+        let d = new_dict_empty(mut vm)
+        if d is .Dict(nid) {
+            let es = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
+            for en in es { dict_set(prog, mut vm, nid, en.0, en.1)? }
+        }
+        d
+    } else {
+        fail make_err(CLS_RUNTIME_ERROR, "dict method not implemented")
+    }
+}
+
+fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    let recv0 = args[0]
+    let is_frozen = recv0 is .Instance(_)
+    let sid = if is_frozen { frozenset_id(vm, recv0) ?? recv_sid } else { recv_sid }
+    if b is .SetAdd {
+        need_count("add", args, 2, 2)?
+        let _ = set_add(prog, mut vm, sid, args[1])?
+        return .None
+    }
+    if b is .SetRemove || b is .SetDiscard {
+        need_count("remove", args, 2, 2)?
+        match set_index(prog, mut vm, sid, args[1])? {
+            .Some(i) => {
+                let items = vm.sets.get_cloned(sid.to_u64()) ?? Vec.new()
+                let out: Vec<Value> = Vec.new()
+                for k in 0..items.len() {
+                    if k != i { out.push(items[k]) }
+                }
+                set_contents_to(mut vm, sid, move out)
+                return .None
+            }
+            .None => {
+                if b is .SetRemove {
+                    fail key_error(mut vm, args[1])
+                }
+                return .None
+            }
+        }
+    }
+    if b is .SetPop {
+        let items = vm.sets.get_cloned(sid.to_u64()) ?? Vec.new()
+        if items.len() == 0 {
+            let k = new_str(mut vm, "pop from an empty set")
+            fail key_error(mut vm, k)
+        }
+        let picked = items[0]
+        let out: Vec<Value> = Vec.new()
+        for k in 1..items.len() { out.push(items[k]) }
+        set_contents_to(mut vm, sid, move out)
+        return picked
+    }
+    if b is .SetClear {
+        vm.sets[sid.to_u64()].truncate(0)
+        return .None
+    }
+    if b is .SetCopy {
+        let items = vm.sets.get_cloned(sid.to_u64()) ?? Vec.new()
+        let s = new_set_empty(mut vm)
+        let mut_nid: u32 = 0
+        if s is .Set(nid) {
+            mut_nid = nid
+            for x in items { let _ = set_add(prog, mut vm, nid, x)? }
+        }
+        if is_frozen { return new_frozenset_from_set(mut vm, mut_nid) }
+        return s
+    }
+    if b is .SetUnion || b is .SetUpdate || b is .SetIntersection || b is .SetIntersectionUpdate || b is .SetDifference || b is .SetDifferenceUpdate || b is .SetSymmetricDifference || b is .SetSymmetricDifferenceUpdate {
+        // Work on a copy, then either return it or store back into sid.
+        let work = new_set_empty(mut vm)
+        let wid = match work { .Set(w) => w, _ => 0 }
+        let mine = vm.sets.get_cloned(sid.to_u64()) ?? Vec.new()
+        for x in mine { let _ = set_add(prog, mut vm, wid, x)? }
+        let is_update = b is .SetUpdate || b is .SetIntersectionUpdate || b is .SetDifferenceUpdate || b is .SetSymmetricDifferenceUpdate
+        for k in 1..args.len() {
+            let other = args[k]
+            if b is .SetUnion || b is .SetUpdate {
+                let items = collect_iter(prog, mut vm, other)?
+                for x in items { let _ = set_add(prog, mut vm, wid, x)? }
+            } else if b is .SetIntersection || b is .SetIntersectionUpdate {
+                let cur = vm.sets.get_cloned(wid.to_u64()) ?? Vec.new()
+                let out: Vec<Value> = Vec.new()
+                for x in cur {
+                    if set_membership(prog, mut vm, other, x)? { out.push(x) }
+                }
+                set_contents_to(mut vm, wid, move out)
+            } else if b is .SetDifference || b is .SetDifferenceUpdate {
+                let cur = vm.sets.get_cloned(wid.to_u64()) ?? Vec.new()
+                let out: Vec<Value> = Vec.new()
+                for x in cur {
+                    if !(set_membership(prog, mut vm, other, x)?) { out.push(x) }
+                }
+                set_contents_to(mut vm, wid, move out)
+            } else {
+                let other_items = collect_iter(prog, mut vm, other)?
+                for x in other_items {
+                    match set_index(prog, mut vm, wid, x)? {
+                        .Some(i) => {
+                            let cur = vm.sets.get_cloned(wid.to_u64()) ?? Vec.new()
+                            let out: Vec<Value> = Vec.new()
+                            for j in 0..cur.len() {
+                                if j != i { out.push(cur[j]) }
+                            }
+                            set_contents_to(mut vm, wid, move out)
+                        }
+                        .None => { let _ = set_add(prog, mut vm, wid, x)? }
+                    }
+                }
+            }
+        }
+        if is_update {
+            let items = vm.sets.get_cloned(wid.to_u64()) ?? Vec.new()
+            set_contents_to(mut vm, sid, move items)
+            return .None
+        }
+        if is_frozen { return new_frozenset_from_set(mut vm, wid) }
+        return .Set(wid)
+    }
+    if b is .SetIssubset || b is .SetIssuperset || b is .SetIsdisjoint {
+        need_count("set relation", args, 2, 2)?
+        let other = args[1]
+        let mine = vm.sets.get_cloned(sid.to_u64()) ?? Vec.new()
+        if b is .SetIssubset {
+            for x in mine {
+                if !(set_membership(prog, mut vm, other, x)?) { return Value.Bool(false) }
+            }
+            return Value.Bool(true)
+        }
+        let others = collect_iter(prog, mut vm, other)?
+        if b is .SetIssuperset {
+            for x in others {
+                if set_index(prog, mut vm, sid, x)? is .None { return Value.Bool(false) }
+            }
+            return Value.Bool(true)
+        }
+        for x in others {
+            if set_index(prog, mut vm, sid, x)? is .Some(_) { return Value.Bool(false) }
+        }
+        return Value.Bool(true)
+    }
+    fail make_err(CLS_RUNTIME_ERROR, "set method not implemented")
+}
+
+fn int_method(b: BuiltinId, recv: Value) -> Value fails { PyErr } {
+    let n = as_int(recv) ?? 0
+    if b is .IntBitLength {
+        let mag: u64 = if n < 0 { 0u64.wrapping_sub(n.to_u64()) } else { n.to_u64() }
+        let bits: i64 = if mag == 0 { 0 } else { 64 - mag.leading_zeros().to_i64() }
+        return .Int(bits)
+    }
+    if b is .IntBitCount {
+        let mag: u64 = if n < 0 { 0u64.wrapping_sub(n.to_u64()) } else { n.to_u64() }
+        let cnt: i64 = 0
+        let x = mag
+        while x > 0 {
+            cnt += (x & 1).to_i64()
+            x >>= 1
+        }
+        return .Int(cnt)
+    }
+    fail make_err(CLS_RUNTIME_ERROR, "int method not implemented")
+}
+
+fn big_method(mut vm: Vm, b: BuiltinId, recv: Value) -> Value fails { PyErr } {
+    let bid = match recv {
+        .Big(id) => id,
+        _ => 0,
+    }
+    let bval = vm.bigs.get_cloned(bid.to_u64()) ?? big_zero()
+    if b is .IntBitLength { return .Int(big_bit_len(bval).to_i64()) }
+    if b is .IntBitCount { return .Int(big_bit_count(bval).to_i64()) }
+    fail make_err(CLS_RUNTIME_ERROR, "int method not implemented")
+}
+
+fn f64_hex(x: f64) -> str {
+    if std.f64.is_nan(x) { return "nan" }
+    if std.f64.is_infinite(x) { return if x < 0.0 { "-inf" } else { "inf" } }
+    let bits = std.f64.to_bits(x)
+    let neg = (bits >> 63) != 0
+    let exp = ((bits >> 52) & 0x7FF).to_i64()
+    let frac = bits & ((1u64 << 52) - 1)
+    let out: str = ""
+    if neg { out.push("-") }
+    if exp == 0 && frac == 0 { out.push("0x0.0p+0"); return out }
+    if exp == 0 {
+        out.push("0x0.")
+        push_hex_nibbles(mut out, frac, 13)
+        out.push("p-1022")
+        return out
+    }
+    out.push("0x1.")
+    push_hex_nibbles(mut out, frac, 13)
+    let e = exp - 1023
+    if e >= 0 { out.push("p+") } else { out.push("p-") }
+    let ae: u64 = if e >= 0 { e.to_u64() } else { (- e).to_u64() }
+    std.text.push_u64(mut out, ae)
+    out
+}
+
+fn push_hex_nibbles(mut out: str, bits: u64, count: u64) {
+    let i: i64 = count.to_i64() - 1
+    while i >= 0 {
+        let nib = ((bits >> (i.to_u64() * 4)) & 0xF).to_u8()
+        let ch: u8 = if nib < 10 { '0' + nib } else { 'a' + nib - 10 }
+        out.push_byte(ch)
+        i -= 1
+    }
+}
+
+fn float_method(b: BuiltinId, x: f64) -> Value fails { PyErr } {
+    if b is .FloatIsInteger {
+        .Bool(std.f64.is_finite(x) && x == std.f64.floor(x))
+    } else {
+        fail make_err(CLS_RUNTIME_ERROR, "float method not implemented")
+    }
+}

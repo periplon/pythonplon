@@ -1,0 +1,63 @@
+PASS attribute_x 3
+PASS attribute_y 4
+PASS method_call 25
+PASS class_attr_via_instance 'point'
+PASS class_attr_via_class 'point'
+PASS docstring 'A 2D point.'
+PASS str_dunder 'Point(3, 4)'
+PASS repr_dunder 'Point(x=3, y=4)'
+PASS instance_type 'Point'
+PASS isinstance_point True
+PASS isinstance_object True
+PASS mutating_method_x 4
+PASS mutating_method_y 3
+PASS method_returns_self True
+PASS chained_mutation (5, 4)
+PASS eq_same True
+PASS eq_other_type False
+PASS neq_same False
+PASS neq_other True
+PASS default_identity_eq False
+PASS distinct_instances False
+PASS class_counter_1 1
+PASS class_counter_2 2
+PASS class_attr_unchanged_initially 2
+PASS bump_creates_instance_attr 3
+PASS bump_second 4
+PASS class_attr_still_two 2
+PASS other_instance_unaffected 2
+PASS class_attr_reassigned 100
+PASS c1_own_attr_wins 4
+PASS subclass_inherited_init 'Rex'
+PASS subclass_override 'woof'
+PASS inherited_method_uses_override 'Rex says woof'
+PASS subclass_new_method 'Rex fetches'
+PASS dog_is_animal True
+PASS dog_is_dog True
+PASS animal_not_dog False
+PASS dog_superclass (<class '__main__.Animal'>,)
+PASS cat_default_arg 9
+PASS cat_custom_lives 3
+PASS cat_speak 'meow'
+PASS cat_describe 'Mittens says meow'
+PASS animal_speak '...'
+PASS multilevel_inheritance 'yip'
+PASS multilevel_super 'woof'
+PASS multilevel_describe 'Tiny says yip'
+PASS multilevel_isinstance_base True
+PASS polymorphic_calls ['woof', 'meow', 'yip']
+PASS polymorphic_describe ['A says woof', 'B says meow', 'C says yip']
+PASS explicit_base_call 11
+PASS init_non_none_type 'TypeError'
+INFO init_non_none __init__() should return None, not 'int'
+PASS unbound_call 41
+PASS class_call_new_instance 'Point'
+PASS dynamic_attr [1, 2, 3]
+PASS missing_attr_type 'AttributeError'
+INFO missing_attr 'Bag' object has no attribute 'missing'
+PASS plain_func_on_class 5
+PASS issubclass_puppy True
+PASS issubclass_reverse False
+PASS class_type 'type'
+PASS object_base_missing True
+SUMMARY passed=60 failed=0

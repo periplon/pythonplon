@@ -1,0 +1,94 @@
+/// Built-in Python modules (`math`, `sys`) and the import function.
+namespace pythonplon.domain
+
+fn mod_attr(mut attrs: Vec<(u32, Value)>, mut vm: Vm, name: str, v: Value) {
+    let sym = vm_intern(mut vm, name)
+    attrs.push((sym, v))
+}
+
+fn mod_fn(mut attrs: Vec<(u32, Value)>, mut vm: Vm, name: str, id: BuiltinId) {
+    mod_attr(mut attrs, mut vm, name, .Builtin(id))
+}
+
+pub fn import_module(prog: Program, mut vm: Vm, name: str) -> Value fails { PyErr } {
+    let _ = prog
+    for i in 0..vm.modules.len() {
+        if vm.modules[i].name == name { return .Module(i.to_u32()) }
+    }
+    if name == "math" {
+        return build_math_module(mut vm)
+    }
+    if name == "sys" {
+        return build_sys_module(mut vm)
+    }
+    fail make_err(CLS_MODULE_NOT_FOUND_ERROR, "No module named '${name}'")
+}
+
+fn build_math_module(mut vm: Vm) -> Value {
+    let attrs: Vec<(u32, Value)> = Vec.new()
+    mod_attr(mut attrs, mut vm, "pi", .Float(std.f64.PI))
+    mod_attr(mut attrs, mut vm, "e", .Float(std.f64.E))
+    mod_attr(mut attrs, mut vm, "tau", .Float(std.f64.TAU))
+    mod_attr(mut attrs, mut vm, "inf", .Float(std.f64.INFINITY))
+    mod_attr(mut attrs, mut vm, "nan", .Float(std.f64.NAN))
+    mod_fn(mut attrs, mut vm, "sqrt", .MathSqrt)
+    mod_fn(mut attrs, mut vm, "floor", .MathFloor)
+    mod_fn(mut attrs, mut vm, "ceil", .MathCeil)
+    mod_fn(mut attrs, mut vm, "trunc", .MathTrunc)
+    mod_fn(mut attrs, mut vm, "pow", .MathPow)
+    mod_fn(mut attrs, mut vm, "fabs", .MathFabs)
+    mod_fn(mut attrs, mut vm, "sin", .MathSin)
+    mod_fn(mut attrs, mut vm, "cos", .MathCos)
+    mod_fn(mut attrs, mut vm, "tan", .MathTan)
+    mod_fn(mut attrs, mut vm, "asin", .MathAsin)
+    mod_fn(mut attrs, mut vm, "acos", .MathAcos)
+    mod_fn(mut attrs, mut vm, "atan", .MathAtan)
+    mod_fn(mut attrs, mut vm, "atan2", .MathAtan2)
+    mod_fn(mut attrs, mut vm, "exp", .MathExp)
+    mod_fn(mut attrs, mut vm, "log", .MathLog)
+    mod_fn(mut attrs, mut vm, "log2", .MathLog2)
+    mod_fn(mut attrs, mut vm, "log10", .MathLog10)
+    mod_fn(mut attrs, mut vm, "degrees", .MathDegrees)
+    mod_fn(mut attrs, mut vm, "radians", .MathRadians)
+    mod_fn(mut attrs, mut vm, "fmod", .MathFmod)
+    mod_fn(mut attrs, mut vm, "hypot", .MathHypot)
+    mod_fn(mut attrs, mut vm, "copysign", .MathCopysign)
+    mod_fn(mut attrs, mut vm, "isfinite", .MathIsfinite)
+    mod_fn(mut attrs, mut vm, "isinf", .MathIsinf)
+    mod_fn(mut attrs, mut vm, "isnan", .MathIsnan)
+    mod_fn(mut attrs, mut vm, "isclose", .MathIsclose)
+    mod_fn(mut attrs, mut vm, "ldexp", .MathLdexp)
+    mod_fn(mut attrs, mut vm, "fsum", .MathFsum)
+    mod_fn(mut attrs, mut vm, "prod", .MathProd)
+    mod_fn(mut attrs, mut vm, "factorial", .MathFactorial)
+    mod_fn(mut attrs, mut vm, "gcd", .MathGcd)
+    mod_fn(mut attrs, mut vm, "comb", .MathComb)
+    mod_fn(mut attrs, mut vm, "perm", .MathPerm)
+    let id = vm.modules.len().to_u32()
+    vm.modules.push(ModuleObj { name: "math", attrs })
+    .Module(id)
+}
+
+fn build_sys_module(mut vm: Vm) -> Value {
+    let attrs: Vec<(u32, Value)> = Vec.new()
+    let argv_items: Vec<Value> = Vec.new()
+    let argv_copy = vm.argv.clone()
+    for a in argv_copy {
+        argv_items.push(new_str(mut vm, a))
+    }
+    let argv_list = new_list(mut vm, move argv_items)
+    mod_attr(mut attrs, mut vm, "argv", argv_list)
+    let ver = new_str(mut vm, "3.9.6 (pythonplon)")
+    mod_attr(mut attrs, mut vm, "version", ver)
+    let fin = new_str(mut vm, "final")
+    let vi: Vec<Value> = [.Int(3), .Int(9), .Int(6), fin, .Int(0)]
+    let vi_t = new_tuple(mut vm, move vi)
+    mod_attr(mut attrs, mut vm, "version_info", vi_t)
+    mod_attr(mut attrs, mut vm, "maxsize", .Int(std.i64.MAX))
+    let plat = new_str(mut vm, "pythonplon")
+    mod_attr(mut attrs, mut vm, "platform", plat)
+    mod_fn(mut attrs, mut vm, "exit", .SysExit)
+    let id = vm.modules.len().to_u32()
+    vm.modules.push(ModuleObj { name: "sys", attrs })
+    .Module(id)
+}

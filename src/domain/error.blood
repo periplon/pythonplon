@@ -66,7 +66,10 @@ pub const CLS_USER_WARNING: u32 = 55
 pub const CLS_DEPRECATION_WARNING: u32 = 56
 pub const CLS_MEMORY_ERROR: u32 = 57
 pub const CLS_BUFFER_ERROR: u32 = 58
-pub const CLS_COUNT: u32 = 59
+pub const CLS_DICT_KEYS: u32 = 59
+pub const CLS_DICT_VALUES: u32 = 60
+pub const CLS_DICT_ITEMS: u32 = 61
+pub const CLS_COUNT: u32 = 62
 
 /// A raised Python error. Constructed by the lexer/parser (with a built-in
 /// `cls` and message) and by the evaluator (with `obj` set to the exception

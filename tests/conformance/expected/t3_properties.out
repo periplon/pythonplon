@@ -1,0 +1,54 @@
+PASS property_get 100
+PASS property_computed 212.0
+PASS property_set 0
+PASS property_after_set 0
+PASS setter_called 25
+PASS setter_computed 77.0
+PASS computed_setter 100.0
+PASS setter_validation 'ValueError'
+PASS setter_validation_msg 'temperature below absolute zero'
+PASS setter_validation_keeps_old 100.0
+PASS deleter 0
+PASS after_delete_reassign 10
+PASS property_obj_type 'property'
+PASS property_fget_attr 10
+PASS readonly_get 2
+PASS readonly_computed 12.56
+PASS readonly_set_attrerror 'AttributeError'
+INFO readonly_set can't set attribute
+PASS readonly_del_attrerror 'AttributeError'
+PASS base_get 5
+PASS base_set 10
+PASS child_get_override 6
+PASS child_set_override 31
+PASS base_set_unchanged 6
+PASS lazy_first 42
+PASS lazy_first_count 1
+PASS lazy_second 42
+PASS lazy_recomputed 2
+PASS cached_first 'computed'
+PASS cached_returns_same 'computed'
+PASS property_docstring 'The name.'
+PASS descriptor_set_name_price 10
+PASS descriptor_set_name_quantity 3
+PASS descriptor_get 10
+PASS descriptor_property_total 30
+PASS descriptor_update 60
+PASS descriptor_validation 'must be non-negative'
+PASS descriptor_validation_keeps 3
+PASS descriptor_class_access 'Positive'
+PASS descriptor_class_access_identity True
+PASS nondata_descriptor_get 'from-descriptor'
+PASS nondata_instance_wins 'instance-value'
+PASS nondata_after_delete 'from-descriptor'
+PASS property_via_classmethod ' TEST '
+PASS staticmethod_companion 'test'
+PASS property_class_attr True
+PASS property_fget_call ' TEST '
+PASS property_fset_exists True
+PASS extra_instance_attr 5
+PASS object_setattr_direct 1
+PASS computed_count_empty 0
+PASS computed_count_two 2
+PASS computed_count_clear 0
+SUMMARY passed=52 failed=0

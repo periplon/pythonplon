@@ -208,4 +208,43 @@ for v in [7, 8, 9]:
     first = v
     break
 check("break_first", first, 7)
+
+# Additional edge cases.
+def grade(n):
+    if n >= 90:
+        return "A"
+    elif n >= 80:
+        return "B"
+    elif n >= 70:
+        return "C"
+    else:
+        return "F"
+
+
+check("elif_chain", [grade(95), grade(85), grade(75), grade(10)], ["A", "B", "C", "F"])
+
+scores = []
+for n in [0, 0, 1]:
+    if n == 0:
+        continue
+    else:
+        scores.append(n)
+check("for_else_attached_continue", scores, [1])
+
+odd_seen = []
+w = 0
+while w < 6:
+    w += 1
+    if w % 2 == 0:
+        continue
+    odd_seen.append(w)
+check("while_mod_continue", odd_seen, [1, 3, 5])
+
+running = 0
+for n in range(1, 20):
+    if n > 10:
+        break
+    running += n
+check("break_before_sum", running, 55)
+
 print("SUMMARY passed=%d failed=%d" % (passed, failed))

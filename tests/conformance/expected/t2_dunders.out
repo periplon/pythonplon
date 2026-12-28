@@ -1,0 +1,54 @@
+PASS repr 'Vec(1, 2)'
+PASS str '(1,2)'
+PASS add Vec(4, 6)
+PASS add_repr 'Vec(4, 6)'
+PASS sub Vec(2, 2)
+PASS mul_right Vec(3, 6)
+PASS mul_left_rmul Vec(3, 6)
+PASS neg Vec(-1, -2)
+PASS pos Vec(1, 2)
+PASS abs 5.0
+PASS eq_true True
+PASS eq_false False
+PASS eq_other_type False
+PASS ne_true True
+PASS ne_false False
+PASS lt True
+PASS le_equal True
+PASS gt True
+PASS ge_equal True
+PASS sort_with_lt [Vec(1, 2), Vec(1, 5), Vec(2, 1)]
+PASS bool_nonzero True
+PASS bool_zero False
+PASS if_truthiness 'yes'
+PASS len_dunder 2
+PASS getitem_0 1
+PASS getitem_1 2
+PASS getitem_neg 2
+PASS getitem_out_of_range 'IndexError'
+INFO getitem_error Vec index out of range
+PASS setitem (50, 60)
+PASS contains_x True
+PASS contains_y True
+PASS contains_missing False
+PASS call_dunder Vec(10, 20)
+PASS call_dunder_repr 'Vec(2, 4)'
+PASS hash_usable_as_key 'found'
+PASS int_dunder 7
+PASS add_unsupported 'TypeError'
+INFO add_unsupported unsupported operand type(s) for +: 'Vec' and 'int'
+PASS radd 'Reflected(15)'
+PASS iadd_dunder 'Accum([1, 2, 3])'
+PASS iadd_dunder_identity True
+PASS custom_iter_list [0, 1, 2, 3]
+PASS custom_iter_sum 10
+PASS custom_iter_loop [0, 2, 4]
+PASS custom_next_0 0
+PASS custom_next_1 1
+PASS custom_next_stop 'StopIteration'
+PASS normal_attr 1
+PASS getattr_fallback 'missing:whatever'
+PASS container_getitem 1
+PASS container_delitem False
+PASS container_keys ['b']
+SUMMARY passed=51 failed=0

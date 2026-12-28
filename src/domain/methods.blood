@@ -1,0 +1,211 @@
+/// Builtin method tables (name -> BuiltinId) and set/dict algebra helpers.
+namespace pythonplon.domain
+
+pub fn builtin_method_for(obj: Value, name: str) -> Option<BuiltinId> {
+    match obj {
+        .Str(_) => str_method_id(name),
+        .Bytes(_) => bytes_method_id(name),
+        .List(_) => list_method_id(name),
+        .Tuple(_) => tuple_method_id(name),
+        .Dict(_) => dict_method_id(name),
+        .Set(_) => set_method_id(name),
+        .Int(_) | .Bool(_) => int_method_id(name),
+        .Float(_) => float_method_id(name),
+        .Range(_) => range_method_id(name),
+        _ => .None,
+    }
+}
+
+pub fn builtin_class_method(cid: u32, name: str) -> Option<BuiltinId> {
+    if cid == CLS_DICT && name == "fromkeys" { return .Some(.DictFromkeys) }
+    .None
+}
+
+fn str_method_id(name: str) -> Option<BuiltinId> {
+    if name == "upper" { .Some(.StrUpper) }
+    else if name == "lower" { .Some(.StrLower) }
+    else if name == "strip" { .Some(.StrStrip) }
+    else if name == "lstrip" { .Some(.StrLstrip) }
+    else if name == "rstrip" { .Some(.StrRstrip) }
+    else if name == "split" { .Some(.StrSplit) }
+    else if name == "rsplit" { .Some(.StrRsplit) }
+    else if name == "splitlines" { .Some(.StrSplitlines) }
+    else if name == "join" { .Some(.StrJoin) }
+    else if name == "replace" { .Some(.StrReplace) }
+    else if name == "find" { .Some(.StrFind) }
+    else if name == "rfind" { .Some(.StrRfind) }
+    else if name == "index" { .Some(.StrIndex) }
+    else if name == "rindex" { .Some(.StrRindex) }
+    else if name == "startswith" { .Some(.StrStartswith) }
+    else if name == "endswith" { .Some(.StrEndswith) }
+    else if name == "count" { .Some(.StrCount) }
+    else if name == "isdigit" { .Some(.StrIsdigit) }
+    else if name == "isalpha" { .Some(.StrIsalpha) }
+    else if name == "isalnum" { .Some(.StrIsalnum) }
+    else if name == "isspace" { .Some(.StrIsspace) }
+    else if name == "islower" { .Some(.StrIslower) }
+    else if name == "isupper" { .Some(.StrIsupper) }
+    else if name == "istitle" { .Some(.StrIstitle) }
+    else if name == "isdecimal" { .Some(.StrIsdecimal) }
+    else if name == "isnumeric" { .Some(.StrIsnumeric) }
+    else if name == "isidentifier" { .Some(.StrIsidentifier) }
+    else if name == "title" { .Some(.StrTitle) }
+    else if name == "capitalize" { .Some(.StrCapitalize) }
+    else if name == "swapcase" { .Some(.StrSwapcase) }
+    else if name == "casefold" { .Some(.StrCasefold) }
+    else if name == "center" { .Some(.StrCenter) }
+    else if name == "ljust" { .Some(.StrLjust) }
+    else if name == "rjust" { .Some(.StrRjust) }
+    else if name == "zfill" { .Some(.StrZfill) }
+    else if name == "format" { .Some(.StrFormat) }
+    else if name == "partition" { .Some(.StrPartition) }
+    else if name == "rpartition" { .Some(.StrRpartition) }
+    else if name == "removeprefix" { .Some(.StrRemoveprefix) }
+    else if name == "removesuffix" { .Some(.StrRemovesuffix) }
+    else { .None }
+}
+
+fn bytes_method_id(name: str) -> Option<BuiltinId> {
+    if name == "decode" { .Some(.BytesDecode) } else { .None }
+}
+
+fn list_method_id(name: str) -> Option<BuiltinId> {
+    if name == "append" { .Some(.ListAppend) }
+    else if name == "extend" { .Some(.ListExtend) }
+    else if name == "insert" { .Some(.ListInsert) }
+    else if name == "pop" { .Some(.ListPop) }
+    else if name == "remove" { .Some(.ListRemove) }
+    else if name == "index" { .Some(.ListIndex) }
+    else if name == "count" { .Some(.ListCount) }
+    else if name == "sort" { .Some(.ListSort) }
+    else if name == "reverse" { .Some(.ListReverse) }
+    else if name == "clear" { .Some(.ListClear) }
+    else if name == "copy" { .Some(.ListCopy) }
+    else { .None }
+}
+
+fn tuple_method_id(name: str) -> Option<BuiltinId> {
+    if name == "count" { .Some(.TupleCount) }
+    else if name == "index" { .Some(.TupleIndex) }
+    else { .None }
+}
+
+fn dict_method_id(name: str) -> Option<BuiltinId> {
+    if name == "get" { .Some(.DictGet) }
+    else if name == "keys" { .Some(.DictKeys) }
+    else if name == "values" { .Some(.DictValues) }
+    else if name == "items" { .Some(.DictItems) }
+    else if name == "pop" { .Some(.DictPop) }
+    else if name == "popitem" { .Some(.DictPopitem) }
+    else if name == "update" { .Some(.DictUpdate) }
+    else if name == "setdefault" { .Some(.DictSetdefault) }
+    else if name == "clear" { .Some(.DictClear) }
+    else if name == "copy" { .Some(.DictCopy) }
+    else { .None }
+}
+
+fn set_method_id(name: str) -> Option<BuiltinId> {
+    if name == "add" { .Some(.SetAdd) }
+    else if name == "remove" { .Some(.SetRemove) }
+    else if name == "discard" { .Some(.SetDiscard) }
+    else if name == "pop" { .Some(.SetPop) }
+    else if name == "clear" { .Some(.SetClear) }
+    else if name == "copy" { .Some(.SetCopy) }
+    else if name == "union" { .Some(.SetUnion) }
+    else if name == "intersection" { .Some(.SetIntersection) }
+    else if name == "difference" { .Some(.SetDifference) }
+    else if name == "symmetric_difference" { .Some(.SetSymmetricDifference) }
+    else if name == "update" { .Some(.SetUpdate) }
+    else if name == "intersection_update" { .Some(.SetIntersectionUpdate) }
+    else if name == "difference_update" { .Some(.SetDifferenceUpdate) }
+    else if name == "symmetric_difference_update" { .Some(.SetSymmetricDifferenceUpdate) }
+    else if name == "issubset" { .Some(.SetIssubset) }
+    else if name == "issuperset" { .Some(.SetIssuperset) }
+    else if name == "isdisjoint" { .Some(.SetIsdisjoint) }
+    else { .None }
+}
+
+fn int_method_id(name: str) -> Option<BuiltinId> {
+    if name == "bit_length" { .Some(.IntBitLength) }
+    else if name == "bit_count" { .Some(.IntBitCount) }
+    else { .None }
+}
+
+fn float_method_id(name: str) -> Option<BuiltinId> {
+    if name == "is_integer" { .Some(.FloatIsInteger) }
+    else if name == "hex" { .Some(.FloatHex) } else { .None }
+}
+
+fn range_method_id(name: str) -> Option<BuiltinId> {
+    let _ = name
+    .None
+}
+
+// ---- set operations ------------------------------------------------------
+
+pub fn set_union(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value fails { PyErr } {
+    let out = new_set_empty(mut vm)
+    if out is .Set(oid) {
+        let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
+        for x in xs { let _ = set_add(prog, mut vm, oid, x)? }
+        let ys = vm.sets.get_cloned(b.to_u64()) ?? Vec.new()
+        for y in ys { let _ = set_add(prog, mut vm, oid, y)? }
+    }
+    out
+}
+
+pub fn set_intersection(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value fails { PyErr } {
+    let out = new_set_empty(mut vm)
+    if out is .Set(oid) {
+        let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
+        for x in xs {
+            if set_index(prog, mut vm, b, x)? is .Some(_) {
+                let _ = set_add(prog, mut vm, oid, x)?
+            }
+        }
+    }
+    out
+}
+
+pub fn set_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value fails { PyErr } {
+    let out = new_set_empty(mut vm)
+    if out is .Set(oid) {
+        let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
+        for x in xs {
+            if set_index(prog, mut vm, b, x)? is .None {
+                let _ = set_add(prog, mut vm, oid, x)?
+            }
+        }
+    }
+    out
+}
+
+pub fn set_symmetric_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value fails { PyErr } {
+    let out = new_set_empty(mut vm)
+    if out is .Set(oid) {
+        let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
+        for x in xs {
+            if set_index(prog, mut vm, b, x)? is .None {
+                let _ = set_add(prog, mut vm, oid, x)?
+            }
+        }
+        let ys = vm.sets.get_cloned(b.to_u64()) ?? Vec.new()
+        for y in ys {
+            if set_index(prog, mut vm, a, y)? is .None {
+                let _ = set_add(prog, mut vm, oid, y)?
+            }
+        }
+    }
+    out
+}
+
+pub fn dict_merge(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value fails { PyErr } {
+    let d = new_dict_empty(mut vm)
+    if d is .Dict(did) {
+        let ea = vm.dicts.get_cloned(a.to_u64()) ?? Vec.new()
+        for pair in ea { dict_set(prog, mut vm, did, pair.0, pair.1)? }
+        let eb = vm.dicts.get_cloned(b.to_u64()) ?? Vec.new()
+        for pair in eb { dict_set(prog, mut vm, did, pair.0, pair.1)? }
+    }
+    d
+}

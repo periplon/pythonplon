@@ -1,0 +1,795 @@
+/// The virtual machine state: typed arenas for heap objects, environments,
+/// the builtin namespace, and captured output streams.
+namespace pythonplon.domain
+
+pub const NO_ENV: u32 = std.u32.MAX
+pub const NO_CLASS: u32 = std.u32.MAX
+
+@derive(Copy, std.Eq, std.Show)
+pub enum EnvKind {
+    Module
+    Function
+    Class
+}
+
+pub struct EnvObj {
+    vars: Vec<(u32, Value)>
+    parent: u32
+    kind: EnvKind
+    globals_decl: Vec<u32>
+    nonlocals_decl: Vec<u32>
+}
+
+pub struct FuncObj {
+    name: str
+    params: Vec<Param>
+    defaults: Vec<Value>
+    body: Block
+    expr_body: u32
+    closure_env: u32
+    doc: Option<str>
+    owner_class: u32
+}
+
+pub struct ClassObj {
+    name: str
+    bases: Vec<u32>
+    attrs: Vec<(u32, Value)>
+    builtin: bool
+    doc: Option<str>
+}
+
+pub struct InstObj {
+    class: u32
+    attrs: Vec<(u32, Value)>
+}
+
+@derive(Copy)
+pub struct BoundObj {
+    func: Value
+    this: Value
+}
+
+pub struct ModuleObj {
+    name: str
+    attrs: Vec<(u32, Value)>
+}
+
+pub struct RangeObj {
+    start: i64
+    stop: i64
+    step: i64
+}
+
+pub struct SliceObj {
+    lower: Value
+    upper: Value
+    step: Value
+}
+
+@derive(Copy)
+pub struct SuperObj {
+    cls_start: u32
+    obj: Value
+}
+
+@derive(Copy, std.Show)
+pub enum IterKind {
+    List(u32)
+    Tuple(u32)
+    Str(u32)
+    Bytes(u32)
+    DictKeys(u32)
+    DictValues(u32)
+    DictItems(u32)
+    Set(u32)
+    Range
+    Seq(u32)
+    Enumerate { inner: u32 }
+    Zip(u32)
+    Map { func: Value, inner: u32 }
+    StarMap { func: Value, inner: u32 }
+    Filter { func: Value, inner: u32 }
+    CallSentinel { func: Value, sentinel: Value }
+    UserObj { obj: Value }
+}
+
+pub struct IterObj {
+    kind: IterKind
+    pos: u64
+    done: bool
+    a: i64
+    b: i64
+    c: i64
+}
+
+pub struct Vm {
+    strings: Vec<str>
+    bytes_objs: Vec<Vec<u8>>
+    lists: Vec<Vec<Value>>
+    tuples: Vec<Vec<Value>>
+    dicts: Vec<Vec<(Value, Value)>>
+    sets: Vec<Vec<Value>>
+    funcs: Vec<FuncObj>
+    bigs: Vec<BigInt>
+    classes: Vec<ClassObj>
+    instances: Vec<InstObj>
+    bounds: Vec<BoundObj>
+    iters: Vec<IterObj>
+    modules: Vec<ModuleObj>
+    slices: Vec<SliceObj>
+    ranges: Vec<RangeObj>
+    seq_pool: Vec<Vec<Value>>
+    zip_pool: Vec<Vec<u32>>
+    envs: Vec<EnvObj>
+    out: str
+    err_out: str
+    symbols: Vec<str>
+    sym_map: Map<str, u32>
+    builtin_vars: Map<u32, Value>
+    const_strings: Vec<Value>
+    const_bytes: Vec<Value>
+    depth: u32
+    max_depth: u32
+    exc_stack: Vec<PyErr>
+    argv: Vec<str>
+    supers: Vec<SuperObj>
+    cur_env: u32
+    cur_func: u32
+    cur_owner: u32
+}
+
+// ---- construction --------------------------------------------------------
+
+fn make_class(name: str, bases: Vec<u32>, builtin: bool) -> ClassObj {
+    ClassObj { name: name.clone(), bases: bases.clone(), attrs: Vec.new(), builtin, doc: Option.None }
+}
+
+pub fn vm_init(prog: Program) -> Vm {
+    let vm = Vm {
+        strings: Vec.new(),
+        bytes_objs: Vec.new(),
+        lists: Vec.new(),
+        tuples: Vec.new(),
+        dicts: Vec.new(),
+        sets: Vec.new(),
+        funcs: Vec.new(),
+        bigs: Vec.new(),
+        classes: Vec.new(),
+        instances: Vec.new(),
+        bounds: Vec.new(),
+        iters: Vec.new(),
+        modules: Vec.new(),
+        slices: Vec.new(),
+        ranges: Vec.new(),
+        seq_pool: Vec.new(),
+        zip_pool: Vec.new(),
+        envs: Vec.new(),
+        out: "",
+        err_out: "",
+        symbols: Vec.new(),
+        sym_map: Map.new(),
+        builtin_vars: Map.new(),
+        const_strings: Vec.new(),
+        const_bytes: Vec.new(),
+        depth: 0,
+        max_depth: 900,
+        exc_stack: Vec.new(),
+        argv: ["prog"],
+        supers: Vec.new(),
+        cur_env: NO_ENV,
+        cur_func: std.u32.MAX,
+        cur_owner: NO_CLASS,
+    }
+    for s in prog.symbols {
+        vm.symbols.push(s.clone())
+        let id = (vm.symbols.len() - 1).to_u32()
+        vm.sym_map.insert(s.clone(), id)
+    }
+    for entry in prog.str_pool {
+        let id = vm.strings.len().to_u32()
+        vm.strings.push(entry.clone())
+        vm.const_strings.push(.Str(id))
+    }
+    for bytes in prog.bytes_pool {
+        let id = vm.bytes_objs.len().to_u32()
+        vm.bytes_objs.push(bytes.clone())
+        vm.const_bytes.push(.Bytes(id))
+    }
+    init_classes(mut vm)
+    init_builtins(mut vm)
+    let glob = EnvObj {
+        vars: Vec.new(),
+        parent: NO_ENV,
+        kind: .Module,
+        globals_decl: Vec.new(),
+        nonlocals_decl: Vec.new(),
+    }
+    vm.envs.push(glob)
+    vm
+}
+
+fn add_class(mut vm: Vm, name: str, bases: Vec<u32>) {
+    vm.classes.push(make_class(name, bases, true))
+}
+
+fn add_exc_class(mut vm: Vm, name: str, base: u32) {
+    vm.classes.push(make_class(name, [base], true))
+}
+
+fn init_classes(mut vm: Vm) {
+    // Order must match the CLS_* constants in error.blood.
+    add_class(mut vm, "object", [])
+    add_class(mut vm, "type", [CLS_OBJECT])
+    add_class(mut vm, "int", [CLS_OBJECT])
+    add_class(mut vm, "bool", [CLS_INT])
+    add_class(mut vm, "float", [CLS_OBJECT])
+    add_class(mut vm, "str", [CLS_OBJECT])
+    add_class(mut vm, "bytes", [CLS_OBJECT])
+    add_class(mut vm, "list", [CLS_OBJECT])
+    add_class(mut vm, "tuple", [CLS_OBJECT])
+    add_class(mut vm, "dict", [CLS_OBJECT])
+    add_class(mut vm, "set", [CLS_OBJECT])
+    add_class(mut vm, "frozenset", [CLS_OBJECT])
+    add_class(mut vm, "range", [CLS_OBJECT])
+    add_class(mut vm, "slice", [CLS_OBJECT])
+    add_class(mut vm, "NoneType", [CLS_OBJECT])
+    add_class(mut vm, "function", [CLS_OBJECT])
+    add_class(mut vm, "builtin_function_or_method", [CLS_OBJECT])
+    add_class(mut vm, "method", [CLS_OBJECT])
+    add_class(mut vm, "module", [CLS_OBJECT])
+    add_class(mut vm, "iterator", [CLS_OBJECT])
+    add_class(mut vm, "NotImplementedType", [CLS_OBJECT])
+    add_class(mut vm, "ellipsis", [CLS_OBJECT])
+    add_class(mut vm, "BaseException", [CLS_OBJECT])
+    add_exc_class(mut vm, "Exception", CLS_BASE_EXCEPTION)
+    add_exc_class(mut vm, "ArithmeticError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "ZeroDivisionError", CLS_ARITHMETIC_ERROR)
+    add_exc_class(mut vm, "OverflowError", CLS_ARITHMETIC_ERROR)
+    add_exc_class(mut vm, "LookupError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "IndexError", CLS_LOOKUP_ERROR)
+    add_exc_class(mut vm, "KeyError", CLS_LOOKUP_ERROR)
+    add_exc_class(mut vm, "ValueError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "TypeError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "NameError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "UnboundLocalError", CLS_NAME_ERROR)
+    add_exc_class(mut vm, "AttributeError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "AssertionError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "RuntimeError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "RecursionError", CLS_RUNTIME_ERROR)
+    add_exc_class(mut vm, "StopIteration", CLS_EXCEPTION)
+    add_exc_class(mut vm, "NotImplementedError", CLS_RUNTIME_ERROR)
+    add_exc_class(mut vm, "SyntaxError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "IndentationError", CLS_SYNTAX_ERROR)
+    add_exc_class(mut vm, "TabError", CLS_INDENTATION_ERROR)
+    add_exc_class(mut vm, "OSError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "FileNotFoundError", CLS_OS_ERROR)
+    add_exc_class(mut vm, "ImportError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "ModuleNotFoundError", CLS_IMPORT_ERROR)
+    add_exc_class(mut vm, "SystemExit", CLS_BASE_EXCEPTION)
+    add_exc_class(mut vm, "KeyboardInterrupt", CLS_BASE_EXCEPTION)
+    add_exc_class(mut vm, "GeneratorExit", CLS_BASE_EXCEPTION)
+    add_exc_class(mut vm, "StopAsyncIteration", CLS_EXCEPTION)
+    add_exc_class(mut vm, "FloatingPointError", CLS_ARITHMETIC_ERROR)
+    add_exc_class(mut vm, "EOFError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "UnicodeError", CLS_VALUE_ERROR)
+    add_exc_class(mut vm, "Warning", CLS_EXCEPTION)
+    add_exc_class(mut vm, "UserWarning", CLS_WARNING)
+    add_exc_class(mut vm, "DeprecationWarning", CLS_WARNING)
+    add_exc_class(mut vm, "MemoryError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "BufferError", CLS_EXCEPTION)
+    add_class(mut vm, "dict_keys", [CLS_OBJECT])
+    add_class(mut vm, "dict_values", [CLS_OBJECT])
+    add_class(mut vm, "dict_items", [CLS_OBJECT])
+}
+
+fn register_builtin(mut vm: Vm, name: str, f: BuiltinId) {
+    let sym = vm_intern(mut vm, name)
+    vm.builtin_vars.insert(sym, .Builtin(f))
+}
+
+fn register_class_name(mut vm: Vm, name: str, cls: u32) {
+    let sym = vm_intern(mut vm, name)
+    vm.builtin_vars.insert(sym, .Class(cls))
+}
+
+fn init_builtins(mut vm: Vm) {
+    register_builtin(mut vm, "print", .Print)
+    register_builtin(mut vm, "len", .Len)
+    register_builtin(mut vm, "abs", .Abs)
+    register_builtin(mut vm, "min", .Min)
+    register_builtin(mut vm, "max", .Max)
+    register_builtin(mut vm, "sum", .Sum)
+    register_builtin(mut vm, "sorted", .Sorted)
+    register_builtin(mut vm, "reversed", .Reversed)
+    register_builtin(mut vm, "enumerate", .Enumerate)
+    register_builtin(mut vm, "zip", .Zip)
+    register_builtin(mut vm, "map", .Map)
+    register_builtin(mut vm, "filter", .Filter)
+    register_builtin(mut vm, "any", .Any)
+    register_builtin(mut vm, "all", .All)
+    register_builtin(mut vm, "isinstance", .Isinstance)
+    register_builtin(mut vm, "issubclass", .Issubclass)
+    register_builtin(mut vm, "repr", .Repr)
+    register_builtin(mut vm, "ord", .Ord)
+    register_builtin(mut vm, "chr", .Chr)
+    register_builtin(mut vm, "id", .Id)
+    register_builtin(mut vm, "hash", .Hash)
+    register_builtin(mut vm, "round", .Round)
+    register_builtin(mut vm, "divmod", .Divmod)
+    register_builtin(mut vm, "pow", .Pow)
+    register_builtin(mut vm, "callable", .Callable)
+    register_builtin(mut vm, "iter", .Iter)
+    register_builtin(mut vm, "next", .Next)
+    register_builtin(mut vm, "getattr", .Getattr)
+    register_builtin(mut vm, "setattr", .Setattr)
+    register_builtin(mut vm, "hasattr", .Hasattr)
+    register_builtin(mut vm, "delattr", .Delattr)
+    register_builtin(mut vm, "format", .Format)
+    register_builtin(mut vm, "hex", .Hex)
+    register_builtin(mut vm, "oct", .Oct)
+    register_builtin(mut vm, "bin", .Bin)
+    register_builtin(mut vm, "ascii", .Ascii)
+    register_builtin(mut vm, "super", .Super)
+    register_builtin(mut vm, "dir", .Dir)
+    register_builtin(mut vm, "vars", .Vars)
+    register_class_name(mut vm, "int", CLS_INT)
+    register_class_name(mut vm, "float", CLS_FLOAT)
+    register_class_name(mut vm, "str", CLS_STR)
+    register_class_name(mut vm, "bool", CLS_BOOL)
+    register_class_name(mut vm, "list", CLS_LIST)
+    register_class_name(mut vm, "tuple", CLS_TUPLE)
+    register_class_name(mut vm, "dict", CLS_DICT)
+    register_class_name(mut vm, "set", CLS_SET)
+    register_class_name(mut vm, "frozenset", CLS_FROZENSET)
+    register_class_name(mut vm, "bytes", CLS_BYTES)
+    register_class_name(mut vm, "range", CLS_RANGE)
+    register_class_name(mut vm, "slice", CLS_SLICE)
+    register_class_name(mut vm, "object", CLS_OBJECT)
+    register_class_name(mut vm, "type", CLS_TYPE)
+    register_class_name(mut vm, "BaseException", CLS_BASE_EXCEPTION)
+    register_class_name(mut vm, "Exception", CLS_EXCEPTION)
+    register_class_name(mut vm, "ArithmeticError", CLS_ARITHMETIC_ERROR)
+    register_class_name(mut vm, "ZeroDivisionError", CLS_ZERO_DIVISION_ERROR)
+    register_class_name(mut vm, "OverflowError", CLS_OVERFLOW_ERROR)
+    register_class_name(mut vm, "FloatingPointError", CLS_FLOATING_POINT_ERROR)
+    register_class_name(mut vm, "LookupError", CLS_LOOKUP_ERROR)
+    register_class_name(mut vm, "IndexError", CLS_INDEX_ERROR)
+    register_class_name(mut vm, "KeyError", CLS_KEY_ERROR)
+    register_class_name(mut vm, "ValueError", CLS_VALUE_ERROR)
+    register_class_name(mut vm, "TypeError", CLS_TYPE_ERROR)
+    register_class_name(mut vm, "NameError", CLS_NAME_ERROR)
+    register_class_name(mut vm, "UnboundLocalError", CLS_UNBOUND_LOCAL_ERROR)
+    register_class_name(mut vm, "AttributeError", CLS_ATTRIBUTE_ERROR)
+    register_class_name(mut vm, "AssertionError", CLS_ASSERTION_ERROR)
+    register_class_name(mut vm, "RuntimeError", CLS_RUNTIME_ERROR)
+    register_class_name(mut vm, "RecursionError", CLS_RECURSION_ERROR)
+    register_class_name(mut vm, "StopIteration", CLS_STOP_ITERATION)
+    register_class_name(mut vm, "NotImplementedError", CLS_NOT_IMPLEMENTED_ERROR)
+    register_class_name(mut vm, "SyntaxError", CLS_SYNTAX_ERROR)
+    register_class_name(mut vm, "IndentationError", CLS_INDENTATION_ERROR)
+    register_class_name(mut vm, "TabError", CLS_TAB_ERROR)
+    register_class_name(mut vm, "OSError", CLS_OS_ERROR)
+    register_class_name(mut vm, "FileNotFoundError", CLS_FILE_NOT_FOUND_ERROR)
+    register_class_name(mut vm, "ImportError", CLS_IMPORT_ERROR)
+    register_class_name(mut vm, "ModuleNotFoundError", CLS_MODULE_NOT_FOUND_ERROR)
+    register_class_name(mut vm, "SystemExit", CLS_SYSTEM_EXIT)
+    register_class_name(mut vm, "KeyboardInterrupt", CLS_KEYBOARD_INTERRUPT)
+    register_class_name(mut vm, "GeneratorExit", CLS_GENERATOR_EXIT)
+    register_class_name(mut vm, "StopAsyncIteration", CLS_STOP_ASYNC_ITERATION)
+    register_class_name(mut vm, "EOFError", CLS_EOF_ERROR)
+    register_class_name(mut vm, "UnicodeError", CLS_UNICODE_ERROR)
+    register_class_name(mut vm, "Warning", CLS_WARNING)
+    register_class_name(mut vm, "UserWarning", CLS_USER_WARNING)
+    register_class_name(mut vm, "DeprecationWarning", CLS_DEPRECATION_WARNING)
+    register_class_name(mut vm, "MemoryError", CLS_MEMORY_ERROR)
+    register_class_name(mut vm, "BufferError", CLS_BUFFER_ERROR)
+    let ni_sym = vm_intern(mut vm, "NotImplemented")
+    vm.builtin_vars.insert(ni_sym, .NotImplemented)
+    let el_sym = vm_intern(mut vm, "Ellipsis")
+    vm.builtin_vars.insert(el_sym, .Ellipsis)
+}
+
+// ---- symbols and simple constructors ------------------------------------
+
+pub fn vm_intern(mut vm: Vm, name: str) -> u32 {
+    if vm.sym_map.lookup_str(name) is .Some(id) {
+        return id
+    }
+    let id = vm.symbols.len().to_u32()
+    vm.symbols.push(name.clone())
+    vm.sym_map.insert(name.clone(), id)
+    id
+}
+
+pub fn sym_name(vm: Vm, sym: u32) -> str {
+    vm.symbols.get_cloned(sym.to_u64()) ?? ""
+}
+
+pub fn new_str(mut vm: Vm, s: str) -> Value {
+    let id = vm.strings.len().to_u32()
+    vm.strings.push(s.clone())
+    .Str(id)
+}
+
+pub fn str_content(vm: Vm, id: u32) -> str {
+    vm.strings.get_cloned(id.to_u64()) ?? ""
+}
+
+pub fn new_bytes(mut vm: Vm, move b: Vec<u8>) -> Value {
+    let id = vm.bytes_objs.len().to_u32()
+    vm.bytes_objs.push(move b)
+    .Bytes(id)
+}
+
+pub fn new_list(mut vm: Vm, move items: Vec<Value>) -> Value {
+    let id = vm.lists.len().to_u32()
+    vm.lists.push(move items)
+    .List(id)
+}
+
+pub fn new_tuple(mut vm: Vm, move items: Vec<Value>) -> Value {
+    let id = vm.tuples.len().to_u32()
+    vm.tuples.push(move items)
+    .Tuple(id)
+}
+
+/// Returns the backing set id when `v` is a frozenset instance.
+pub fn frozenset_id(vm: Vm, v: Value) -> Option<u32> {
+    if v is .Instance(iid) {
+        if vm.instances[iid.to_u64()].class == CLS_FROZENSET {
+            for pair in vm.instances[iid.to_u64()].attrs {
+                if sym_name(vm, pair.0) == "_set" {
+                    if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+                }
+            }
+        }
+    }
+    Option.None
+}
+
+/// Returns the set id of a set or frozenset value.
+pub fn setlike_id(vm: Vm, v: Value) -> Option<u32> {
+    if v is .Set(sid) { Option.Some(sid) } else { frozenset_id(vm, v) }
+}
+
+pub fn new_frozenset_from_set(mut vm: Vm, sid: u32) -> Value {
+    let inst = new_instance(mut vm, CLS_FROZENSET)
+    let sym = vm_intern(mut vm, "_set")
+    if inst is .Instance(iid) {
+        vars_set_pub(mut vm.instances[iid.to_u64()].attrs, sym, .Int(sid.to_i64()))
+    }
+    inst
+}
+
+/// Builds a dict view object (`d.keys()`, `d.values()`, `d.items()`).
+pub fn new_dict_view(mut vm: Vm, cls: u32, did: u32) -> Value {
+    let inst = new_instance(mut vm, cls)
+    let sym = vm_intern(mut vm, "_dict")
+    if inst is .Instance(iid) {
+        vars_set_pub(mut vm.instances[iid.to_u64()].attrs, sym, .Int(did.to_i64()))
+    }
+    inst
+}
+
+pub fn dict_view_dict_id(vm: Vm, inst_id: u32) -> Option<u32> {
+    for pair in vm.instances[inst_id.to_u64()].attrs {
+        if sym_name(vm, pair.0) == "_dict" {
+            if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+        }
+    }
+    Option.None
+}
+
+pub fn new_dict_empty(mut vm: Vm) -> Value {
+    let id = vm.dicts.len().to_u32()
+    vm.dicts.push(Vec.new())
+    .Dict(id)
+}
+
+pub fn new_set_empty(mut vm: Vm) -> Value {
+    let id = vm.sets.len().to_u32()
+    vm.sets.push(Vec.new())
+    .Set(id)
+}
+
+pub fn new_instance(mut vm: Vm, class: u32) -> Value {
+    let id = vm.instances.len().to_u32()
+    vm.instances.push(InstObj { class, attrs: Vec.new() })
+    .Instance(id)
+}
+
+pub fn new_range(mut vm: Vm, start: i64, stop: i64, step: i64) -> Value {
+    let id = vm.ranges.len().to_u32()
+    vm.ranges.push(RangeObj { start, stop, step })
+    .Range(id)
+}
+
+pub fn new_slice(mut vm: Vm, lower: Value, upper: Value, step: Value) -> Value {
+    let id = vm.slices.len().to_u32()
+    vm.slices.push(SliceObj { lower, upper, step })
+    .Slice(id)
+}
+
+pub fn new_bound(mut vm: Vm, func: Value, this: Value) -> Value {
+    let id = vm.bounds.len().to_u32()
+    vm.bounds.push(BoundObj { func, this })
+    .Bound(id)
+}
+
+pub fn new_seq_iter(mut vm: Vm, move items: Vec<Value>) -> Value {
+    let sid = vm.seq_pool.len().to_u32()
+    vm.seq_pool.push(move items)
+    new_iter(mut vm, .Seq(sid))
+}
+
+pub fn new_zip_iter(mut vm: Vm, move iters: Vec<u32>) -> Value {
+    let zid = vm.zip_pool.len().to_u32()
+    vm.zip_pool.push(move iters)
+    new_iter(mut vm, .Zip(zid))
+}
+
+pub fn new_iter(mut vm: Vm, move kind: IterKind) -> Value {
+    let id = vm.iters.len().to_u32()
+    vm.iters.push(IterObj { kind, pos: 0, done: false, a: 0, b: 0, c: 0 })
+    .Iter(id)
+}
+
+// ---- environments --------------------------------------------------------
+
+pub fn new_env(mut vm: Vm, parent: u32, kind: EnvKind) -> u32 {
+    let id = vm.envs.len().to_u32()
+    vm.envs.push(EnvObj {
+        vars: Vec.new(),
+        parent,
+        kind,
+        globals_decl: Vec.new(),
+        nonlocals_decl: Vec.new(),
+    })
+    id
+}
+
+fn vec_has(xs: [u32], item: u32) -> bool {
+    for x in xs {
+        if x == item { return true }
+    }
+    false
+}
+
+fn vars_get(vars: [(u32, Value)], sym: u32) -> Option<Value> {
+    for pair in vars {
+        if pair.0 == sym { return .Some(pair.1) }
+    }
+    .None
+}
+
+fn vars_set(mut vars: Vec<(u32, Value)>, sym: u32, v: Value) {
+    for i in 0..vars.len() {
+        if vars[i].0 == sym {
+            vars[i] = (sym, v)
+            return
+        }
+    }
+    vars.push((sym, v))
+}
+
+/// Resolves a name in an environment chain, then the builtin namespace.
+pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
+    if env_id == NO_ENV { return vm.builtin_vars.get_cloned(sym) }
+    let frame = vm.envs[env_id.to_u64()]
+    if vec_has(frame.globals_decl, sym) {
+        let glob = vm.envs[0]
+        if vars_get(glob.vars, sym) is .Some(v) { return .Some(v) }
+        return vm.builtin_vars.get_cloned(sym)
+    }
+    if vec_has(frame.nonlocals_decl, sym) {
+        return env_get_nonlocal(vm, frame.parent, sym)
+    }
+    if vars_get(frame.vars, sym) is .Some(v) { return .Some(v) }
+    let p = frame.parent
+    if p == NO_ENV { return vm.builtin_vars.get_cloned(sym) }
+    env_get(vm, p, sym)
+}
+
+fn env_get_nonlocal(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
+    if env_id == NO_ENV { return .None }
+    let frame = vm.envs[env_id.to_u64()]
+    if frame.kind is .Module { return .None }
+    if vars_get(frame.vars, sym) is .Some(v) { return .Some(v) }
+    env_get_nonlocal(vm, frame.parent, sym)
+}
+
+/// Assigns a name in an environment, honouring global/nonlocal declarations.
+pub fn env_set(mut vm: Vm, env_id: u32, sym: u32, v: Value) fails { PyErr } {
+    let is_global = vec_has(vm.envs[env_id.to_u64()].globals_decl, sym)
+    if is_global {
+        vars_set(mut vm.envs[0].vars, sym, v)
+        return
+    }
+    let is_nonlocal = vec_has(vm.envs[env_id.to_u64()].nonlocals_decl, sym)
+    if is_nonlocal {
+        let target = find_nonlocal_frame(vm, vm.envs[env_id.to_u64()].parent, sym)
+        if target == NO_ENV {
+            fail make_err(CLS_NAME_ERROR, "no binding for nonlocal variable found")
+        }
+        vars_set(mut vm.envs[target.to_u64()].vars, sym, v)
+        return
+    }
+    vars_set(mut vm.envs[env_id.to_u64()].vars, sym, v)
+}
+
+fn find_nonlocal_frame(vm: Vm, env_id: u32, sym: u32) -> u32 {
+    if env_id == NO_ENV { return NO_ENV }
+    let frame = vm.envs[env_id.to_u64()]
+    if frame.kind is .Module { return NO_ENV }
+    if vars_get(frame.vars, sym) is .Some(_) { return env_id }
+    find_nonlocal_frame(vm, frame.parent, sym)
+}
+
+/// Binds a name in the environment's own frame (def, params, loop targets).
+pub fn env_define(mut vm: Vm, env_id: u32, sym: u32, v: Value) {
+    vars_set(mut vm.envs[env_id.to_u64()].vars, sym, v)
+}
+
+pub fn env_declare_global(mut vm: Vm, env_id: u32, sym: u32) {
+    vm.envs[env_id.to_u64()].globals_decl.push(sym)
+}
+
+pub fn env_declare_nonlocal(mut vm: Vm, env_id: u32, sym: u32) {
+    vm.envs[env_id.to_u64()].nonlocals_decl.push(sym)
+}
+
+// ---- type queries --------------------------------------------------------
+
+/// Returns the built-in class id or the user class id of a value.
+pub fn class_of(vm: Vm, v: Value) -> u32 {
+    match v {
+        .None => CLS_NONE
+        .Bool(_) => CLS_BOOL
+        .Int(_) => CLS_INT
+        .Big(_) => CLS_INT
+        .Float(_) => CLS_FLOAT
+        .Str(_) => CLS_STR
+        .Bytes(_) => CLS_BYTES
+        .List(_) => CLS_LIST
+        .Tuple(_) => CLS_TUPLE
+        .Dict(_) => CLS_DICT
+        .Set(_) => CLS_SET
+        .Func(_) => CLS_FUNCTION
+        .Builtin(_) => CLS_BUILTIN
+        .Class(_) => CLS_TYPE
+        .Instance(id) => vm.instances[id.to_u64()].class
+        .Bound(_) => CLS_METHOD
+        .Iter(_) => CLS_ITERATOR
+        .Module(_) => CLS_MODULE
+        .Slice(_) => CLS_SLICE
+        .Range(_) => CLS_RANGE
+        .Super(_) => CLS_OBJECT
+        .NotImplemented => CLS_NOT_IMPLEMENTED
+        .Ellipsis => CLS_ELLIPSIS
+    }
+}
+
+pub fn class_name(vm: Vm, cls: u32) -> str {
+    if cls.to_u64() < vm.classes.len() {
+        vm.classes[cls.to_u64()].name.clone()
+    } else {
+        "?"
+    }
+}
+
+pub fn type_name(vm: Vm, v: Value) -> str {
+    class_name(vm, class_of(vm, v))
+}
+
+/// True when class `sub` is `sup` or derives from it (depth-first over bases).
+pub fn is_subclass(vm: Vm, sub: u32, sup: u32) -> bool fails { PyErr } {
+    if sub == sup { return true }
+    if sub.to_u64() >= vm.classes.len() { return false }
+    let bases = vm.classes[sub.to_u64()].bases.clone()
+    for b in bases {
+        if is_subclass(vm, b, sup)? { return true }
+    }
+    false
+}
+
+pub fn make_err(cls: u32, msg: str) -> PyErr {
+    PyErr { cls, msg: msg.clone(), line: 0, has_obj: false, obj: .None }
+}
+
+/// Builds a KeyError carrying the missing key as its argument.
+pub fn key_error(mut vm: Vm, key: Value) -> PyErr {
+    let args: Vec<Value> = [key]
+    let inst = make_exc_instance(mut vm, CLS_KEY_ERROR, move args)
+    err_from_instance(mut vm, inst)
+}
+
+/// Creates an exception instance carrying `args`.
+pub fn make_exc_instance(mut vm: Vm, cls: u32, move args: Vec<Value>) -> Value {
+    let inst = new_instance(mut vm, cls)
+    if inst is .Instance(id) {
+        let args_sym = vm_intern(mut vm, "args")
+        let tup = new_tuple(mut vm, move args)
+        vars_set(mut vm.instances[id.to_u64()].attrs, args_sym, tup)
+    }
+    inst
+}
+
+/// Turns a PyErr into a materialised exception instance.
+pub fn materialize_err(mut vm: Vm, e: PyErr) -> Value {
+    if e.has_obj { return e.obj }
+    let args: Vec<Value> = Vec.new()
+    if e.msg.len() > 0 {
+        args.push(new_str(mut vm, e.msg.clone()))
+    }
+    make_exc_instance(mut vm, e.cls, args)
+}
+
+/// Builds a PyErr from a materialised exception instance.
+pub fn err_from_instance(mut vm: Vm, inst: Value) -> PyErr {
+    let cls = class_of(vm, inst)
+    let msg = exc_message(vm, inst)
+    PyErr { cls, msg, line: 0, has_obj: true, obj: inst }
+}
+
+/// Exception message: str(args[0]) when there is a single arg.
+pub fn exc_message(vm: Vm, inst: Value) -> str {
+    if inst is .Instance(id) {
+        for pair in vm.instances[id.to_u64()].attrs {
+            if sym_name(vm, pair.0) == "args" {
+                if pair.1 is .Tuple(tid) {
+                    let items = vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
+                    if items.len() == 1 {
+                        return value_str_simple(vm, items[0])
+                    } else if items.len() > 1 {
+                        return value_repr_simple(vm, items)
+                    }
+                }
+            }
+        }
+    }
+    ""
+}
+
+/// Minimal `str()` for an exception argument without needing the full runtime.
+fn value_str_simple(vm: Vm, v: Value) -> str {
+    match v {
+        .Str(id) => str_content(vm, id)
+        .Int(n) => std.text.show(n)
+        .Float(x) => std.text.show(x)
+        .Bool(b) => if b { "True" } else { "False" }
+        .None => "None"
+        .Bytes(id) => bytes_repr(vm, id)
+        _ => class_name(vm, class_of(vm, v))
+    }
+}
+
+fn value_repr_simple(vm: Vm, items: Vec<Value>) -> str {
+    let out: str = "("
+    for i in 0..items.len() {
+        if i > 0 { out.push(", ") }
+        out.push(value_str_simple(vm, items[i]))
+    }
+    out.push(")")
+    out
+}
+
+pub fn bytes_repr(vm: Vm, id: u32) -> str {
+    let out: str = "b'"
+    let bs = vm.bytes_objs.get_cloned(id.to_u64()) ?? Vec.new()
+    for b in bs {
+        let c: u8 = b
+        if c == '\\' || c == '\'' { out.push("\\"); out.push_scalar(c.to_u32()) }
+        else if c == '\n' { out.push("\\n") }
+        else if c == '\r' { out.push("\\r") }
+        else if c == '\t' { out.push("\\t") }
+        else if c >= 32 && c < 127 { out.push_scalar(c.to_u32()) }
+        else { out.push("\\x"); push_hex_digit(mut out, c / 16); push_hex_digit(mut out, c % 16) }
+    }
+    out.push("'")
+    out
+}
+
+pub fn push_hex_digit(mut s: str, d: u8) {
+    if d < 10 { s.push_scalar(('0' + d).to_u32()) } else { s.push_scalar(('a' + d - 10).to_u32()) }
+}

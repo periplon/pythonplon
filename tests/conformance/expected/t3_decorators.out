@@ -1,0 +1,39 @@
+PASS simple_decorator '[hi bob]'
+PASS decorator_wrapped_name 'hello'
+PASS decorator_replaced_function True
+PASS decorator_factory_call ('math', 5)
+PASS decorator_factory_name 'add'
+PASS decorator_factory_doc 'Add two values.'
+PASS decorator_factory_attr 'math'
+PASS stacked_result 'F(S(x))'
+PASS stacked_order ['first-before', 'second-before', 'leaf', 'second-after', 'first-after']
+PASS register_at_definition ['alpha', 'beta']
+PASS registered_call 'alphabeta'
+PASS repeat_decorator ['pong1', 'pong1', 'pong1']
+PASS decorated_method_fetch 'value:a'
+PASS decorated_method_store ('b', 2)
+PASS decorated_method_calls ['fetch', 'store']
+PASS decorated_method_per_instance []
+PASS decorated_method_own_state 'value:c'
+PASS decorator_under_classmethod 'P:3'
+PASS decorator_under_staticmethod 'S:4'
+PASS class_decorator_repr 'Box(7)'
+PASS class_decorator_attr True
+PASS class_decorator_call 1
+PASS class_decorator_with_args '2.0'
+PASS class_decorator_replacement 'Open'
+PASS class_decorator_replacement_attr True
+PASS class_decorator_replacement_method 'hello'
+PASS fallback_ok 2.5
+PASS fallback_zero -1
+PASS fallback_value_error "value-error:invalid literal for int() with base 10: 'abc'"
+PASS fallback_ok_int 12
+PASS stacked_with_args '<mid>'
+PASS decorate_lambda '[yo ann]'
+PASS decorator_original_ref 5
+PASS decorator_original_call 5
+PASS memo_square 25
+PASS memo_cache_populated {5: 25}
+PASS memo_other 36
+PASS memo_cache_two [(5, 25), (6, 36)]
+SUMMARY passed=38 failed=0

@@ -1,0 +1,556 @@
+/// Arbitrary-precision integers for Python `int` semantics beyond `i64`.
+/// Sign-magnitude representation with little-endian 32-bit limbs, always
+/// canonical (no leading zero limbs; zero has `neg == false` and no limbs).
+namespace pythonplon.domain
+
+pub struct BigInt {
+    neg: bool
+    limbs: Vec<u32>
+}
+
+pub fn big_zero() -> BigInt {
+    BigInt { neg: false, limbs: Vec.new() }
+}
+
+pub fn big_one() -> BigInt {
+    let ls: Vec<u32> = [1]
+    BigInt { neg: false, limbs: ls }
+}
+
+pub fn big_norm(b: BigInt) -> BigInt {
+    let ls = b.limbs.clone()
+    let mut_len = ls.len()
+    while mut_len > 0 && ls[mut_len - 1] == 0 { mut_len -= 1 }
+    let out: Vec<u32> = Vec.new()
+    for i in 0..mut_len { out.push(ls[i]) }
+    let neg = if mut_len == 0 { false } else { b.neg }
+    BigInt { neg, limbs: move out }
+}
+
+pub fn big_from_u64(mag: u64, neg: bool) -> BigInt {
+    let ls: Vec<u32> = Vec.new()
+    if mag != 0 {
+        ls.push((mag & 0xFFFFFFFF).to_u32())
+        let hi = mag >> 32
+        if hi != 0 { ls.push((hi & 0xFFFFFFFF).to_u32()) }
+    }
+    BigInt { neg: if ls.len() == 0 { false } else { neg }, limbs: ls }
+}
+
+pub fn big_from_i64(x: i64) -> BigInt {
+    if x == 0 { return big_zero() }
+    let neg = x < 0
+    let mag: u64 = if neg { 0u64.wrapping_sub(x.to_u64()) } else { x.to_u64() }
+    big_from_u64(mag, neg)
+}
+
+pub fn big_is_zero(a: BigInt) -> bool { a.limbs.len() == 0 }
+
+/// Parses a decimal literal (optional sign, underscores allowed).
+pub fn big_from_str(raw: str) -> BigInt {
+    let t = raw.trim()
+    let neg = t.len() > 0 && t.byte(0) == '-'
+    let mut_i: u64 = if t.len() > 0 && (t.byte(0) == '-' || t.byte(0) == '+') { 1 } else { 0 }
+    let acc = big_zero()
+    while mut_i < t.len() {
+        let c = t.byte(mut_i)
+        if c != '_' && c >= '0' && c <= '9' {
+            acc = big_mul_small(acc, 10)
+            acc = big_add_small(acc, (c - '0').to_u32())
+        }
+        mut_i += 1
+    }
+    big_norm(BigInt { neg: if big_is_zero(acc) { false } else { neg }, limbs: acc.limbs.clone() })
+}
+
+pub fn big_mul_small(a: BigInt, m: u32) -> BigInt {
+    if m == 0 || big_is_zero(a) { return big_zero() }
+    let ls: Vec<u32> = Vec.new()
+    let carry: u64 = 0
+    for i in 0..a.limbs.len() {
+        let cur: u64 = a.limbs[i].to_u64() * m.to_u64() + carry
+        ls.push((cur & 0xFFFFFFFF).to_u32())
+        carry = cur >> 32
+    }
+    if carry != 0 { ls.push(carry.to_u32()) }
+    BigInt { neg: a.neg, limbs: ls }
+}
+
+pub fn big_add_small(a: BigInt, d: u32) -> BigInt {
+    let ls: Vec<u32> = a.limbs.clone()
+    let carry: u64 = d.to_u64()
+    let mut_i: u64 = 0
+    let mut_c = carry
+    while mut_c > 0 {
+        if mut_i < ls.len() {
+            let cur: u64 = ls[mut_i].to_u64() + mut_c
+            ls[mut_i] = (cur & 0xFFFFFFFF).to_u32()
+            mut_c = cur >> 32
+        } else {
+            ls.push((mut_c & 0xFFFFFFFF).to_u32())
+            mut_c >>= 32
+        }
+        mut_i += 1
+    }
+    big_norm(BigInt { neg: a.neg, limbs: ls })
+}
+
+pub fn big_bit_len(a: BigInt) -> u64 {
+    if a.limbs.len() == 0 { return 0 }
+    let top = a.limbs[a.limbs.len() - 1]
+    (a.limbs.len() - 1) * 32 + (32 - top.leading_zeros()).to_u64()
+}
+
+fn big_get_bit(a: BigInt, i: u64) -> bool {
+    let li = i / 32
+    if li >= a.limbs.len() { return false }
+    ((a.limbs[li] >> (i % 32).to_u32()) & 1) != 0
+}
+
+fn big_set_bit(a: BigInt, i: u64) -> BigInt {
+    let ls: Vec<u32> = a.limbs.clone()
+    let li = i / 32
+    while ls.len() <= li { ls.push(0) }
+    ls[li] = ls[li] | (1u32 << (i % 32).to_u32())
+    BigInt { neg: a.neg, limbs: ls }
+}
+
+fn big_cmp_abs(a: BigInt, b: BigInt) -> i32 {
+    if a.limbs.len() != b.limbs.len() {
+        return if a.limbs.len() < b.limbs.len() { -1 } else { 1 }
+    }
+    let mut_i: i64 = a.limbs.len().to_i64() - 1
+    while mut_i >= 0 {
+        let x = a.limbs[mut_i.to_u64()]
+        let y = b.limbs[mut_i.to_u64()]
+        if x < y { return -1 }
+        if x > y { return 1 }
+        mut_i -= 1
+    }
+    0
+}
+
+pub fn big_cmp(a: BigInt, b: BigInt) -> i32 {
+    let az = big_is_zero(a)
+    let bz = big_is_zero(b)
+    if az && bz { return 0 }
+    if a.neg != b.neg { return if a.neg { -1 } else { 1 } }
+    let c = big_cmp_abs(a, b)
+    if a.neg { - c } else { c }
+}
+
+fn big_add_abs(a: BigInt, b: BigInt) -> BigInt {
+    let n = if a.limbs.len() > b.limbs.len() { a.limbs.len() } else { b.limbs.len() }
+    let ls: Vec<u32> = Vec.new()
+    let carry: u64 = 0
+    for i in 0..n {
+        let x: u64 = if i < a.limbs.len() { a.limbs[i].to_u64() } else { 0 }
+        let y: u64 = if i < b.limbs.len() { b.limbs[i].to_u64() } else { 0 }
+        let s: u64 = x + y + carry
+        ls.push((s & 0xFFFFFFFF).to_u32())
+        carry = s >> 32
+    }
+    if carry != 0 { ls.push(carry.to_u32()) }
+    BigInt { neg: false, limbs: ls }
+}
+
+/// |a| - |b| where |a| >= |b|.
+fn big_sub_abs(a: BigInt, b: BigInt) -> BigInt {
+    let ls: Vec<u32> = Vec.new()
+    let borrow: i64 = 0
+    for i in 0..a.limbs.len() {
+        let x = a.limbs[i].to_u64()
+        let y: u64 = if i < b.limbs.len() { b.limbs[i].to_u64() } else { 0 }
+        let sub = y + borrow.to_u64()
+        if x >= sub {
+            ls.push((x - sub).to_u32())
+            borrow = 0
+        } else {
+            ls.push((x + (1u64 << 32) - sub).to_u32())
+            borrow = 1
+        }
+    }
+    big_norm(BigInt { neg: false, limbs: ls })
+}
+
+pub fn big_neg_pub(a: BigInt) -> BigInt {
+    big_neg(a)
+}
+
+pub fn big_neg(a: BigInt) -> BigInt {
+    if big_is_zero(a) { return big_zero() }
+    BigInt { neg: !a.neg, limbs: a.limbs.clone() }
+}
+
+pub fn big_add(a: BigInt, b: BigInt) -> BigInt {
+    if a.neg == b.neg {
+        let m = big_add_abs(a, b)
+        big_norm(BigInt { neg: a.neg, limbs: m.limbs })
+    } else {
+        let c = big_cmp_abs(a, b)
+        if c == 0 { return big_zero() }
+        if c > 0 {
+            let m = big_sub_abs(a, b)
+            big_norm(BigInt { neg: a.neg, limbs: m.limbs })
+        } else {
+            let m = big_sub_abs(b, a)
+            big_norm(BigInt { neg: b.neg, limbs: m.limbs })
+        }
+    }
+}
+
+pub fn big_sub(a: BigInt, b: BigInt) -> BigInt {
+    big_add(a, big_neg(b))
+}
+
+pub fn big_mul(a: BigInt, b: BigInt) -> BigInt {
+    if big_is_zero(a) || big_is_zero(b) { return big_zero() }
+    let n = a.limbs.len()
+    let m = b.limbs.len()
+    let res: Vec<u32> = Vec.filled(n + m, 0)
+    for i in 0..n {
+        let mut_carry: u64 = 0
+        for j in 0..m {
+            let idx = i + j
+            let cur: u64 = res[idx].to_u64() + a.limbs[i].to_u64() * b.limbs[j].to_u64() + mut_carry
+            res[idx] = (cur & 0xFFFFFFFF).to_u32()
+            mut_carry = cur >> 32
+        }
+        let mut_k = i + m
+        let mut_c = mut_carry
+        while mut_c > 0 && mut_k < res.len() {
+            let s: u64 = res[mut_k].to_u64() + mut_c
+            res[mut_k] = (s & 0xFFFFFFFF).to_u32()
+            mut_c = s >> 32
+            mut_k += 1
+        }
+    }
+    big_norm(BigInt { neg: a.neg != b.neg, limbs: res })
+}
+
+fn big_shl_abs(a: BigInt, n: u64) -> BigInt {
+    if big_is_zero(a) || n == 0 { return a.clone() }
+    let word_shift = n / 32
+    let bit_shift = (n % 32).to_u32()
+    let ls: Vec<u32> = Vec.new()
+    for _ in 0..word_shift { ls.push(0) }
+    if bit_shift == 0 {
+        for i in 0..a.limbs.len() { ls.push(a.limbs[i]) }
+    } else {
+        let carry: u32 = 0
+        for i in 0..a.limbs.len() {
+            let cur: u64 = (a.limbs[i].to_u64() << bit_shift) | carry.to_u64()
+            ls.push((cur & 0xFFFFFFFF).to_u32())
+            carry = (cur >> 32).to_u32()
+        }
+        if carry != 0 { ls.push(carry) }
+    }
+    BigInt { neg: a.neg, limbs: ls }
+}
+
+fn big_shr_abs(a: BigInt, n: u64) -> BigInt {
+    if n == 0 || big_is_zero(a) { return a.clone() }
+    let word_shift = n / 32
+    let bit_shift = (n % 32).to_u32()
+    if word_shift >= a.limbs.len() { return big_zero() }
+    let ls: Vec<u32> = Vec.new()
+    for i in word_shift..a.limbs.len() {
+        let lo: u64 = a.limbs[i].to_u64() >> bit_shift
+        let hi: u64 = if bit_shift > 0 && i + 1 < a.limbs.len() {
+            (a.limbs[i + 1].to_u64() << (32 - bit_shift)) & 0xFFFFFFFF
+        } else { 0 }
+        ls.push(((lo | hi) & 0xFFFFFFFF).to_u32())
+    }
+    big_norm(BigInt { neg: false, limbs: ls })
+}
+
+fn big_any_bits_below(a: BigInt, n: u64) -> bool {
+    let full = n / 32
+    for i in 0..full {
+        if i < a.limbs.len() && a.limbs[i] != 0 { return true }
+    }
+    let rem = (n % 32).to_u32()
+    if rem > 0 && full < a.limbs.len() {
+        let mask = (1u32 << rem) - 1
+        if (a.limbs[full] & mask) != 0 { return true }
+    }
+    false
+}
+
+pub fn big_shl(a: BigInt, n: i64) -> BigInt {
+    if n == 0 { return a.clone() }
+    big_shl_abs(a, n.to_u64())
+}
+
+/// Arithmetic right shift (floor division by 2^n) for possibly negative a.
+pub fn big_shr(a: BigInt, n: i64) -> BigInt {
+    if n == 0 { return a.clone() }
+    let mag = big_shr_abs(BigInt { neg: false, limbs: a.limbs.clone() }, n.to_u64())
+    if !a.neg { return mag }
+    // floor(-(|a|)/2^n) = -ceil(|a|/2^n)
+    if big_any_bits_below(a, n.to_u64()) {
+        big_neg(big_add(mag, big_one()))
+    } else {
+        big_neg(mag)
+    }
+}
+
+fn big_divmod_abs(a: BigInt, b: BigInt) -> (BigInt, BigInt) {
+    // Assumes |a| >= 0, |b| > 0. Binary long division.
+    let q = big_zero()
+    let r = big_zero()
+    let bits = big_bit_len(a)
+    let mut_i: i64 = bits.to_i64() - 1
+    let mut_q = q
+    let mut_r = r
+    while mut_i >= 0 {
+        mut_r = big_shl_abs(mut_r, 1)
+        if big_get_bit(a, mut_i.to_u64()) {
+            mut_r = big_add_abs(mut_r, big_one())
+        }
+        if big_cmp_abs(mut_r, b) >= 0 {
+            mut_r = big_sub_abs(mut_r, b)
+            mut_q = big_set_bit(mut_q, mut_i.to_u64())
+        }
+        mut_i -= 1
+    }
+    (big_norm(BigInt { neg: false, limbs: mut_q.limbs }), big_norm(mut_r))
+}
+
+/// Python floor division and modulo: returns (a // b, a % b).
+pub fn big_divmod(a: BigInt, b: BigInt) -> (BigInt, BigInt) {
+    let abs_a = BigInt { neg: false, limbs: a.limbs.clone() }
+    let abs_b = BigInt { neg: false, limbs: b.limbs.clone() }
+    let (aq, ar) = big_divmod_abs(abs_a, abs_b)
+    let q_sign = a.neg != b.neg
+    let r_sign = a.neg
+    let mut_q = big_norm(BigInt { neg: if big_is_zero(aq) { false } else { q_sign }, limbs: aq.limbs.clone() })
+    let mut_r = big_norm(BigInt { neg: if big_is_zero(ar) { false } else { r_sign }, limbs: ar.limbs.clone() })
+    if !big_is_zero(mut_r) && q_sign {
+        mut_q = big_sub(mut_q, big_one())
+        mut_r = big_add(mut_r, b)
+    }
+    (mut_q, mut_r)
+}
+
+pub fn big_pow(base: BigInt, exp: u64) -> BigInt {
+    let result = big_one()
+    let mut_r = result
+    let mut_b = base.clone()
+    let mut_e = exp
+    let going = true
+    while going {
+        if mut_e == 0 { going = false } else {
+            if (mut_e & 1) == 1 {
+                mut_r = big_mul(mut_r, mut_b)
+            }
+            mut_e >>= 1
+            if mut_e > 0 {
+                mut_b = big_mul(mut_b, mut_b)
+            }
+        }
+    }
+    mut_r
+}
+
+fn big_to_twos(a: BigInt, n: u64) -> Vec<u32> {
+    let out: Vec<u32> = Vec.filled(n, 0)
+    for i in 0..a.limbs.len() {
+        if i < n { out[i] = a.limbs[i] }
+    }
+    if a.neg {
+        for i in 0..n { out[i] = ~ out[i] }
+        let mut_c: u64 = 1
+        for i in 0..n {
+            let s: u64 = out[i].to_u64() + mut_c
+            out[i] = (s & 0xFFFFFFFF).to_u32()
+            mut_c = s >> 32
+        }
+    }
+    out
+}
+
+fn big_from_twos(tc: Vec<u32>) -> BigInt {
+    let n = tc.len()
+    if n == 0 { return big_zero() }
+    let negative = (tc[n - 1] & 0x80000000) != 0
+    if !negative {
+        return big_norm(BigInt { neg: false, limbs: tc.clone() })
+    }
+    let mag: Vec<u32> = tc.clone()
+    for i in 0..n { mag[i] = ~ mag[i] }
+    let mut_c: u64 = 1
+    for i in 0..n {
+        let s: u64 = mag[i].to_u64() + mut_c
+        mag[i] = (s & 0xFFFFFFFF).to_u32()
+        mut_c = s >> 32
+    }
+    let m = big_norm(BigInt { neg: false, limbs: mag })
+    big_norm(BigInt { neg: !big_is_zero(m), limbs: m.limbs.clone() })
+}
+
+pub fn big_bitop(op: BinOp, a: BigInt, b: BigInt) -> BigInt {
+    let la = a.limbs.len()
+    let lb = b.limbs.len()
+    let n = (if la > lb { la } else { lb }) + 1
+    let ta = big_to_twos(a, n)
+    let tb = big_to_twos(b, n)
+    let res: Vec<u32> = Vec.filled(n, 0)
+    for i in 0..n {
+        if op is .BitAnd { res[i] = ta[i] & tb[i] }
+        else if op is .BitOr { res[i] = ta[i] | tb[i] }
+        else { res[i] = ta[i] ^ tb[i] }
+    }
+    big_from_twos(res)
+}
+
+// ---- conversions ---------------------------------------------------------
+
+pub fn big_fits_i64(a: BigInt) -> Option<i64> {
+    if a.limbs.len() == 0 { return .Some(0) }
+    if a.limbs.len() > 2 { return .None }
+    let mag: u64 = if a.limbs.len() == 1 {
+        a.limbs[0].to_u64()
+    } else {
+        a.limbs[0].to_u64() | (a.limbs[1].to_u64() << 32)
+    }
+    if !a.neg {
+        if mag <= 9223372036854775807u64 { .Some(mag.to_i64()) } else { .None }
+    } else {
+        if mag <= 9223372036854775808u64 {
+            if mag == 9223372036854775808u64 { .Some(std.i64.MIN) } else { .Some(- mag.to_i64()) }
+        } else {
+            .None
+        }
+    }
+}
+
+/// Stores the value in the VM, normalising small results back to `Value.Int`.
+pub fn big_to_value(mut vm: Vm, move a: BigInt) -> Value {
+    let n = big_norm(a)
+    match big_fits_i64(n) {
+        .Some(x) => {
+            let _ = n.limbs
+            .Int(x)
+        }
+        .None => {
+            let id = vm.bigs.len().to_u32()
+            vm.bigs.push(n)
+            .Big(id)
+        }
+    }
+}
+
+/// Returns the integer value as a BigInt (cloned for arena-backed values).
+pub fn as_big(vm: Vm, v: Value) -> Option<BigInt> {
+    match v {
+        .Int(n) => .Some(big_from_i64(n)),
+        .Bool(b) => .Some(big_from_i64(if b { 1 } else { 0 })),
+        .Big(id) => .Some(vm.bigs.get_cloned(id.to_u64()) ?? big_zero()),
+        _ => .None,
+    }
+}
+
+pub fn big_to_f64(a: BigInt) -> f64 {
+    let acc: f64 = 0.0
+    let mut_i: i64 = a.limbs.len().to_i64() - 1
+    while mut_i >= 0 {
+        acc = acc * 4294967296.0 + a.limbs[mut_i.to_u64()].to_f64()
+        mut_i -= 1
+    }
+    if a.neg { - acc } else { acc }
+}
+
+pub fn big_to_str(a: BigInt) -> str {
+    if big_is_zero(a) { return "0" }
+    let chunks: Vec<u32> = Vec.new()
+    let mut_ls = a.limbs.clone()
+    let going = true
+    while going {
+        if mut_ls.len() == 0 { going = false } else {
+            let rem: u32 = 0
+            let q: Vec<u32> = Vec.new()
+            let mut_r = rem
+            let mut_j: i64 = mut_ls.len().to_i64() - 1
+            while mut_j >= 0 {
+                let cur: u64 = (mut_r.to_u64() << 32) | mut_ls[mut_j.to_u64()].to_u64()
+                let qd: u64 = cur / 1000000000u64
+                mut_r = (cur % 1000000000u64).to_u32()
+                q.push(qd.to_u32())
+                mut_j -= 1
+            }
+            // q is most-significant first; reverse it
+            let qr: Vec<u32> = Vec.new()
+            let mut_k: i64 = q.len().to_i64() - 1
+            while mut_k >= 0 {
+                qr.push(q[mut_k.to_u64()])
+                mut_k -= 1
+            }
+            mut_ls = big_norm(BigInt { neg: false, limbs: qr }).limbs
+            chunks.push(mut_r)
+        }
+    }
+    let out: str = ""
+    if a.neg { out.push("-") }
+    let mut_i: i64 = chunks.len().to_i64() - 1
+    let first = true
+    while mut_i >= 0 {
+        let v = chunks[mut_i.to_u64()]
+        if first {
+            std.text.push_u64(mut out, v.to_u64())
+            first = false
+        } else {
+            let part = std.text.show(v.to_u64())
+            for _ in 0..9u64.saturating_sub(part.len()) { out.push("0") }
+            out.push(part)
+        }
+        mut_i -= 1
+    }
+    out
+}
+
+/// Formats the magnitude in base 2, 8 or 16 (unsigned, no prefix).
+pub fn big_mag_base(a: BigInt, base: u32, upper: bool) -> str {
+    if big_is_zero(a) { return "0" }
+    let bits_per: u64 = if base == 16 { 4 } else if base == 8 { 3 } else { 1 }
+    let total = big_bit_len(a)
+    let digits = (total + bits_per - 1) / bits_per
+    let out: str = ""
+    let mut_i: i64 = digits.to_i64() - 1
+    while mut_i >= 0 {
+        let start = (mut_i.to_u64() * bits_per)
+        let mut_val: u32 = 0
+        for b in 0..bits_per {
+            if big_get_bit(a, start + b) { mut_val = mut_val | (1u32 << b.to_u32()) }
+        }
+        let mut_d = mut_val
+        if mut_d < 10 {
+            let code_zero: u8 = '0'
+            out.push_byte((code_zero.to_u32() + mut_d).to_u8())
+        } else {
+            let code_upper: u8 = 'A'
+            let code_lower: u8 = 'a'
+            let base_code: u32 = if upper { code_upper.to_u32() } else { code_lower.to_u32() }
+            out.push_byte((base_code + mut_d - 10).to_u8())
+        }
+        mut_i -= 1
+    }
+    out
+}
+
+pub fn big_bit_count(a: BigInt) -> u64 {
+    let n: u64 = 0
+    let mut_n = n
+    for i in 0..a.limbs.len() {
+        let x = a.limbs[i]
+        let bit: u64 = 0
+        let mut_b = bit
+        let mut_v = x
+        while mut_v != 0 {
+            mut_b += (mut_v & 1).to_u64()
+            mut_v >>= 1
+        }
+        mut_n += mut_b
+    }
+    mut_n
+}

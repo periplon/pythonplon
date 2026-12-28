@@ -1,0 +1,96 @@
+PASS repr_1e15 '1000000000000000.0'
+PASS repr_1e16 '1e+16'
+PASS repr_9999999999999998 '9999999999999998.0'
+PASS repr_1e-4 '0.0001'
+PASS repr_1e-5 '1e-05'
+PASS repr_neg_small '-1e-05'
+PASS repr_1e100 '1e+100'
+PASS repr_1e-100 '1e-100'
+PASS repr_123456789 '123456789.0'
+PASS repr_pi '3.141592653589793'
+PASS repr_two_thirds '0.6666666666666666'
+PASS repr_0_1_plus_0_2 '0.30000000000000004'
+PASS repr_1_1_plus_2_2 '3.3000000000000003'
+PASS repr_float_0 '0.0'
+PASS repr_neg_zero '-0.0'
+PASS str_equals_repr '1.25'
+PASS repr_4503599627370496 '4503599627370496.0'
+PASS repr_9007199254740992 '9007199254740992.0'
+PASS repr_1e308 '1e+308'
+PASS repr_1e-308 '1e-308'
+PASS repr_underflow_zero 0.0
+PASS overflow_inf 'inf'
+PASS neg_overflow_inf '-inf'
+PASS special_nan 'nan'
+PASS special_inf 'inf'
+PASS special_neg_inf '-inf'
+PASS special_infinity_str inf
+PASS special_nan_str <class 'float'>
+PASS nan_ne_self True
+PASS inf_minus_inf_is_nan True
+PASS inf_plus_inf inf
+PASS inf_mul_zero_is_nan True
+PASS inf_gt True
+PASS neg_inf_lt True
+PASS parse_underscore 1000.5
+PASS parse_leading_dot 0.5
+PASS parse_trailing_dot 5.0
+PASS parse_exp_plus 2000.0
+PASS parse_exp_minus 0.02
+PASS parse_spaces 3.5
+PASS parse_negative -0.75
+PASS parse_infinity inf
+PASS parse_neg_infinity -inf
+PASS int_from_float (2, -2, 0)
+PASS int_from_1e20 100000000000000000000
+PASS int_from_neg_big_float -100000000000000000000
+PASS float_big_int_overflow 'OverflowError'
+INFO float_big_int int too large to convert to float
+PASS int_bool_float (1, 0.0)
+PASS int_truncates_fraction 123
+PASS round_half_even_05 0
+PASS round_half_even_15 2
+PASS round_half_even_25 2
+PASS round_half_even_35 4
+PASS round_half_even_neg_05 0
+PASS round_half_even_neg_15 -2
+PASS round_half_even_neg_25 -2
+PASS round_type_single 'int'
+PASS round_type_ndigits 'float'
+PASS round_ndigits_1_25 1.2
+PASS round_ndigits_1_35 1.4
+PASS round_ndigits_0 2.67
+PASS round_ndigits_neg 120.0
+PASS round_ndigits_neg_2 100.0
+PASS round_ndigits_2 3.14
+PASS round_negative_ndigits_small 20.0
+PASS round_int_ndigits 1200
+PASS format_f_1 '1.500000'
+PASS format_f_prec '1.50'
+PASS format_e '1.234500e+03'
+PASS format_g '1234.5'
+PASS format_g_big '1.23457e+08'
+PASS format_pct '12.5%'
+PASS format_round_half_even '2'
+PASS format_round_35 '4'
+PASS format_comma_float '1,234.5'
+PASS format_sign_float '+2.5'
+PASS add_assoc_issue False
+PASS div_neg_zero '-0.0'
+PASS div_zero_by_float 'zero_float'
+PASS float_div_zero 'ZeroDivisionError'
+INFO float_div_zero float division by zero
+PASS float_floordiv_zero 'ZeroDivisionError'
+PASS float_mod_neg 0.5
+PASS float_floor_neg -2.0
+PASS float_power_neg_base_frac 'ValueError'
+PASS float_eq_int True
+PASS float_lt_int True
+PASS float_hash_eq_int True
+PASS float_is_integer [True, False]
+PASS float_hex '0x1.8000000000000p+0'
+PASS float_hex_neg '-0x1.0000000000000p-1'
+PASS float_fromhex 3.0
+PASS float_as_integer_ratio (1, 2)
+PASS float_as_integer_ratio_quarter (1, 4)
+SUMMARY passed=93 failed=0

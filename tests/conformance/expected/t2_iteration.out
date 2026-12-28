@@ -1,0 +1,82 @@
+PASS next_1 10
+PASS next_2 20
+PASS next_3 30
+PASS next_exhausted 'StopIteration'
+PASS next_raises_stop 'StopIteration'
+PASS next_default_on_exhausted 'done'
+PASS next_default_immediate -1
+PASS iter_returns_self True
+PASS iter_str_a 'a'
+PASS iter_str_b 'b'
+PASS iter_str_stop 'StopIteration'
+PASS iter_empty_tuple_stop 'StopIteration'
+PASS iter_list_identity False
+PASS independent_iterators (1, 1)
+PASS list_iter_after_next [2]
+PASS consume_list [1, 2, 3]
+PASS consumed_iterator_is_empty []
+PASS sum_consumed 100
+PASS for_over_containers [1, 2, 'x', 'y', 'a', 'b']
+PASS iter_sentinel [1, 2, 3]
+PASS iter_sentinel_called_four 4
+PASS iter_sentinel_immediate []
+PASS enumerate_pairs [(0, 'a'), (1, 'b'), (2, 'c')]
+PASS enumerate_start_10 [(10, 'x'), (11, 'y')]
+PASS enumerate_empty []
+PASS enumerate_next (0, 'first')
+PASS enumerate_loop [0, 3]
+PASS zip_equal [(1, 'a'), (2, 'b')]
+PASS zip_shortest [(1, 'a')]
+PASS zip_three [(1, 'a', True), (2, 'b', False)]
+PASS zip_empty []
+PASS zip_with_empty []
+PASS zip_consumes_align ([(1, 'x'), (2, 'y')], [], [])
+PASS reversed_list [3, 2, 1]
+PASS reversed_tuple [3, 2, 1]
+PASS reversed_range [3, 2, 1, 0]
+PASS reversed_str ['c', 'b', 'a']
+PASS reversed_dict ['c', 'b', 'a']
+PASS reversed_empty []
+PASS range_len 7
+PASS range_contains_true True
+PASS range_contains_false False
+PASS range_index 2
+PASS range_count_true 1
+PASS range_count_false 0
+PASS range_reverse_slice [2, 4, 6]
+PASS range_neg_slice [9, 8, 7]
+PASS range_eq True
+PASS range_bool_empty False
+PASS range_bool_nonempty True
+PASS map_lazy_no_calls []
+PASS map_next_1 2
+PASS map_lazy_one_call [1]
+PASS map_rest [4, 6]
+PASS map_lazy_all_calls [1, 2, 3]
+PASS map_exhausted []
+PASS map_multi_arg [8, 9]
+PASS filter_next 2
+PASS filter_rest [3]
+PASS filter_exhausted []
+PASS filter_string 'abc'
+PASS unpack_iterator_partial (1, 2)
+PASS unpack_iterator_rest []
+PASS starred_iterator_unpack (1, [2, 3])
+PASS iterator_in True
+PASS iterator_in_consumed [3, 4]
+PASS custom_iter_list [4, 3, 2, 1]
+PASS custom_iter_sum 6
+PASS custom_iter_max 3
+PASS custom_iter_in True
+PASS custom_iter_zip [(2, 'a'), (1, 'b')]
+PASS custom_iter_reversed_not_supported 'TypeError'
+PASS reversed_without_len_getitem 'TypeError'
+INFO reversed_custom 'Countdown' object is not reversible
+PASS list_iterator_type 'list_iterator'
+PASS range_iterator_type 'range_iterator'
+PASS enumerate_type 'enumerate'
+PASS zip_type 'zip'
+PASS map_type 'map'
+PASS filter_type 'filter'
+PASS reversed_type 'list_reverseiterator'
+SUMMARY passed=80 failed=0

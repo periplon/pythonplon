@@ -1,0 +1,63 @@
+PASS literal (1, 2, 3)
+PASS empty ()
+PASS single_needs_comma (5,)
+PASS single_type <class 'tuple'>
+PASS parenthesized_expr 1
+PASS tuple_from_list (1, 2, 3)
+PASS tuple_from_str ('a', 'b', 'c')
+PASS tuple_from_range (0, 1, 2, 3)
+PASS mixed (1, 'a', 3.0, None, True)
+PASS nested ((1, 2), (3, (4,)))
+PASS len 3
+PASS len_empty 0
+PASS index_0 'a'
+PASS index_neg 'c'
+PASS slice_basic (1, 2, 3)
+PASS slice_step (0, 2, 4)
+PASS slice_reverse (3, 2, 1)
+PASS slice_neg (3, 4)
+PASS concat (1, 2, 3, 4)
+PASS repeat (1, 2, 1, 2, 1, 2)
+PASS repeat_zero ()
+PASS in True
+PASS not_in False
+PASS eq True
+PASS neq_list False
+PASS lt True
+PASS gt True
+PASS count 3
+PASS index 1
+PASS unpack_three (1, 2, 3)
+PASS unpack_list (10, 20)
+PASS unpack_string ('h', 'i')
+PASS starred_unpack_first 1
+PASS starred_unpack_middle [2, 3, 4]
+PASS starred_unpack_last 5
+PASS starred_head 1
+PASS starred_tail [2, 3]
+PASS starred_init [1, 2]
+PASS starred_final 3
+PASS swap (2, 1)
+PASS nested_unpack (1, 2, 3)
+PASS unpack_in_for (1, 'y')
+PASS tuple_key_lookup 'a'
+PASS tuple_key_insert 'c'
+PASS tuple_key_len 3
+PASS tuple_key_missing 'none'
+PASS tuple_with_mutable ([1, 3], 2)
+PASS tuple_hash_eq True
+PASS return_tuple_lo 1
+PASS return_tuple_hi 9
+PASS return_tuple_type <class 'tuple'>
+PASS bool_empty False
+PASS bool_single True
+PASS sorted_tuple [1, 2, 3]
+PASS sum_tuple 6
+PASS min_tuple 1
+PASS max_tuple 3
+PASS list_of_tuples_sort [(1, 'c'), (2, 'a'), (2, 'b')]
+PASS repr_tuple "(1, 'a', None)"
+PASS repr_single '(1,)'
+PASS tuple_type_name 'tuple'
+PASS tuple_bool True
+SUMMARY passed=62 failed=0

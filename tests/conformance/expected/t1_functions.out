@@ -1,0 +1,52 @@
+PASS basic_call 5
+PASS negative_args 3
+PASS string_args 'abcd'
+PASS docstring 'Return a greeting.'
+PASS greet_call 'Hello, Python'
+PASS no_return_is_none None
+PASS call_expr 9
+PASS default_used 25
+PASS default_overridden 256
+PASS default_expression 27
+PASS defaults_positional (1, 2, 3)
+PASS defaults_partial (1, 20, 3)
+PASS defaults_all (1, 20, 30)
+PASS keyword_skip (1, 2, 30)
+PASS keyword_out_of_order (10, 20, 30)
+PASS varargs_empty ()
+PASS varargs_three (1, 2, 3)
+PASS varargs_mixed ('a', 2, [3])
+PASS kwargs_empty []
+PASS kwargs_two [('x', 1), ('y', 'two')]
+PASS mixed_only_a (1, 2, (), [])
+PASS mixed_all (1, 5, (6, 7), [('y', 8), ('z', 9)])
+PASS keyword_only (5, 0)
+PASS keyword_only_default (5, 6)
+PASS factorial_0 1
+PASS factorial_5 120
+PASS factorial_20 2432902008176640000
+PASS fib_10 55
+PASS fib_15 610
+PASS recursive_gcd 6
+PASS mutual_recursion_check 37
+PASS closure_basic 15
+PASS closure_second_instance 101
+PASS closure_independent 6
+PASS nonlocal_first 1
+PASS nonlocal_second 2
+PASS nonlocal_observed 2
+PASS nonlocal_fresh_closure 1
+PASS nonlocal_other_unaffected 2
+PASS higher_order 18
+PASS function_calls_in_expr 25
+PASS keyword_reordered_call (2, 1)
+PASS return_lambda_true 11
+PASS return_lambda_false 9
+PASS multi_return_sum 7
+PASS multi_return_prod 12
+PASS multi_return_none None
+PASS function_type 'function'
+PASS callable_function True
+PASS callable_lambda True
+PASS callable_int False
+SUMMARY passed=51 failed=0

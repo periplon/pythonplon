@@ -1,0 +1,48 @@
+PASS pair_unpack (1, 2)
+PASS swap (2, 1)
+PASS list_unpack (10, 20, 30)
+PASS tuple_unpack (5, 6)
+PASS string_unpack ('a', 'b', 'c')
+PASS range_unpack (0, 1)
+PASS tuple_pair_unpack ('key', 'value')
+PASS nested_unpack (1, 2, 3)
+PASS nested_list_unpack (1, 2, 3, 4)
+PASS deep_nested_unpack (1, 2, 3, 4)
+PASS star_rest (1, [2, 3, 4])
+PASS star_init ([1, 2, 3], 4)
+PASS star_mid_str ('a', ['b', 'c', 'd', 'e'], 'f')
+PASS star_empty (1, [])
+PASS star_only [1, 2]
+PASS star_empty_mid (1, [], 2)
+PASS for_unpack [3, 7]
+PASS for_nested_unpack [(0, 'a', 1), (1, 'b', 2)]
+PASS for_star_unpack [(1, [2, 3]), (4, [5])]
+PASS chained_assignment_alias [1, 2]
+PASS chained_assignment_is True
+PASS separate_targets_no_alias [0]
+PASS call_unpack_list (1, 2, 3)
+PASS call_unpack_tuple (4, 5, 6)
+PASS call_unpack_mixed (1, 2, 3)
+PASS call_unpack_kwargs (7, 8, 9)
+PASS call_unpack_both (1, 2, 3)
+PASS call_varargs_unpack 6
+PASS call_kwargs_unpack 9
+PASS call_both_unpack 10
+PASS list_literal_unpack [0, 1, 2, 3]
+PASS tuple_literal_unpack (0, 1, 2, 3)
+PASS set_literal_unpack [0, 1, 2]
+PASS dict_literal_unpack {'a': 3, 'b': 2}
+PASS global_write 42
+PASS global_augassign 43
+PASS global_read 43
+PASS shadow_local 99
+PASS shadow_did_not_change_global 5
+PASS nonlocal_two_levels 6
+PASS closure_acc_1 11
+PASS closure_acc_2 15
+PASS del_name 'deleted'
+PASS del_list_element [1, 3, 4]
+PASS del_list_slice [4]
+PASS del_dict_key {'b': 2}
+PASS del_attr False
+SUMMARY passed=47 failed=0

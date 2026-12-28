@@ -1,0 +1,70 @@
+PASS generator_type 'generator'
+PASS next_1 3
+PASS next_2 2
+PASS list_rest [1]
+PASS exhausted []
+PASS stop_iteration 'StopIteration'
+PASS next_default 'end'
+PASS list_generator [4, 3, 2, 1]
+PASS sum_generator 15
+PASS for_generator [6, 4, 2]
+PASS max_generator 4
+PASS generator_in_zip [(3, 'a'), (2, 'b'), (1, 'c')]
+PASS lazy_not_started []
+PASS lazy_first_next 1
+PASS lazy_started_one ['start']
+PASS lazy_list_rest [2]
+PASS lazy_all_started ['start', 'middle', 'end']
+PASS yield_tuple [(0, 0), (1, 1), (2, 4)]
+PASS unpack_yield_0 0
+PASS unpack_yield_1 1
+PASS return_gen_first 1
+PASS return_gen_value 'finished'
+PASS empty_generator []
+PASS immediate_return_gen_type 'generator'
+PASS immediate_return_list []
+PASS acc_prime 0
+PASS acc_send_5 5
+PASS acc_send_3 8
+PASS acc_send_10 18
+PASS acc_send_none 18
+PASS send_after_close 'StopIteration'
+PASS echo_prime ('got', 0)
+PASS echo_send_a ('got', 1)
+PASS echo_send_b ('got', 2)
+PASS echo_return ['a', 'b']
+PASS throw_prime 'ready'
+PASS throw_result 'caught:bad'
+PASS throw_then_stop 'StopIteration'
+PASS unguarded_first 1
+PASS unguarded_throw_propagates 'KeyError'
+PASS unguarded_closed_after_throw []
+PASS resourced_first 'open'
+PASS close_ran_finally ['closed']
+PASS close_exhausts []
+PASS close_generatorexit 'exit-seen'
+PASS yield_from_list ['a', 'b', 'outer:inner-result']
+PASS yield_from_nested ['a', 'b', 'outer:inner-result']
+PASS yield_from_chain [1, 2, 'a', 'b', True]
+PASS yield_from_str ['x', 'y', 'z']
+PASS flatten_recursive [1, 2, 3, 4, 5, 6]
+PASS genexp_type 'generator'
+PASS genexp_list [0, 1, 4, 9, 16]
+PASS genexp_sum 10
+PASS genexp_filter [0, 3, 6, 9]
+PASS genexp_nested [(0, 'a'), (0, 'b'), (1, 'a'), (1, 'b')]
+PASS genexp_any True
+PASS genexp_all True
+PASS genexp_str_join '0,1,2,3'
+PASS genexp_consumed_once (6, [])
+PASS genexp_min 1
+PASS genexp_lazy_before []
+PASS genexp_lazy_next 1
+PASS genexp_lazy_after_one [1]
+PASS genexp_lazy_rest [2, 3]
+PASS genexp_lazy_all [1, 2, 3]
+PASS take_from_infinite [0, 1, 2, 3, 4]
+PASS single_use ([1, 2], [])
+PASS method_generator [0, 1, 1, 2, 3, 5, 8, 13]
+PASS yield_from_genexp [0, 10, 20, 'done']
+SUMMARY passed=69 failed=0

@@ -1,0 +1,77 @@
+PASS literal 'hello'
+PASS single_quotes 'abc'
+PASS empty ''
+PASS escape_newline 'a\nb'
+PASS escape_tab 'a\tb'
+PASS escape_backslash 'a\\b'
+PASS escape_quote 'it"s'
+PASS escape_single_quote "it's"
+PASS raw_string 'a\\nb'
+PASS triple_quoted 'line1\nline2'
+PASS implicit_concat 'foobar'
+PASS concat 'foobar'
+PASS repeat 'ababab'
+PASS repeat_zero ''
+PASS index_pos 'p'
+PASS index_neg 'n'
+PASS index_mid 'h'
+PASS slice_basic 'yth'
+PASS slice_open_end 'hon'
+PASS slice_open_start 'py'
+PASS slice_neg 'hon'
+PASS slice_step 'ace'
+PASS slice_reverse 'fedcba'
+PASS slice_out_of_range 'bc'
+PASS len 6
+PASS len_empty 0
+PASS in_substr True
+PASS not_in_substr False
+PASS in_char True
+PASS upper 'HELLO'
+PASS lower 'hello'
+PASS strip 'hi'
+PASS lstrip 'hi  '
+PASS rstrip '  hi'
+PASS strip_chars 'hi'
+PASS split_default ['a', 'b', 'c']
+PASS split_sep ['a', 'b', 'c']
+PASS split_maxsplit ['a', 'b,c']
+PASS rsplit ['a,b', 'c']
+PASS splitlines ['a', 'b', 'c']
+PASS join_list 'a-b-c'
+PASS join_empty 'xy'
+PASS replace 'bonono'
+PASS replace_count 'bonona'
+PASS find 2
+PASS find_missing -1
+PASS rfind 4
+PASS index_method 2
+PASS count 3
+PASS count_overlap 2
+PASS startswith True
+PASS endswith True
+PASS startswith_tuple True
+PASS isdigit (True, False)
+PASS isalpha (True, False)
+PASS isalnum True
+PASS isspace True
+PASS islower True
+PASS isupper True
+PASS capitalize 'Hello world'
+PASS title 'Hello World'
+PASS swapcase 'hEllO'
+PASS center '**hi**'
+PASS ljust 'hi...'
+PASS rjust '...hi'
+PASS zfill_pos '00042'
+PASS zfill_neg '-0042'
+PASS ord_char 65
+PASS chr_int 'A'
+PASS str_int '123'
+PASS str_float '2.0'
+PASS str_bool 'True'
+PASS str_none 'None'
+PASS repr_string "'hi'"
+PASS list_chars ['a', 'b', 'c']
+PASS min_max_lex ('a', 'c')
+SUMMARY passed=76 failed=0

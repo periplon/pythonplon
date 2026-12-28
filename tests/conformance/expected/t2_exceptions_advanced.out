@@ -1,0 +1,42 @@
+PASS hierarchy_chain True
+PASS hierarchy_root True
+PASS hierarchy_exception True
+PASS hierarchy_sibling False
+PASS hierarchy_dispatch ['parse', 'numeric', 'range', 'base']
+PASS detailed_str 'E404: not found'
+PASS detailed_args (404, 'not found')
+PASS detailed_attr (404, 'not found')
+PASS detailed_repr_contains True
+PASS raise_from_cause ('KeyError', "'original'", True)
+PASS implicit_context ('KeyError', None, False)
+PASS raise_from_none (None, True)
+PASS bare_raise_outside 'RuntimeError'
+INFO bare_raise No active exception to reraise
+PASS bare_raise_in_helper_reraises_active ('ValueError', 'x')
+PASS finally_replaces_exception ('KeyError', "'second'")
+PASS finally_raises_on_return 'caught:nope'
+PASS nested_finally_order ['inner-try', 'inner-finally', 'outer-finally', 'caught']
+PASS finally_with_continue_break ['finally:0', 'body:1', 'finally:1', 'finally:2']
+PASS except_var_deleted 'saved'
+PASS except_name_error 'deleted'
+PASS except_var_value 'scope'
+PASS first_match_wins ['lookup', 'lookup', 'exception']
+PASS assert_no_message 'AssertionError'
+PASS assert_no_message_args ()
+PASS assert_with_message 'arithmetic is broken'
+PASS assert_message_args ('arithmetic is broken',)
+PASS assert_tuple_message (('tuple', 1),)
+PASS assert_truthy_ok 'passed'
+PASS finally_closes_resource True
+PASS systemexit_is_base True
+PASS systemexit_not_exception False
+PASS keyboardinterrupt_is_base True
+PASS systemexit_caught_by_base 3
+PASS exception_init_args ('a', 'b')
+PASS exception_init_single_arg (5,)
+PASS exception_init_no_args ()
+PASS exception_str_single 'hello'
+PASS exception_str_tuple_args "('a', 1)"
+PASS catch_base_reraise ('RangeError', 'deep')
+PASS finally_return_suppresses_exception 'finally-won'
+SUMMARY passed=40 failed=0

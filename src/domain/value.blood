@@ -6,11 +6,195 @@
 /// plain register copy. See ADR 0002.
 namespace pythonplon.domain
 
+/// Identifies a builtin function or builtin method. Methods receive the
+/// receiver as their first positional argument once bound.
+@derive(Copy, std.Eq, std.Show)
+pub enum BuiltinId {
+    Print
+    Len
+    Range
+    Int
+    Float
+    Str
+    Bool
+    ListCtor
+    TupleCtor
+    DictCtor
+    SetCtor
+    FrozensetCtor
+    BytesCtor
+    Abs
+    Min
+    Max
+    Sum
+    Sorted
+    Reversed
+    Enumerate
+    Zip
+    Map
+    Filter
+    Any
+    All
+    Isinstance
+    Issubclass
+    TypeOf
+    Repr
+    Ord
+    Chr
+    Id
+    Hash
+    Round
+    Divmod
+    Pow
+    Callable
+    Iter
+    Next
+    ObjectCtor
+    Getattr
+    Setattr
+    Hasattr
+    Delattr
+    Format
+    Hex
+    Oct
+    Bin
+    Ascii
+    Super
+    Dir
+    Vars
+    SliceCtor
+    StrUpper
+    StrLower
+    StrStrip
+    StrLstrip
+    StrRstrip
+    StrSplit
+    StrRsplit
+    StrSplitlines
+    StrJoin
+    StrReplace
+    StrFind
+    StrRfind
+    StrIndex
+    StrRindex
+    StrStartswith
+    StrEndswith
+    StrCount
+    StrIsdigit
+    StrIsalpha
+    StrIsalnum
+    StrIsspace
+    StrIslower
+    StrIsupper
+    StrIstitle
+    StrIsdecimal
+    StrIsnumeric
+    StrIsidentifier
+    StrTitle
+    StrCapitalize
+    StrSwapcase
+    StrCasefold
+    StrCenter
+    StrLjust
+    StrRjust
+    StrZfill
+    StrFormat
+    StrPartition
+    StrRpartition
+    StrRemoveprefix
+    StrRemovesuffix
+    StrEncode
+    BytesDecode
+    ListAppend
+    ListExtend
+    ListInsert
+    ListPop
+    ListRemove
+    ListIndex
+    ListCount
+    ListSort
+    ListReverse
+    ListClear
+    ListCopy
+    TupleCount
+    TupleIndex
+    DictGet
+    DictKeys
+    DictValues
+    DictItems
+    DictPop
+    DictPopitem
+    DictUpdate
+    DictSetdefault
+    DictClear
+    DictCopy
+    DictFromkeys
+    SetAdd
+    SetRemove
+    SetDiscard
+    SetPop
+    SetClear
+    SetCopy
+    SetUnion
+    SetIntersection
+    SetDifference
+    SetSymmetricDifference
+    SetUpdate
+    SetIntersectionUpdate
+    SetDifferenceUpdate
+    SetSymmetricDifferenceUpdate
+    SetIssubset
+    SetIssuperset
+    SetIsdisjoint
+    IntBitLength
+    IntBitCount
+    FloatIsInteger
+    FloatHex
+    ExcInit
+    ObjectInit
+    ObjectNew
+    MathFloor
+    MathCeil
+    MathSqrt
+    MathPow
+    MathFabs
+    MathTrunc
+    MathSin
+    MathCos
+    MathTan
+    MathAsin
+    MathAcos
+    MathAtan
+    MathAtan2
+    MathExp
+    MathLog
+    MathLog2
+    MathLog10
+    MathDegrees
+    MathRadians
+    MathFmod
+    MathIsclose
+    MathIsfinite
+    MathIsinf
+    MathIsnan
+    MathCopysign
+    MathFsum
+    MathProd
+    MathFactorial
+    MathGcd
+    MathComb
+    MathPerm
+    MathHypot
+    MathLdexp
+    SysExit
+}
+
 @derive(Copy, std.Show)
 pub enum Value {
     None
     Bool(bool)
     Int(i64)
+    Big(u32)
     Float(f64)
     Str(u32)
     Bytes(u32)
@@ -19,13 +203,15 @@ pub enum Value {
     Dict(u32)
     Set(u32)
     Func(u32)
-    Builtin(u32)
+    Builtin(BuiltinId)
     Class(u32)
     Instance(u32)
     Bound(u32)
     Iter(u32)
     Module(u32)
     Slice(u32)
+    Range(u32)
+    Super(u32)
     NotImplemented
     Ellipsis
 }

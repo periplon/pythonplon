@@ -1218,11 +1218,23 @@ fn parse_brace_display(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } 
         return add_expr(mut prog, move ExprKind.SetComp { elt: first, gens }, line)
     }
     let items: Vec<u32> = Vec.new()
+    if cur_kind(p) == .KwFor {
+        let gens = parse_comp_clauses(mut prog, mut p)?
+        expect(mut p, .RBrace)?
+        return add_expr(mut prog, move ExprKind.SetComp { elt: first, gens }, line)
+    }
     items.push(first)
     while cur_kind(p) == .Comma {
         advance(mut p)
         if cur_kind(p) == .RBrace { break }
-        let e = parse_test(mut prog, mut p)?
+        let e = if cur_kind(p) == .Star {
+            let sl = cur(p).line
+            advance(mut p)
+            let inner = parse_test(mut prog, mut p)?
+            add_expr(mut prog, move ExprKind.Starred(inner), sl)
+        } else {
+            parse_test(mut prog, mut p)?
+        }
         items.push(e)
     }
     expect(mut p, .RBrace)?

@@ -1,0 +1,634 @@
+/// Builtin `str` and `bytes` methods.
+namespace pythonplon.domain
+
+fn self_str_content(vm: Vm, args: [Value]) -> str fails { PyErr } {
+    if args[0] is .Str(id) { str_content(vm, id) } else {
+        fail make_err(CLS_TYPE_ERROR, "descriptor requires a 'str' object")
+    }
+}
+
+fn lower_ascii(cp: u32) -> u32 {
+    if cp >= 65 && cp <= 90 { cp + 32 } else { cp }
+}
+
+fn upper_ascii(cp: u32) -> u32 {
+    if cp >= 97 && cp <= 122 { cp - 32 } else { cp }
+}
+
+fn is_space_cp(cp: u32) -> bool {
+    cp == 32 || cp == 9 || cp == 10 || cp == 13 || cp == 11 || cp == 12 || cp == 0x85 || cp == 0xA0
+}
+
+fn is_digit_cp(cp: u32) -> bool { cp >= 48 && cp <= 57 }
+
+fn is_ascii_alpha_cp(cp: u32) -> bool { (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) }
+
+fn is_alpha_cp(cp: u32) -> bool { is_ascii_alpha_cp(cp) || (cp >= 128 && !is_space_cp(cp)) }
+
+fn is_alnum_cp(cp: u32) -> bool { is_alpha_cp(cp) || is_digit_cp(cp) }
+
+fn str_scalars(s: str) -> Vec<u32> {
+    let v: Vec<u32> = Vec.new()
+    let i: u64 = 0
+    while i < s.len() {
+        let cp = utf8_decode_at(s, i) ?? 0xFFFD
+        v.push(cp)
+        i += utf8_width_of(cp)
+    }
+    v
+}
+
+fn scalars_str(cs: [u32]) -> str {
+    let out: str = ""
+    for cp in cs { out.push_scalar(cp) }
+    out
+}
+
+/// Maps a byte offset (must be a char boundary) to its scalar index.
+fn char_index_at_byte(s: str, off: u64) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() && i < off {
+        if (s.byte(i) & 0xC0) != 0x80 { n += 1 }
+        i += 1
+    }
+    n
+}
+
+/// Argument range [start, end) in scalar indices resolved against length n,
+/// Python-style for find/index/count/startswith/endswith.
+fn resolve_range(vm: Vm, args: [Value], start_arg: u64, n: u64) -> (u64, u64) fails { PyErr } {
+    let start: i64 = if args.len() > start_arg && !(args[start_arg] is .None) { py_index(vm, args[start_arg])? } else { 0 }
+    let end: i64 = if args.len() > start_arg + 1 && !(args[start_arg + 1] is .None) { py_index(vm, args[start_arg + 1])? } else { n.to_i64() }
+    let mut_s = start
+    if mut_s < 0 { mut_s += n.to_i64(); if mut_s < 0 { mut_s = 0 } }
+    else if mut_s > n.to_i64() { mut_s = n.to_i64() }
+    let mut_e = end
+    if mut_e < 0 { mut_e += n.to_i64(); if mut_e < 0 { mut_e = 0 } }
+    else if mut_e > n.to_i64() { mut_e = n.to_i64() }
+    if mut_e < mut_s { (mut_s.to_u64(), mut_s.to_u64()) } else { (mut_s.to_u64(), mut_e.to_u64()) }
+}
+
+pub fn str_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    if b is .BytesDecode {
+        if args.len() == 0 { fail make_err(CLS_TYPE_ERROR, "descriptor requires a 'bytes' object") }
+        let bid = match args[0] {
+            .Bytes(x) => x,
+            _ => fail make_err(CLS_TYPE_ERROR, "descriptor requires a 'bytes' object"),
+        }
+        let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+        let text: str = std.text.from_utf8_slice(bs) catch { _ => fail make_err(CLS_VALUE_ERROR, "'utf-8' codec can't decode bytes") }
+        return new_str(mut vm, text)
+    }
+    let s = self_str_content(vm, args)?
+    str_method_core(prog, mut vm, b, s, args, kwargs)?
+}
+
+fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let n = s.len()
+    if b is .StrLower { return new_str(mut vm, map_case(s, false, false)) }
+    if b is .StrUpper { return new_str(mut vm, map_case(s, true, false)) }
+    if b is .StrSwapcase { return new_str(mut vm, map_swapcase(s)) }
+    if b is .StrCasefold { return new_str(mut vm, map_case(s, false, false)) }
+    if b is .StrTitle { return new_str(mut vm, map_title(s)) }
+    if b is .StrCapitalize { return new_str(mut vm, capitalize_str(s)) }
+    if b is .StrStrip || b is .StrLstrip || b is .StrRstrip {
+        let left = b is .StrStrip || b is .StrLstrip
+        let right = b is .StrStrip || b is .StrRstrip
+        let chars_v: Option<Value> = if args.len() > 1 { Option.Some(args[1]) } else { Option.None }
+        let st = strip_str(vm, s, chars_v, left, right)?
+        return new_str(mut vm, st)
+    }
+    if b is .StrSplit { return split_impl(prog, mut vm, s, args, kwargs, false)? }
+    if b is .StrRsplit { return split_impl(prog, mut vm, s, args, kwargs, true)? }
+    if b is .StrSplitlines { return splitlines_impl(prog, mut vm, s, args)? }
+    if b is .StrJoin {
+        if args.len() != 2 { fail make_err(CLS_TYPE_ERROR, "join() takes exactly one argument (${args.len() - 1} given)") }
+        let items = collect_iter(prog, mut vm, args[1])?
+        let out: str = ""
+        for i in 0..items.len() {
+            if items[i] is .Str(sid) {
+                if i > 0 { out.push(s) }
+                out.push(str_content(vm, sid))
+            } else {
+                fail make_err(CLS_TYPE_ERROR, "sequence item ${i}: expected str instance, ${type_name(vm, items[i])} found")
+            }
+        }
+        return new_str(mut vm, out)
+    }
+    if b is .StrReplace {
+        need_count("replace", args, 3, 4)?
+        let old = str_arg(vm, args[1], "replace")?
+        let new = str_arg(vm, args[2], "replace")?
+        let count: i64 = if args.len() == 4 { py_index(vm, args[3])? } else { -1 }
+        return new_str(mut vm, replace_str(s, old, new, count))
+    }
+    if b is .StrFind || b is .StrRfind || b is .StrIndex || b is .StrRindex {
+        if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "find() takes at least 1 argument (0 given)") }
+        let sub = str_arg(vm, args[1], "find")?
+        let (st, en) = resolve_range(vm, args, 2, str_char_len(s))?
+        let hay = str_char_slice(s, st, en)
+        let res: i64 = if b is .StrFind || b is .StrIndex {
+            let pos = hay.find(sub) ?? std.u64.MAX
+            if pos == std.u64.MAX { -1 } else { (st + char_index_at_byte(hay, pos)).to_i64() }
+        } else {
+            let pos = hay.rfind(sub) ?? std.u64.MAX
+            if pos == std.u64.MAX { -1 } else { (st + char_index_at_byte(hay, pos)).to_i64() }
+        }
+        if res < 0 && (b is .StrIndex || b is .StrRindex) {
+            fail make_err(CLS_VALUE_ERROR, "substring not found")
+        }
+        return .Int(res)
+    }
+    if b is .StrStartswith || b is .StrEndswith {
+        if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "startswith() takes at least 1 argument (0 given)") }
+        let (st, en) = resolve_range(vm, args, 2, str_char_len(s))?
+        let piece = str_char_slice(s, st, en)
+        return .Bool(prefix_match(mut vm, piece, args[1], b is .StrStartswith)?)
+    }
+    if b is .StrCount {
+        if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "count() takes at least 1 argument (0 given)") }
+        let sub = str_arg(vm, args[1], "count")?
+        let (st, en) = resolve_range(vm, args, 2, str_char_len(s))?
+        let hay = str_char_slice(s, st, en)
+        return .Int(count_substr(hay, sub).to_i64())
+    }
+    if b is .StrIsdigit || b is .StrIsdecimal || b is .StrIsnumeric {
+        if n == 0 { return .Bool(false) }
+        let cs = str_scalars(s)
+        for cp in cs { if !is_digit_cp(cp) { return .Bool(false) } }
+        return .Bool(true)
+    }
+    if b is .StrIsalpha {
+        if n == 0 { return .Bool(false) }
+        for cp in str_scalars(s) { if !is_alpha_cp(cp) { return .Bool(false) } }
+        return .Bool(true)
+    }
+    if b is .StrIsalnum {
+        if n == 0 { return .Bool(false) }
+        for cp in str_scalars(s) { if !is_alnum_cp(cp) { return .Bool(false) } }
+        return .Bool(true)
+    }
+    if b is .StrIsspace {
+        if n == 0 { return .Bool(false) }
+        for cp in str_scalars(s) { if !is_space_cp(cp) { return .Bool(false) } }
+        return .Bool(true)
+    }
+    if b is .StrIslower || b is .StrIsupper {
+        let want_upper = b is .StrIsupper
+        let has_cased = false
+        for cp in str_scalars(s) {
+            let l = lower_ascii(cp)
+            let u = upper_ascii(cp)
+            if l != u {
+                has_cased = true
+                if want_upper && cp != u { return .Bool(false) }
+                if !want_upper && cp != l { return .Bool(false) }
+            }
+        }
+        return .Bool(has_cased)
+    }
+    if b is .StrIstitle {
+        let cs = str_scalars(s)
+        let has_cased = false
+        let prev_cased = false
+        for cp in cs {
+            let l = lower_ascii(cp)
+            let u = upper_ascii(cp)
+            if l != u {
+                has_cased = true
+                if prev_cased {
+                    if cp != l { return .Bool(false) }
+                } else {
+                    if cp != u { return .Bool(false) }
+                }
+                prev_cased = true
+            } else {
+                prev_cased = false
+            }
+        }
+        return .Bool(has_cased)
+    }
+    if b is .StrIsidentifier {
+        if n == 0 { return .Bool(false) }
+        let cs = str_scalars(s)
+        let first = cs[0]
+        if !(is_alpha_cp(first) || first == '_') { return .Bool(false) }
+        for i in 1..cs.len() {
+            let c = cs[i]
+            if !(is_alnum_cp(c) || c == '_') { return .Bool(false) }
+        }
+        return .Bool(true)
+    }
+    if b is .StrCenter || b is .StrLjust || b is .StrRjust || b is .StrZfill {
+        need_count("pad", args, 2, 3)?
+        let width = py_index(vm, args[1])?
+        let nchars = str_char_len(s)
+        let mut_w = width
+        if mut_w <= nchars.to_i64() { return new_str(mut vm, s) }
+        let sw = mut_w.to_u64()
+        if b is .StrZfill {
+            let sign: u64 = if n > 0 && (s.byte(0) == '+' || s.byte(0) == '-') { 1 } else { 0 }
+            let out: str = ""
+            if sign == 1 { out.push_scalar(s.byte(0).to_u32()) }
+            for _ in 0..sw - nchars { out.push("0") }
+            out.push(str_char_slice(s, sign, nchars))
+            return new_str(mut vm, out)
+        }
+        let fill_cp: u32 = if args.len() == 3 { str_char_at(str_arg(vm, args[2], "pad")?, 0) ?? 32 } else { 32 }
+        let fill: str = std.text.from_scalar(fill_cp)
+        let pad = sw - nchars
+        let out: str = ""
+        if b is .StrLjust {
+            out.push(s)
+            for _ in 0..pad { out.push(fill) }
+        } else if b is .StrRjust {
+            for _ in 0..pad { out.push(fill) }
+            out.push(s)
+        } else {
+            let left = pad / 2 + (pad % 2) * (sw % 2)
+            let right = pad - left
+            for _ in 0..left { out.push(fill) }
+            out.push(s)
+            for _ in 0..right { out.push(fill) }
+        }
+        return new_str(mut vm, out)
+    }
+    if b is .StrFormat {
+        let fargs: Vec<Value> = Vec.new()
+        for i in 1..args.len() { fargs.push(args[i]) }
+        let formatted = format_str_method(prog, mut vm, s, fargs, kwargs)?
+        return new_str(mut vm, formatted)
+    }
+    if b is .StrPartition || b is .StrRpartition {
+        if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "partition() takes exactly one argument") }
+        let sep = str_arg(vm, args[1], "partition")?
+        if sep.len() == 0 { fail make_err(CLS_VALUE_ERROR, "empty separator") }
+        if b is .StrPartition {
+            let pos = s.find(sep) ?? std.u64.MAX
+            if pos == std.u64.MAX {
+                let parts: Vec<Value> = [new_str(mut vm, s), new_str(mut vm, ""), new_str(mut vm, "")]
+                return new_tuple(mut vm, move parts)
+            }
+            let parts: Vec<Value> = [new_str(mut vm, str_char_slice(s, 0, char_index_at_byte(s, pos))), new_str(mut vm, sep), new_str(mut vm, str_char_slice(s, char_index_at_byte(s, pos) + str_char_len(sep), str_char_len(s)))]
+            return new_tuple(mut vm, move parts)
+        } else {
+            let pos = s.rfind(sep) ?? std.u64.MAX
+            if pos == std.u64.MAX {
+                let parts: Vec<Value> = [new_str(mut vm, ""), new_str(mut vm, ""), new_str(mut vm, s)]
+                return new_tuple(mut vm, move parts)
+            }
+            let ci = char_index_at_byte(s, pos)
+            let parts: Vec<Value> = [new_str(mut vm, str_char_slice(s, 0, ci)), new_str(mut vm, sep), new_str(mut vm, str_char_slice(s, ci + str_char_len(sep), str_char_len(s)))]
+            return new_tuple(mut vm, move parts)
+        }
+    }
+    if b is .StrRemoveprefix {
+        need_count("removeprefix", args, 2, 2)?
+        let pre = str_arg(vm, args[1], "removeprefix")?
+        if s.starts_with(pre) {
+            return new_str(mut vm, part_str(s, pre.len(), n))
+        }
+        return new_str(mut vm, s)
+    }
+    if b is .StrRemovesuffix {
+        need_count("removesuffix", args, 2, 2)?
+        let suf = str_arg(vm, args[1], "removesuffix")?
+        if suf.len() > 0 && s.ends_with(suf) {
+            return new_str(mut vm, part_str(s, 0, n - suf.len()))
+        }
+        return new_str(mut vm, s)
+    }
+    if b is .StrEncode {
+        let out: Vec<u8> = Vec.new()
+        for i in 0..n { out.push_byte(s.byte(i)) }
+        return new_bytes(mut vm, move out)
+    }
+    fail make_err(CLS_RUNTIME_ERROR, "str method not implemented")
+}
+
+fn part_str(s: str, a: u64, b: u64) -> str {
+    let v: view str = s[a..b]
+    v.to_owned()
+}
+
+fn str_arg(vm: Vm, v: Value, name: str) -> str fails { PyErr } {
+    if v is .Str(id) { str_content(vm, id) } else {
+        fail make_err(CLS_TYPE_ERROR, "${name}() argument must be str, not ${type_name(vm, v)}")
+    }
+}
+
+fn map_case(s: str, upper: bool, _dummy: bool) -> str {
+    let out: str = ""
+    for cp in str_scalars(s) {
+        out.push_scalar(if upper { upper_ascii(cp) } else { lower_ascii(cp) })
+    }
+    out
+}
+
+fn map_swapcase(s: str) -> str {
+    let out: str = ""
+    for cp in str_scalars(s) {
+        let l = lower_ascii(cp)
+        let u = upper_ascii(cp)
+        if cp == l { out.push_scalar(u) } else if cp == u { out.push_scalar(l) } else { out.push_scalar(cp) }
+    }
+    out
+}
+
+fn map_title(s: str) -> str {
+    let out: str = ""
+    let prev_cased = false
+    for cp in str_scalars(s) {
+        let l = lower_ascii(cp)
+        let u = upper_ascii(cp)
+        if prev_cased {
+            out.push_scalar(l)
+        } else {
+            out.push_scalar(u)
+        }
+        prev_cased = is_alpha_cp(cp)
+    }
+    out
+}
+
+fn capitalize_str(s: str) -> str {
+    let cs = str_scalars(s)
+    let out: str = ""
+    for i in 0..cs.len() {
+        if i == 0 { out.push_scalar(upper_ascii(cs[i])) } else { out.push_scalar(lower_ascii(cs[i])) }
+    }
+    out
+}
+
+fn strip_str(vm: Vm, s: str, chars_v: Option<Value>, left: bool, right: bool) -> str fails { PyErr } {
+    let cs = str_scalars(s)
+    let set: Vec<u32> = Vec.new()
+    let use_set = chars_v is .Some(cv) && !(cv is .None)
+    if chars_v is .Some(cv) {
+        if cv is .Str(cid) {
+            for cp in str_scalars(str_content(vm, cid)) { set.push(cp) }
+        } else if !(cv is .None) {
+            fail make_err(CLS_TYPE_ERROR, "strip arg must be None or str")
+        }
+    }
+    let mut_start: u64 = 0
+    let mut_end: u64 = cs.len()
+    if left {
+        let going = true
+        while going && mut_start < mut_end {
+            let drop = if use_set { vec_has_cp(set, cs[mut_start]) } else { is_space_cp(cs[mut_start]) }
+            if drop { mut_start += 1 } else { going = false }
+        }
+    }
+    if right {
+        let going = true
+        while going && mut_end > mut_start {
+            let drop = if use_set { vec_has_cp(set, cs[mut_end - 1]) } else { is_space_cp(cs[mut_end - 1]) }
+            if drop { mut_end -= 1 } else { going = false }
+        }
+    }
+    scalars_str(cs[mut_start..mut_end])
+}
+
+fn vec_has_cp(xs: [u32], cp: u32) -> bool {
+    for x in xs { if x == cp { return true } }
+    false
+}
+
+fn split_impl(prog: Program, mut vm: Vm, s: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>, from_right: bool) -> Value fails { PyErr } {
+    let sep_v: Option<Value> = if args.len() > 1 { .Some(args[1]) } else { kw_lookup(vm, kwargs, "sep") }
+    let max_v: Option<Value> = if args.len() > 2 { .Some(args[2]) } else { kw_lookup(vm, kwargs, "maxsplit") }
+    let maxsplit: i64 = if max_v is .Some(mv) { py_index(vm, mv)? } else { -1 }
+    let mut_sep: str = ""
+    if sep_v is .Some(sv) && !(sv is .None) {
+        if !(sv is .Str(_)) { fail make_err(CLS_TYPE_ERROR, "must be str or None, not ${type_name(vm, sv)}") }
+        mut_sep = str_arg(vm, sv, "split")?
+        if mut_sep.len() == 0 { fail make_err(CLS_VALUE_ERROR, "empty separator") }
+    }
+    let parts: Vec<Value> = Vec.new()
+    if mut_sep.len() == 0 {
+        // Whitespace split.
+        let cs = str_scalars(s)
+        let n = cs.len()
+        let mut_i: u64 = 0
+        let splits: i64 = 0
+        if !from_right {
+            let going = true
+            while going {
+                while mut_i < n && is_space_cp(cs[mut_i]) { mut_i += 1 }
+                if mut_i >= n { going = false } else if maxsplit >= 0 && splits >= maxsplit {
+                    parts.push(new_str(mut vm, scalars_str(cs[mut_i..n])))
+                    going = false
+                } else {
+                    let st = mut_i
+                    while mut_i < n && !is_space_cp(cs[mut_i]) { mut_i += 1 }
+                    parts.push(new_str(mut vm, scalars_str(cs[st..mut_i])))
+                    splits += 1
+                }
+            }
+        } else {
+            let mut_end: i64 = n.to_i64() - 1
+            let going = true
+            while going {
+                while mut_end >= 0 && is_space_cp(cs[mut_end.to_u64()]) { mut_end -= 1 }
+                if mut_end < 0 { going = false } else {
+                    let e = mut_end.to_u64() + 1
+                    if maxsplit >= 0 && splits >= maxsplit {
+                        // Remaining leading part (with leading spaces stripped)
+                        let mut_st: u64 = 0
+                        while mut_st < e && is_space_cp(cs[mut_st]) { mut_st += 1 }
+                        parts.push(new_str(mut vm, scalars_str(cs[mut_st..e])))
+                        going = false
+                    } else {
+                        let mut_st = mut_end.to_u64()
+                        while mut_st > 0 && !is_space_cp(cs[mut_st - 1]) && mut_end >= 0 {
+                            mut_st -= 1
+                            mut_end -= 1
+                        }
+                        parts.push(new_str(mut vm, scalars_str(cs[mut_st..e])))
+                        splits += 1
+                        mut_end = mut_st.to_i64() - 1
+                    }
+                }
+            }
+            reverse_values(parts)
+        }
+        return new_list(mut vm, move parts)
+    }
+    if !from_right {
+        let mut_pos: u64 = 0
+        let splits: i64 = 0
+        let going = true
+        while going {
+            if maxsplit >= 0 && splits >= maxsplit {
+                let rest = part_str(s, mut_pos, s.len())
+                parts.push(new_str(mut vm, rest))
+                going = false
+            } else {
+                match find_from_byte(s, mut_sep, mut_pos) {
+                    .Some(pos) => {
+                        parts.push(new_str(mut vm, part_str(s, mut_pos, pos)))
+                        mut_pos = pos + mut_sep.len()
+                        splits += 1
+                    }
+                    .None => {
+                        parts.push(new_str(mut vm, part_str(s, mut_pos, s.len())))
+                        going = false
+                    }
+                }
+            }
+        }
+        return new_list(mut vm, move parts)
+    }
+    // rsplit with explicit separator
+    let ends: Vec<u64> = Vec.new()
+    let mut_end = s.len()
+    let splits: i64 = 0
+    let searching = true
+    while searching {
+        if maxsplit >= 0 && splits >= maxsplit { searching = false } else {
+            let window = part_str(s, 0, mut_end)
+            let pos = window.rfind(mut_sep) ?? std.u64.MAX
+            if pos == std.u64.MAX { searching = false } else {
+                ends.push(pos)
+                mut_end = pos
+                splits += 1
+            }
+        }
+    }
+    let mut_start = 0
+    let mut_idx: i64 = ends.len().to_i64() - 1
+    while mut_idx >= 0 {
+        let pos = ends[mut_idx.to_u64()]
+        parts.push(new_str(mut vm, part_str(s, mut_start, pos)))
+        mut_start = pos + mut_sep.len()
+        mut_idx -= 1
+    }
+    parts.push(new_str(mut vm, part_str(s, mut_start, s.len())))
+    // ends were collected from the right; the parts built from them are already in order
+    new_list(mut vm, move parts)
+}
+
+fn find_from_byte(s: str, needle: str, from: u64) -> Option<u64> {
+    let pos: u64 = s.find_from(needle, from) catch {
+        _ => return Option.None
+    }
+    Option.Some(pos)
+}
+
+fn reverse_values(values: Vec<Value>) -> Vec<Value> {
+    let out: Vec<Value> = Vec.new()
+    let mut_i: i64 = values.len().to_i64() - 1
+    while mut_i >= 0 {
+        out.push(values[mut_i.to_u64()])
+        mut_i -= 1
+    }
+    out
+}
+
+fn splitlines_impl(prog: Program, mut vm: Vm, s: str, args: Vec<Value>) -> Value fails { PyErr } {
+    let keepends = if args.len() > 1 { truthy(prog, mut vm, args[1])? } else { false }
+    let parts: Vec<Value> = Vec.new()
+    let n = s.len()
+    let mut_i: u64 = 0
+    let mut_line_start: u64 = 0
+    while mut_i < n {
+        let c = s.byte(mut_i)
+        if c == '\n' || c == '\r' {
+            if c == '\r' && mut_i + 1 < n && s.byte(mut_i + 1) == '\n' { mut_i += 1 }
+            let next_start = mut_i + 1
+            if keepends {
+                parts.push(new_str(mut vm, part_str(s, mut_line_start, next_start)))
+            } else {
+                let mut_end = if c == '\n' && mut_i > mut_line_start && s.byte(mut_i - 1) == '\r' { mut_i - 1 } else { mut_i }
+                parts.push(new_str(mut vm, part_str(s, mut_line_start, mut_end)))
+            }
+            mut_line_start = next_start
+        }
+        mut_i += 1
+    }
+    if mut_line_start < n {
+        parts.push(new_str(mut vm, part_str(s, mut_line_start, n)))
+    }
+    new_list(mut vm, move parts)
+}
+
+fn replace_str(s: str, old: str, new: str, count: i64) -> str {
+    if count == 0 { return s.clone() }
+    if old.len() == 0 {
+        let out: str = ""
+        let cs = str_scalars(s)
+        let mut_left = count
+        out.push(new)
+        if mut_left > 0 { mut_left -= 1 }
+        for i in 0..cs.len() {
+            out.push_scalar(cs[i])
+            if mut_left != 0 {
+                out.push(new)
+                if mut_left > 0 { mut_left -= 1 }
+            }
+        }
+        return out
+    }
+    let out: str = ""
+    let mut_pos: u64 = 0
+    let done: i64 = 0
+    let going = true
+    while going {
+        if count >= 0 && done >= count {
+            out.push(part_str(s, mut_pos, s.len()))
+            going = false
+        } else {
+            match find_from_byte(s, old, mut_pos) {
+                .Some(pos) => {
+                    out.push(part_str(s, mut_pos, pos))
+                    out.push(new)
+                    mut_pos = pos + old.len()
+                    done = done + 1
+                }
+                .None => {
+                    out.push(part_str(s, mut_pos, s.len()))
+                    going = false
+                }
+            }
+        }
+    }
+    out
+}
+
+fn prefix_match(mut vm: Vm, piece: str, prefix: Value, is_start: bool) -> bool fails { PyErr } {
+    if prefix is .Str(pid) {
+        let p = str_content(vm, pid)
+        return if is_start { piece.starts_with(p) } else { piece.ends_with(p) }
+    }
+    if prefix is .Tuple(tid) {
+        let items = vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
+        for it in items {
+            if it is .Str(pid) {
+                let p = str_content(vm, pid)
+                let ok = if is_start { piece.starts_with(p) } else { piece.ends_with(p) }
+                if ok { return true }
+            }
+        }
+        return false
+    }
+    fail make_err(CLS_TYPE_ERROR, "startswith first arg must be str or a tuple of str, not ${type_name(vm, prefix)}")
+}
+
+fn count_substr(hay: str, sub: str) -> u64 {
+    if sub.len() == 0 { return str_char_len(hay) + 1 }
+    let n: u64 = 0
+    let mut_pos: u64 = 0
+    let going = true
+    while going && mut_pos <= hay.len() {
+        match find_from_byte(hay, sub, mut_pos) {
+            .Some(pos) => {
+                n += 1
+                mut_pos = pos + sub.len()
+            }
+            .None => going = false
+        }
+    }
+    n
+}
