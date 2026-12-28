@@ -32,17 +32,19 @@ pythonplon is a Python 3 interpreter written in Blood. It follows **hexagonal ar
 Dependencies point **inward** only:
 
 - `domain/` lexing, parsing, AST/VM arenas and most helpers are pure. Because Python programs can
-  execute `open`/`os`/`io`, the runtime call graph (`call_builtin` through evaluator/call
-  functions) and the host-filesystem builtins in `domain/host_fs.blood` declare
-  `needs { std.sys.Fs }`; output is still captured in `Vm.out`/`err_out`, errors are values
-  (`PyErr`). Pure functions (`parse_source`, `vm_init`) stay service-free.
+  execute `open`/`os`/`io`, `subprocess`, `os.environ` or `socket`, the runtime call graph
+  (`call_builtin` through evaluator/call functions) and the host bridges in `domain/host_fs.blood`,
+  `domain/host_proc.blood`, `domain/host_env.blood` and `domain/host_net.blood` declare
+  `needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net }`; output is still captured in
+  `Vm.out`/`err_out`, errors are values (`PyErr`). Pure functions (`parse_source`, `vm_init`) stay
+  service-free.
 - `application/` depends on `domain/` and exposes the embedding API (`Outcome`, `Binding`,
   `run_source`, `run_string`, `run_embedded`, `run_with_bindings`), which requires
-  `std.sys.Fs` for file access; a host `main` auto-wires `std.sys.SystemFs` (see
-  `docs/EMBEDDING.md`).
+  `std.sys.{Fs,Process,Env,Net}` for host access; a host `main` auto-wires the default layers
+  (see `docs/EMBEDDING.md`).
 - `ports/` contains narrow traits (`SourceLoader`) that the outside world implements.
-- `adapters/` touch `std.sys.{Fs, Stdio, Env, Clock}` and process exit codes; the `os`/`io` shims
-  sit on `std.sys.Fs` through `domain/host_fs.blood`.
+- `adapters/` touch `std.sys.{Fs, Stdio, Env, Clock, Process, Net}` and process exit codes; the
+  `os`/`io`/`subprocess`/`socket`/`os.environ` shims sit on the host bridges in `domain/host_*.blood`.
 
 ## Domain modules (single responsibility each)
 
@@ -71,8 +73,11 @@ Dependencies point **inward** only:
 | `domain/modules.blood` | pure built-in modules (`math`, `sys`, `builtins`), file-module importer (`__import__`, relative/star imports, live module envs, `sys.modules`) |
 | `domain/imports.blood` | pure AST walker collecting static imports; embedded shim module registry |
 | `domain/runtime_eval.blood` | runtime `eval`/`exec`: parses dynamic source into a cloned/extended program arena stored on `Vm` |
-| `domain/host_fs.blood` | `std.sys.Fs`-backed native filesystem builtins for `open`/`os`/`io` (`read/write/exists/list/stat/remove/rmdir/rename/mkdir/makedirs/resolve/readlink`) |
-| `domain/shims.blood` | embedded Python sources for C-backed/standard shims (`itertools`, `re`, `io`, `os`/`posixpath`+host-backed `_vfs`, `cmath`, `asyncio`, `unittest`, ...) |
+| `domain/host_fs.blood` | `std.sys.Fs`-backed native filesystem builtins for `open`/`os`/`io` (`read/write/exists/list/stat/lstat/remove/rmdir/rename/mkdir/makedirs/resolve/readlink/symlink/utime`) |
+| `domain/host_proc.blood` | `std.sys.Process`-backed process execution builtins for `subprocess` and `os.getpid` |
+| `domain/host_env.blood` | `std.sys.Env`-backed environment enumeration for `os.environ` |
+| `domain/host_net.blood` | `std.sys.Net`-backed TCP socket builtins for `socket` |
+| `domain/shims.blood` | embedded Python sources for C-backed/standard shims (`itertools`, `re`, `io`, `os`/`posixpath`+host-backed `_vfs`, `socket`, `subprocess`, `sqlite3`, `hashlib`, `struct`, `array`, `zlib`, `csv`, `cmath`, `asyncio`, `unittest`, `logging`, `random`, `pathlib` deps, ...) |
 | `adapters/stdlib_loader.blood` | filesystem BFS loader that parses imported stdlib `.py` files into the `Program` arena |
 
 ## Key design decisions
@@ -87,7 +92,9 @@ Dependencies point **inward** only:
   locals, operand stack, try/finally state and delegation; normal functions stay tree-walked.
 - **Errors as failure values**: every evaluator step returns `fails { PyErr }`; Python
   `try/except` maps to Blood `catch`. No panics on valid or invalid user programs.
-- **Pure core**: output is captured; tests assert on the captured transcript, adapters print it.
+- **Capability-explicit core**: lexer/parser/AST/VM setup are pure; host-accessible execution
+  declares the four capabilities; output is captured and tests assert on the transcript, adapters
+  print it.
 
 ## Evidence-based iteration
 

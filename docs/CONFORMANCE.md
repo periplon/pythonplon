@@ -371,11 +371,11 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
 
 ### Verification
 
-- Differential conformance: **37 / 37** files, ~2377 checks pass byte-for-byte against CPython
-  3.9.6, including new files `t3_complex_numbers.py` (64 checks) and `t3_async_await.py`
-  (31 checks, including concurrent gather/task/event/lock/queue/timeout/as_completed ordering,
-  real wall-clock sleep timing and plausible UTC epoch seconds).
-- Blood unit tests: **52 / 52** pass (embedded complex/`cmath`, async coroutine/async generator,
+- Differential conformance: **39 / 39** files, ~2529 checks pass byte-for-byte against CPython
+  3.9.6, including `t3_complex_numbers.py` (64 checks), `t3_async_await.py` (31 checks, including
+  concurrent gather/task/event/lock/queue/timeout/as_completed ordering, real wall-clock sleep
+  timing and plausible UTC epoch seconds) and the later completion tests.
+- Blood unit tests: **53 / 53** pass (embedded complex/`cmath`, async coroutine/async generator,
   concurrent event-loop interleaving, real monotonic sleep and supplied UTC wall-clock tests).
 - Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.
 
@@ -403,8 +403,9 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   `exists`, `list`, `stat`, `remove`, `rmdir`, `rename`, `mkdir`, `makedirs`, `resolve`,
   `readlink`), mapping `std.sys.IoKind` errors to the Python exception classes. The `std.sys.Fs`
   capability is propagated through the evaluator/call graph and `application` API; the CLI `main`
-  auto-wires `std.sys.SystemFs`, while Blood tests/embedding examples provide it (`provide {
-  std.sys.SystemFs }` / `needs { std.sys.Fs }`).
+  auto-wires `std.sys.SystemFs`, while Blood tests/embedding examples provide all host layers
+  (`provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live }` /
+  `needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net }`).
 - `_vfs` shim is a thin host-backed path/cwd layer: it initializes `cwd` from
   `std.sys.Fs.resolve(".")`, maintains the interpreter's current directory for `chdir`, normalizes
   paths, and delegates file/dir/stat operations to the native builtins. `io` implements `IOBase`/`RawIOBase`/`BufferedIOBase`/`TextIOBase`,
@@ -421,9 +422,11 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   used by both `os.path` and direct `import posixpath`, so it works without host stdlib files in
   embedded execution. Real file reads/writes are immediately visible on the host disk; `os.stat`
   exposes host `st_mode/len/modified/changed/inode/dev/nlink`, and `os.resolve/readlink` follow
-  host symlinks. Filesystem errors use the registered `FileNotFoundError`, `FileExistsError`,
-  `IsADirectoryError`, `NotADirectoryError`, `PermissionError`, `OSError` classes. `os.environ`
-  still starts from deterministic POSIX defaults rather than the host environment.
+  host symlinks; `os.stat` follows links, `os.lstat` does not, and `os.symlink`/`os.utime` use
+  `std.sys.Fs`. Filesystem errors use the registered `FileNotFoundError`, `FileExistsError`,
+  `IsADirectoryError`, `NotADirectoryError`, `PermissionError`, `OSError` classes and carry
+  `errno`/`filename` where raised from `std.sys.IoError`. `os.environ` is seeded from the host
+  environment via `std.sys.Env`.
 - A small `codecs` shim (BOMs, encode/decode, lookup, error handlers) unblocks real stdlib
   `json`; real stdlib `textwrap` and `json` now run over the `re`/`io`/`os` shims. Supporting
   runtime fixes made during this integration: module-level `global`/`del` now target the defining
@@ -434,9 +437,46 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
 
 ### Verification
 
-- Differential conformance: **38 / 38** files, ~2469 checks pass byte-for-byte against CPython
-  3.9.6, including `t3_stdlib_os_io_re.py` (92 checks covering os.path, VFS file open/read/write/
-  append/r+/rename/remove, os.environ, io.StringIO/BytesIO/TextIOWrapper, 20+ regex behaviors,
-  and `json`/`textwrap` integration).
-- Blood unit tests: **53 / 53** pass (including an embedded os/io/re + VFS test).
+- Differential conformance: **39 / 39** files, ~2529 checks pass byte-for-byte against CPython
+  3.9.6, including `t3_stdlib_os_io_re.py` (92 checks covering os.path, real host file
+  open/read/write/append/r+/rename/remove, os.environ, io.StringIO/BytesIO/TextIOWrapper, 20+
+  regex behaviors, and `json`/`textwrap` integration) and `t3_stdlib_and_language_gaps.py`
+  (60 checks covering numeric/bytes/memoryview methods, nested f-strings, single-eval augmented
+  assignment, compile/eval/exec, enum/dataclasses/typing, hashlib/base64/struct/array/zlib/csv,
+  time calendar functions, os fds/errors/symlink-free paths, and real subprocess execution).
+- Blood unit tests: **53 / 53** pass (including an embedded os/io/re host-FS test).
 - Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.
+
+## 11. Language and standard-library completion
+
+- **Language fixes**: nested replacement fields in f-string format specs (specifier parsed as a
+  nested `FStr` expression and evaluated at runtime); augmented assignment evaluates attribute/
+  subscript targets once (cached base/index); module-scope `exec` writes new bindings back to the
+  module environment; class/module `__annotations__` populated from annotated assignments; PEP 560
+  `__mro_entries__` and `__orig_bases__` for generic bases; metaclass `__prepare__` namespaces
+  (used by `enum.EnumMeta`); implicit classmethod binding for `__class_getitem__` and
+  `__init_subclass__`; `__setattr__` dispatch on instances; user iterators with `__next__` accepted
+  by `next()`; `super()` handles object/builtin methods; builtin container subclasses store an
+  internal base value (`_base`) and route subscript/len/iter/methods/comparisons to it.
+- **Builtins/methods**: `print(file=...)`; `input`/`breakpoint`; `int.to_bytes`/`from_bytes`/
+  `as_integer_ratio`/`__index__`/`denominator`; bytes `%` formatting, `translate`, `maketrans`,
+  `expandtabs`, `isalnum`/`isascii`/`isdecimal`/`isnumeric`/`istitle`/`swapcase`; `%a`; memoryview
+  `len`/index/slice/`tolist`/`tobytes`/`format`/`nbytes`/`readonly`; `compile()` returns a code
+  object with `co_*` attributes; `sys._getframe` minimal frame; `sys.getsizeof`, `hash_info`,
+  `float_info`, `int_info`, `excepthook`/display/settrace stubs; `math` hyperbolic, `frexp`,
+  `ulp`, variadic `hypot`, `erf`/`erfc`.
+- **Host and stdlib modules**: full `time` shim (`struct_time`, `gmtime`/`localtime`/`strftime`/
+  `strptime`/`mktime`/`asctime`/`ctime`/`clock_gettime`/`get_clock_info`, UTC semantics);
+  `os.stat` follows symlinks while `os.lstat` does not; `OSError` carries `errno`/`filename` from
+  `std.sys.IoError`; `os.open/close/read/write/lseek/fstat/fdopen/pipe/times/umask/dup` host-path
+  fd table; `os.symlink`/`os.utime` via `std.sys.Fs`; `os.environ` seeded from host
+  `std.sys.Env`; `os.urandom` time-seeded; `subprocess` (`run`, `Popen`, `call`, `check_*`, shell)
+  over `std.sys.Process`; real TCP `socket` over `std.sys.Net`; `sqlite3` basic API over the host
+  `sqlite3` CLI; `logging`, `threading` (synchronous `_thread` locks/start/join), `argparse`,
+  `pathlib`, `shutil`, `tempfile`, `decimal`, `fractions`, `statistics`, `random`, `hashlib`
+  (MD5/SHA1/SHA256/SHA384/SHA512 pure Python), `hmac`, `secrets`, `base64`, `binascii`, `struct`,
+  `array`, `zlib`, `csv`, `codecs`, `enum`, `typing`, `dataclasses`, `uuid`, `contextvars`,
+  `atexit`, `errno` and `_operator` shims/imports now work.
+- **Updated verification**: differential conformance **39 / 39** files (~2529 checks) including
+  `t3_stdlib_and_language_gaps.py`; Blood tests **53 / 53**; CPython tests **15 / 15 files, 88
+  tests**.

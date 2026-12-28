@@ -3877,7 +3877,7 @@ def write_file(p, vals, append):
 
 def remove_file(p):
     p = abspath(p)
-    t = _stat_tuple(p)
+    t = _stat_tuple(p, False)
     if t[0] == 1:
         raise IsADirectoryError("Is a directory: " + p)
     __pythonplon_fs_remove(p)
@@ -4332,12 +4332,24 @@ def umask(mask):
 _umask = [18]
 
 def symlink(src, dst, target_is_directory=False, dir_fd=None):
-    raise OSError("Operation not supported")
+    __pythonplon_fs_symlink(_vfs.abspath(src), _vfs.abspath(dst))
+    return None
 
 def chmod(path, mode, dir_fd=None, follow_symlinks=True):
     return None
 
 def utime(path, times=None, ns=None, dir_fd=None, follow_symlinks=True):
+    p = _vfs.abspath(path)
+    if ns is not None:
+        at = ns[0] / 1000000000.0
+        mt = ns[1] / 1000000000.0
+    elif times is None:
+        at = None
+        mt = None
+    else:
+        at = times[0]
+        mt = times[1]
+    __pythonplon_fs_utime(p, at, mt)
     return None
 
 def pipe():
@@ -5409,7 +5421,7 @@ def encode(obj, encoding="utf-8", errors="strict"):
         return binascii.b2a_hex(raw)
     if low in ("base64", "base64_codec"):
         raw = bytes(obj)
-        return binascii.b2a_base64(raw, False)
+        return binascii.b2a_base64(raw, True)
     if isinstance(obj, str):
         return obj.encode(encoding, errors)
     if isinstance(obj, bytes) or isinstance(obj, bytearray):
@@ -7444,6 +7456,595 @@ def list2cmdline(seq):
             out.append(chr(34) + arg.replace(chr(34), chr(92) + chr(34)) + chr(34))
     return " ".join(out)
 """))
+    out.push(("socket", false, """
+import errno as _errno
+
+AF_UNIX = 1
+AF_INET = 2
+AF_INET6 = 10
+SOCK_STREAM = 1
+SOCK_DGRAM = 2
+SOCK_RAW = 3
+SOL_SOCKET = 65535
+SO_REUSEADDR = 4
+SO_REUSEPORT = 512
+SO_KEEPALIVE = 8
+SO_BROADCAST = 32
+SO_ERROR = 4103
+IPPROTO_IP = 0
+IPPROTO_TCP = 6
+IPPROTO_UDP = 17
+TCP_NODELAY = 1
+SHUT_RD = 0
+SHUT_WR = 1
+SHUT_RDWR = 2
+INADDR_ANY = 0
+INADDR_LOOPBACK = 2130706433
+AI_PASSIVE = 1
+AI_CANONNAME = 2
+AI_NUMERICHOST = 4
+AI_NUMERICSERV = 1024
+NI_NUMERICHOST = 1
+NI_NUMERICSERV = 2
+NI_MAXHOST = 1025
+NI_MAXSERV = 32
+MSG_PEEK = 2
+MSG_DONTWAIT = 128
+MSG_WAITALL = 64
+IPV6_V6ONLY = 27
+
+class error(OSError):
+    pass
+
+class herror(error):
+    pass
+
+class gaierror(error):
+    pass
+
+class timeout(error):
+    pass
+
+class _SocketIO:
+    def __init__(self, sock, mode="rb"):
+        self._sock = sock
+        self.mode = mode
+        self.closed = False
+        self._buf = b""
+    def read(self, size=-1):
+        if size is None or size < 0:
+            chunks = []
+            while True:
+                d = self._sock.recv(65536)
+                if not d:
+                    break
+                chunks.append(d)
+            data = b"".join(chunks)
+        else:
+            while len(self._buf) < size:
+                d = self._sock.recv(max(size - len(self._buf), 1))
+                if not d:
+                    break
+                self._buf += d
+            data = self._buf[:size]
+            self._buf = self._buf[size:]
+        if "b" in self.mode:
+            return data
+        return data.decode("utf-8")
+    def readline(self, size=-1):
+        while chr(10) not in self._buf:
+            d = self._sock.recv(4096)
+            if not d:
+                break
+            self._buf += d
+        idx = self._buf.find(chr(10).encode("ascii"))
+        if idx >= 0:
+            line = self._buf[:idx + 1]
+            self._buf = self._buf[idx + 1:]
+        else:
+            line = self._buf
+            self._buf = b""
+        if "b" in self.mode:
+            return line
+        return line.decode("utf-8")
+    def readlines(self, hint=-1):
+        out = []
+        while True:
+            line = self.readline()
+            if not line:
+                break
+            out.append(line)
+        return out
+    def write(self, data):
+        if not isinstance(data, (bytes, bytearray)):
+            data = data.encode("utf-8")
+        self._sock.sendall(data)
+        return len(data)
+    def flush(self):
+        return None
+    def close(self):
+        self.closed = True
+        self._sock.close()
+    def __iter__(self):
+        return self
+    def __next__(self):
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        self.close()
+        return False
+
+class socket:
+    def __init__(self, family=AF_INET, type=SOCK_STREAM, proto=0, fileno=None):
+        self.family = family
+        self.type = type
+        self.proto = proto
+        self._fd = fileno
+        self._timeout = None
+        self._bound = None
+        self._closed = False
+        self.recv_buf = b""
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        self.close()
+        return False
+    def fileno(self):
+        if self._fd is None:
+            return -1
+        return self._fd
+    def setsockopt(self, level, optname, value, *args):
+        return None
+    def getsockopt(self, level, optname, buflen=None):
+        return 0
+    def settimeout(self, timeout):
+        self._timeout = timeout
+        return None
+    def gettimeout(self):
+        return self._timeout
+    def setblocking(self, flag):
+        self._timeout = None if flag else 0.0
+        return None
+    def bind(self, address):
+        self._bound = address
+        return None
+    def listen(self, backlog=128):
+        host = ""
+        port = 0
+        if self._bound is not None:
+            host = self._bound[0]
+            port = self._bound[1]
+        if host == "localhost":
+            host = "127.0.0.1"
+        try:
+            self._fd = __pythonplon_net_listen(host, port)
+        except OSError as e:
+            raise OSError(e.errno if hasattr(e, "errno") else 0, str(e))
+        return None
+    def connect(self, address):
+        host = address[0]
+        port = address[1]
+        if host == "localhost":
+            host = "127.0.0.1"
+        try:
+            self._fd = __pythonplon_net_connect(host, port)
+        except OSError as e:
+            raise ConnectionRefusedError(str(e))
+        return None
+    def connect_ex(self, address):
+        try:
+            self.connect(address)
+            return 0
+        except OSError:
+            return 111
+    def accept(self):
+        try:
+            cfd = __pythonplon_net_accept(self._fd)
+        except OSError as e:
+            raise OSError(e.errno if hasattr(e, "errno") else 0, str(e))
+        conn = socket(self.family, self.type, self.proto, fileno=cfd)
+        return (conn, ("127.0.0.1", 0))
+    def send(self, data, flags=0):
+        if isinstance(data, str):
+            data = data.encode("utf-8")
+        try:
+            return __pythonplon_net_send(self._fd, bytes(data))
+        except OSError as e:
+            raise OSError(e.errno if hasattr(e, "errno") else 0, str(e))
+    def sendall(self, data, flags=0):
+        total = 0
+        raw = bytes(data) if not isinstance(data, str) else data.encode("utf-8")
+        while total < len(raw):
+            n = self.send(raw[total:])
+            if n <= 0:
+                raise BrokenPipeError("broken pipe")
+            total += n
+        return None
+    def recv(self, bufsize, flags=0):
+        try:
+            return __pythonplon_net_recv(self._fd, bufsize)
+        except OSError as e:
+            raise OSError(e.errno if hasattr(e, "errno") else 0, str(e))
+    def recv_into(self, buffer, nbytes=0, flags=0):
+        if nbytes == 0 or nbytes > len(buffer):
+            nbytes = len(buffer)
+        data = self.recv(nbytes)
+        for i in range(len(data)):
+            buffer[i] = data[i]
+        return len(data)
+    def peek(self, bufsize, flags=0):
+        return self.recv(bufsize)
+    def shutdown(self, how):
+        return None
+    def close(self):
+        if not self._closed and self._fd is not None:
+            self._closed = True
+            try:
+                __pythonplon_net_close(self._fd)
+            except OSError:
+                pass
+            self._fd = None
+        return None
+    def detach(self):
+        fd = self._fd
+        self._fd = None
+        return fd
+    def makefile(self, mode="r", buffering=None, *, encoding=None, errors=None, newline=None):
+        m = mode
+        if "b" not in m and "t" not in m:
+            m = m + "b"
+        return _SocketIO(self, m)
+    def getsockname(self):
+        port = 0
+        if self._fd is not None:
+            try:
+                port = __pythonplon_net_local_port(self._fd)
+            except OSError:
+                port = 0
+        if self._bound is not None and port == 0:
+            return self._bound
+        host = "127.0.0.1"
+        if self._bound is not None:
+            host = self._bound[0]
+        return (host, port)
+    def getpeername(self):
+        return ("127.0.0.1", 0)
+    def setblocking_timeout(self, t):
+        self._timeout = t
+
+def gethostname():
+    return "localhost"
+
+def getfqdn(name=""):
+    return name or "localhost"
+
+def gethostbyname(name):
+    return name
+
+def gethostbyname_ex(name):
+    return (name, [], [name])
+
+def gethostbyaddr(addr):
+    return ("localhost", [], [addr])
+
+def inet_aton(ip):
+    parts = ip.split(".")
+    if len(parts) != 4:
+        raise OSError("illegal IP address string")
+    out = []
+    for p in parts:
+        v = int(p)
+        if v < 0 or v > 255:
+            raise OSError("illegal IP address string")
+        out.append(v)
+    return bytes(out)
+
+def inet_ntoa(packed):
+    b = bytes(packed)
+    return str(b[0]) + "." + str(b[1]) + "." + str(b[2]) + "." + str(b[3])
+
+def inet_pton(family, ip):
+    if family == AF_INET:
+        return inet_aton(ip)
+    raise OSError("unsupported family")
+
+def inet_ntop(family, packed):
+    if family == AF_INET:
+        return inet_ntoa(packed)
+    raise OSError("unsupported family")
+
+def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    if host is None or host == "" or host == "0.0.0.0":
+        host = "0.0.0.0"
+    if isinstance(port, str):
+        port = int(port)
+    if family == 0:
+        family = AF_INET
+    if type == 0:
+        type = SOCK_STREAM
+    if proto == 0:
+        proto = IPPROTO_TCP
+    return [(family, type, proto, "", (host, port))]
+
+def getnameinfo(sockaddr, flags):
+    return (sockaddr[0], str(sockaddr[1]))
+
+def create_connection(address, timeout=None, source_address=None):
+    host = address[0]
+    port = address[1]
+    s = socket(AF_INET, SOCK_STREAM)
+    if timeout is not None:
+        s.settimeout(timeout)
+    s.connect((host, port))
+    return s
+
+def socketpair(family=None, type=SOCK_STREAM, proto=0):
+    raise OSError("socketpair not supported")
+
+def getdefaulttimeout():
+    return None
+
+def setdefaulttimeout(timeout):
+    return None
+
+def has_ipv6():
+    return False
+"""))
+    out.push(("sqlite3", false, """
+import subprocess as _subprocess
+import json as _json
+import tempfile as _tempfile
+import os as _os
+
+apilevel = "2.0"
+threadsafety = 1
+paramstyle = "qmark"
+sqlite_version = "3.54.0"
+sqlite_version_info = (3, 54, 0)
+version = sqlite_version
+version_info = sqlite_version_info
+PARSE_DECLTYPES = 1
+PARSE_COLNAMES = 2
+
+class Warning(Exception):
+    pass
+
+class Error(Exception):
+    pass
+
+class InterfaceError(Error):
+    pass
+
+class DatabaseError(Error):
+    pass
+
+class DataError(DatabaseError):
+    pass
+
+class OperationalError(DatabaseError):
+    pass
+
+class IntegrityError(DatabaseError):
+    pass
+
+class InternalError(DatabaseError):
+    pass
+
+class ProgrammingError(DatabaseError):
+    pass
+
+class NotSupportedError(DatabaseError):
+    pass
+
+def _literal(v):
+    if v is None:
+        return "NULL"
+    if v is True:
+        return "1"
+    if v is False:
+        return "0"
+    if isinstance(v, int) or isinstance(v, float):
+        return repr(v)
+    if isinstance(v, (bytes, bytearray)):
+        return "X'" + bytes(v).hex() + "'"
+    s = str(v)
+    return "'" + s.replace("'", "''") + "'"
+
+def _subst(sql, params):
+    if params is None:
+        return sql
+    if isinstance(params, dict):
+        out = ""
+        i = 0
+        n = len(sql)
+        while i < n:
+            c = sql[i]
+            if c == ":" and i + 1 < n and (sql[i + 1].isalpha() or sql[i + 1] == "_"):
+                j = i + 1
+                while j < n and (sql[j].isalnum() or sql[j] == "_"):
+                    j += 1
+                name = sql[i + 1:j]
+                if name in params:
+                    out += _literal(params[name])
+                else:
+                    out += sql[i:j]
+                i = j
+            else:
+                out += c
+                i += 1
+        return out
+    if not isinstance(params, (tuple, list)):
+        params = (params,)
+    out = ""
+    pi = 0
+    for c in sql:
+        if c == "?":
+            if pi < len(params):
+                out += _literal(params[pi])
+                pi += 1
+            else:
+                out += "NULL"
+        else:
+            out += c
+    return out
+
+def _run_sql(dbpath, sql, want_rows):
+    argv = ["/usr/bin/sqlite3"]
+    if want_rows:
+        argv.append("-json")
+    argv.append(dbpath)
+    argv.append(sql)
+    r = _subprocess.run(argv, stdout=_subprocess.PIPE, stderr=_subprocess.PIPE, text=True)
+    if r.returncode != 0:
+        raise OperationalError(r.stderr.strip())
+    if r.returncode != 0:
+        raise OperationalError(r.stderr.strip())
+    return r
+
+class Row(tuple):
+    def __new__(cls, values, keys=None):
+        obj = tuple.__new__(cls, values)
+        return obj
+
+class Cursor:
+    def __init__(self, connection):
+        self.connection = connection
+        self.description = None
+        self.rowcount = -1
+        self.lastrowid = None
+        self.arraysize = 1
+        self._rows = []
+        self._idx = 0
+        self.closed = False
+    def execute(self, sql, parameters=None):
+        q = _subst(sql.strip(), parameters)
+        head = q.lstrip().upper()
+        want_rows = head.startswith("SELECT") or head.startswith("WITH") or head.startswith("PRAGMA") or head.startswith("EXPLAIN") or head.startswith("VALUES")
+        r = _run_sql(self.connection._path, q, want_rows)
+        self._rows = []
+        self._idx = 0
+        self.description = None
+        if want_rows:
+            text = r.stdout.strip()
+            if text:
+                data = _json.loads(text)
+                if isinstance(data, list):
+                    if len(data) > 0 and isinstance(data[0], dict):
+                        keys = list(data[0].keys())
+                        self.description = [(k, None, None, None, None, None, None) for k in keys]
+                        for row in data:
+                            vals = [row.get(k) for k in keys]
+                            if self.connection.row_factory is not None:
+                                self._rows.append(self.connection.row_factory(self, vals))
+                            else:
+                                self._rows.append(tuple(vals))
+                    else:
+                        self._rows = data
+        else:
+            self.rowcount = 0
+        return self
+    def executemany(self, sql, seq):
+        for p in seq:
+            self.execute(sql, p)
+        return self
+    def executescript(self, sql):
+        return self.execute(sql)
+    def fetchone(self):
+        if self._idx >= len(self._rows):
+            return None
+        r = self._rows[self._idx]
+        self._idx += 1
+        return r
+    def fetchmany(self, size=None):
+        if size is None:
+            size = self.arraysize
+        out = []
+        i = 0
+        while i < size:
+            r = self.fetchone()
+            if r is None:
+                break
+            out.append(r)
+            i += 1
+        return out
+    def fetchall(self):
+        out = self._rows[self._idx:]
+        self._idx = len(self._rows)
+        return out
+    def __iter__(self):
+        return self
+    def __next__(self):
+        r = self.fetchone()
+        if r is None:
+            raise StopIteration
+        return r
+    def close(self):
+        self.closed = True
+        self._rows = []
+        return None
+
+class Connection:
+    def __init__(self, database, timeout=5.0, detect_types=0, isolation_level="", check_same_thread=True, factory=None, cached_statements=128, uri=False):
+        self.row_factory = None
+        self.text_factory = str
+        self.isolation_level = isolation_level
+        self.in_transaction = False
+        self._temp_path = None
+        if database == ":memory:" or database == "":
+            fd, path = _tempfile.mkstemp(prefix="pp_sqlite_")
+            _os.close(fd)
+            self._temp_path = path
+            self._path = path
+        elif isinstance(database, str) and database.startswith("file:"):
+            self._path = database[5:]
+        else:
+            self._path = str(database)
+    def cursor(self, factory=None):
+        return Cursor(self)
+    def execute(self, sql, parameters=None):
+        return self.cursor().execute(sql, parameters)
+    def executemany(self, sql, seq):
+        return self.cursor().executemany(sql, seq)
+    def executescript(self, sql):
+        return self.cursor().executescript(sql)
+    def commit(self):
+        return None
+    def rollback(self):
+        return None
+    def close(self):
+        if self._temp_path is not None:
+            try:
+                _os.remove(self._temp_path)
+            except OSError:
+                pass
+            self._temp_path = None
+        return None
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        return False
+    def __call__(self, *args, **kwargs):
+        return self
+
+def connect(database, timeout=5.0, detect_types=0, isolation_level="", check_same_thread=True, factory=None, cached_statements=128, uri=False, **kwargs):
+    return Connection(database, timeout, detect_types, isolation_level, check_same_thread, factory, cached_statements, uri)
+
+def complete_statement(sql):
+    return sql.strip().endswith(";") or sql.strip() == ""
+
+def register_adapter(typ, callable):
+    return None
+
+def register_converter(typename, callable):
+    return None
+
+def enable_callback_tracebacks(flag):
+    return None
+"""))
     out.push(("time", false, """
 import sys as _sys
 
@@ -7572,7 +8173,7 @@ def _split_epoch(secs):
     hh = rem // 3600
     mm = (rem - hh * 3600) // 60
     ss = rem - hh * 3600 - mm * 60
-    wday = (days + 4) % 7
+    wday = (days + 3) % 7
     yday = 1
     mm0 = 1
     while mm0 < m:
@@ -7666,7 +8267,7 @@ def strftime(fmt, t=None):
         elif d == "M": out.append(_pad2(mi))
         elif d == "S": out.append(_pad2(ss))
         elif d == "w": out.append(str((wd + 1) % 7))
-        elif d == "u": out.append(str(1 if wd == 6 else wd + 2))
+        elif d == "u": out.append(str(7 if wd == 6 else wd + 1))
         elif d == "j": out.append(_pad3(yd))
         elif d == "a": out.append(_WDAYS_S[wd])
         elif d == "A": out.append(_WDAYS[wd])
@@ -7771,7 +8372,7 @@ def strptime(string, fmt):
     mi = fields["M"]
     ss = fields["S"]
     days = _days_from_civil(y, mo, da)
-    wday = (days + 4) % 7
+    wday = (days + 3) % 7
     yday = 1
     mm0 = 1
     while mm0 < mo:

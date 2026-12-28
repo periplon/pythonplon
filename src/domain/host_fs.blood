@@ -225,3 +225,30 @@ pub fn host_fs_readlink(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec
     let res = std.sys.Fs.read_link(path) catch { e => fail host_io_error(e) }
     new_str(mut vm, res)
 }
+
+pub fn host_fs_symlink(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_symlink", kwargs)?
+    need_count("fs_symlink", args, 2, 2)?
+    let target = host_arg_str(mut vm, args, 0, "fs_symlink")?
+    let link = host_arg_str(mut vm, args, 1, "fs_symlink")?
+    std.sys.Fs.symlink(target, link) catch { e => fail host_io_error(e) }
+    Value.None
+}
+
+pub fn host_fs_utime(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_utime", kwargs)?
+    need_count("fs_utime", args, 3, 3)?
+    let path = host_arg_str(mut vm, args, 0, "fs_utime")?
+    let atime: std.sys.FileTime = if args[1] is .None { std.sys.FileTime.Now } else {
+        let secs = as_float(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "utime expected float")
+        std.sys.FileTime.At { value: std.time.Timestamp { ns: (secs * 1000000000.0).to_i64() } }
+    }
+    let mtime: std.sys.FileTime = if args[2] is .None { std.sys.FileTime.Now } else {
+        let secs2 = as_float(args[2]) ?? fail make_err(CLS_TYPE_ERROR, "utime expected float")
+        std.sys.FileTime.At { value: std.time.Timestamp { ns: (secs2 * 1000000000.0).to_i64() } }
+    }
+    std.sys.Fs.set_times(path, atime, mtime) catch { e => fail host_io_error(e) }
+    Value.None
+}

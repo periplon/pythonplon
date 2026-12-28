@@ -1,10 +1,12 @@
 # Embedding pythonplon in Blood applications
 
 `pythonplon` is built as a library-first interpreter. Lexing, parsing, VM arenas and helpers are
-pure, while execution that may run `open`/`os`/`io` declares the `std.sys.Fs` capability.
-`pythonplon.app` exposes the embedding surface as plain Blood functions; captures stdout/stderr
-into buffers and returns them to the host. In a `main` entry point `std.sys.Fs` is auto-wired to
-`std.sys.SystemFs`; a test or helper host can `provide { std.sys.SystemFs }`.
+pure, while execution that may run `open`/`os`/`io`, `subprocess`, `os.environ` or `socket`
+declares the `std.sys.{Fs,Process,Env,Net}` capabilities. `pythonplon.app` exposes the embedding
+surface as plain Blood functions; captures stdout/stderr into buffers and returns them to the host.
+In a `main` entry point the default layers are auto-wired (`SystemFs`, `SystemProcess`, `SystemEnv`,
+`Net.Live`); a test or helper host can `provide { std.sys.SystemFs, std.sys.SystemProcess,
+std.sys.SystemEnv, std.sys.Net.Live }`.
 
 ## Public API (`pythonplon.app`)
 
@@ -29,10 +31,10 @@ pub struct EmbeddedOutcome {
     globals: Vec<(str, Binding)>
 }
 
-pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome needs { std.sys.Fs }
-pub fn run_string(source: str) -> Outcome needs { std.sys.Fs }
-pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs }
-pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs }
+pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net }
+pub fn run_string(source: str) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net }
+pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net }
+pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net }
 ```
 
 - `source` is Python 3 source text; `filename` is used in `__file__` and error messages.
@@ -51,7 +53,7 @@ pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: V
 ```blood
 namespace my.host
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { std.sys.IoError } {
     let bindings: Vec<(str, pythonplon.app.Binding)> = [
         ("tax_rate", pythonplon.app.Binding.Float { value: 0.2 }),
         ("label", pythonplon.app.Binding.Str { value: "Total" }),
@@ -89,8 +91,10 @@ Package {
 ```
 
 Then call `pythonplon.app.run_source(...)` (or `run_embedded` / `run_with_bindings`); the host's
-`main` adds `needs { std.sys.Fs }` (auto-wired to `std.sys.SystemFs`) so Python `open`/`os`/`io`
-can access the real host filesystem. In tests, wrap the call in `provide { std.sys.SystemFs }`.
+`main` adds `needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net }` (auto-wired to the
+default layers) so Python `open`/`os`/`io`/`subprocess`/`os.environ`/`socket` can access the host.
+In tests, wrap the call in `provide { std.sys.SystemFs, std.sys.SystemProcess,
+std.sys.SystemEnv, std.sys.Net.Live }`.
 If the host wants pythonplon to read script files through the `SourceLoader` port, it can use
 `pythonplon.ports.SourceLoader` / the `pythonplon.adapters.loaders.SourceLoader.Live` layer, or read
 the text itself and pass it to `run_source`.
@@ -115,7 +119,7 @@ For hosts that want to inspect or extend the interpreter internals, `pythonplon.
 
 - `parse_source(source, filename) -> Program fails { PyErr }` (pure)
 - `vm_init(prog) -> Vm` (pure)
-- `exec_program(prog, mut vm) -> Flow needs { std.sys.Fs } fails { PyErr }`
+- `exec_program(prog, mut vm) -> Flow needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr }`
 - `vm_intern`, `env_define`, `new_str`, `sym_name`, `str_content`
 - `pythonplon.domain.Value` and the typed heap arenas on `Vm`
 
@@ -130,15 +134,16 @@ Embedded executions automatically register the pure embedded shim modules (`iter
 `adapters/stdlib_loader.blood` to parse system `.py` files with `parse_into` +
 `program_add_module` before calling `pythonplon.app.run_program` (or
 `run_parsed_with_bindings`). A host can do the same to provide its own module tree without
-granting filesystem capabilities to the pure application layer. `eval`/`exec` work in embedded
+granting host capabilities to the application layer. `eval`/`exec` work in embedded
 code by parsing dynamic source into a cloned/extended arena owned by the `Vm`.
 Complex numbers (`complex`, literals, arithmetic, `cmath`) and `async`/`await` (coroutines,
 async generators, `async for`/`async with`, concurrent cooperative `asyncio`/`inspect` shims)
 work in embedded programs as well; `asyncio.run` drives tasks, futures, timers, locks and queues
 using a real monotonic clock (`std.perf.now_ns`) and real sleeping for `asyncio.sleep`.
-The `re`, `io`, `os`/`os.path` and `codecs` shims are also embedded, so `open`, `os.path`,
-`io.StringIO`/`BytesIO` and regex programs work; `open`/`os`/`io` file operations access the real
-host filesystem through the `std.sys.Fs` capability provided by the host.
+The `re`, `io`, `os`/`os.path`, `codecs`, `socket`, `subprocess`, `sqlite3`, `hashlib`, `struct`,
+`array`, `zlib`, `csv`, `time`, `random` and supporting shims are also embedded, so standard
+library programs work; file, process, environment and socket operations access the host through
+the provided capabilities.
 `time.time()`/`time.time_ns()` use a UTC Unix-epoch wall-clock base: the CLI supplies
 `std.time.wall_ns()` at startup; embedded hosts that need real UTC wall time can call
 `run_source_with_wall_clock(source, filename, argv, std.time.wall_ns())` or

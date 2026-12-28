@@ -460,4 +460,16 @@ remains future work.
   are immediately visible on the host disk and `read`/`seek`/`write`/`truncate` agree with the
   underlying bytes; `os.rmdir` verifies emptiness before `remove_tree`. `std.sys.Fs` is declared
   explicitly by the runtime call graph and supplied by the host (`SystemFs` auto-wired in `main`,
-  `provide { std.sys.SystemFs }` in tests).
+  `provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live }` in
+  tests).
+- **I21 — Host capability bridges.** `host_proc.blood` invokes `std.sys.Process.run_status` on
+  an argv list (building `std.sys.Command` with `command`/`arg`/`in_dir`) and returns
+  `(status, stdout, stderr)` tuples mapped to `subprocess`'s `returncode`/output; `host_env.blood`
+  enumerates `std.sys.Env.vars()` into a string tuple list read once by `os.environ`;
+  `host_net.blood` parses `host:port` into `std.sys.SocketAddr`, connects/listens/accepts through
+  `std.sys.Net`, and passes raw integer fds to the `socket` shim (`Net.send`/`recv_upto`/`close`).
+  Each bridge is the only place declaring its capability; propagation to callers is mechanical
+  (verified by `blood check`), so a host cannot reach process/env/socket effects without providing
+  the corresponding layer. `os.stat` resolves symlinks before `std.sys.Fs.stat`, `os.lstat` uses
+  raw stat; `host_io_error` attaches `IoKind`-derived `errno`/filename to `PyErr` and
+  `materialize_err` copies them to Python exception attributes.

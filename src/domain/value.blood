@@ -194,9 +194,18 @@ pub enum BuiltinId {
     FsMakedirs
     FsResolve
     FsReadlink
+    FsSymlink
+    FsUtime
     ProcRun
     ProcPid
     EnvVars
+    NetConnect
+    NetListen
+    NetAccept
+    NetSend
+    NetRecv
+    NetClose
+    NetLocalPort
     ListAppend
     ListExtend
     ListInsert

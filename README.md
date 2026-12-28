@@ -2,9 +2,9 @@
 
 A Python 3 interpreter written in [Blood](https://github.com/anomalyco/blood), designed to be
 **embeddable** in other Blood applications. Lexer, parser, compiler/interpreter VM, object model,
-arbitrary-precision integers, builtins and methods form the language core. Runtime file access
-(`open`, `os`, `io`) is explicit through the Blood `std.sys.Fs` capability (the `main` entry point
-auto-wires `std.sys.SystemFs`); stdio and process arguments are reached through adapters.
+arbitrary-precision integers, builtins and methods form the language core. Runtime host access (`open`, `os`, `io`, sockets, subprocess, environment) is explicit through the
+Blood capabilities `std.sys.{Fs,Process,Env,Net}` (the `main` entry point auto-wires the default
+`System*`/`Live` layers); stdio and process arguments are reached through adapters.
 
 ```
 $ blood build pythonplon.cli.main -o ./pythonplon
@@ -20,9 +20,11 @@ $ ./pythonplon script.py arg1 arg2
   Python precedence and semantics, functions, closures, lambdas, default/keyword/`*args`/`**kwargs`,
   classes, inheritance with **C3 MRO**, `super()`, `@property`/`@classmethod`/`@staticmethod`,
   descriptors with `__get__`/`__set__`/`__delete__`/`__set_name__`, `__init_subclass__`,
-  metaclasses (including `__new__`, `__call__`, `__prepare__`-free), dunder operators, comparisons,
-  comprehensions, generator expressions (lazy), `try/except/else/finally`, `raise ... from`,
-  `with` protocol, `global`/`nonlocal`, unpacking, slicing, walrus `:=`, `del`, `assert`.
+  metaclasses (`__new__`, `__call__`, `__prepare__` namespaces), `__mro_entries__`/`__orig_bases__`
+  generic bases, class/module `__annotations__`, dunder operators, comparisons, comprehensions,
+  generator expressions (lazy), `try/except/else/finally`, `raise ... from`, `with` protocol,
+  `global`/`nonlocal`, unpacking, slicing, walrus `:=`, `del`, `assert`, augmented-assignment
+  single-evaluation targets, nested f-string format specs.
 - **Object model**: `bool`/`int` (arbitrary precision via exact BigInt)/`float`/`str`/`bytes`/
   `bytearray`/`list`/`tuple`/`dict` (insertion ordered, hash-indexed)/`set`/`frozenset`/`range`/
   `slice`/iterators/classes/instances/functions/bound methods/modules.
@@ -35,23 +37,36 @@ $ ./pythonplon script.py arg1 arg2
   `enumerate`, `zip`, `map`, `filter`, `any`, `all`, `isinstance`, `issubclass`, `type`, `repr`,
   `ord`, `chr`, `id`, `hash`, `round`, `divmod`, `pow` (including 3-argument modular pow), `callable`,
   `iter`, `next`, `getattr`/`setattr`/`hasattr`/`delattr`, `format`, `hex`/`oct`/`bin`, `ascii`,
-  `super`, `dir`, `vars`, `object`; the full set of `str` methods (including `format`, `format_map`,
-  `expandtabs`, `isascii`, `isprintable`), `bytes`/`bytearray` methods, `list`/`tuple`/`dict`/`set`
-  methods, numeric methods (`bit_length`, `bit_count`, `is_integer`, `hex`, `as_integer_ratio`).
-- **Modules**: `math` (60+ functions including `isqrt`, `lcm`, `gcd`, `comb`, `perm`, `dist`,
-  `fsum` with Shewchuk exact partials, `modf`, `remainder`, `ldexp`, `isclose`), `sys` (`argv`,
-  `version`, `version_info`, `maxsize`, `exit`), `contextlib` (`contextmanager`, `suppress`).
+  `super`, `dir`, `vars`, `object`, `input`, `breakpoint`, `open`, `compile`/`eval`/`exec`;
+  `str` methods (`format`, `format_map`, `expandtabs`, `isascii`, `isprintable`, `translate`, ...),
+  `bytes`/`bytearray` methods (including `%` formatting, `translate`, `maketrans`, `expandtabs`),
+  `list`/`tuple`/`dict`/`set` methods, numeric methods (`to_bytes`, `from_bytes`, `bit_length`,
+  `bit_count`, `is_integer`, `hex`, `as_integer_ratio`, `__index__`), `memoryview` basics, user
+  iterator `__next__`, builtin container subclassing, and `print(file=...)`.
+- **Modules**: `math` (70+ functions including `isqrt`, `lcm`, `gcd`, `comb`, `perm`, `dist`,
+  `fsum` with Shewchuk exact partials, `modf`, `remainder`, `ldexp`, `isclose`, hyperbolic,
+  `frexp`, `ulp`, `erf`/`erfc`), `sys` (`argv`, `version`, `version_info`, `maxsize`, `exit`,
+  `path`, `modules`, stdio streams, `_getframe` basic frame, `hash_info`/`float_info`/`int_info`,
+  stubs), `time` (monotonic/perf/wall clocks, sleep, `gmtime`/`strftime`/`strptime`/`mktime`/
+  `asctime`/`struct_time`/`clock_gettime`/`get_clock_info`), `contextlib`, `socket` (real TCP via
+  `std.sys.Net`), `subprocess` (real process execution via `std.sys.Process`), `sqlite3` (via host
+  sqlite3 CLI), plus embedded shims for `re`, `io`, `os`/`posixpath`, `hashlib`, `base64`,
+  `struct`, `array`, `zlib`, `csv`, `json`, `collections`, `itertools`, `codecs`, `cmath`,
+  `asyncio`, `threading` (synchronous subset), `logging`, `unittest`, `inspect`, `dataclasses`,
+  `typing`, `enum`, `pathlib`, `shutil`, `tempfile`, `decimal`, `fractions`, `statistics`, `random`,
+  `errno`, `atexit`, `contextvars`.
 - **Embedding API**: `pythonplon.app.run_source`, `run_string`, `run_embedded`,
-  `run_with_bindings` — execution functions declare `needs { std.sys.Fs }` (auto-wired in a `main`
-  entry point), returning captured stdout/stderr and exit code. Parsing/VM construction stay
-  service-free. See [docs/EMBEDDING.md](docs/EMBEDDING.md).
+  `run_with_bindings` — execution functions declare `needs { std.sys.Fs, std.sys.Process,
+  std.sys.Env, std.sys.Net }` (auto-wired in a `main` entry point), returning captured
+  stdout/stderr and exit code. Parsing/VM construction stay service-free. See
+  [docs/EMBEDDING.md](docs/EMBEDDING.md).
 
 ## Project layout
 
 ```
 package.blood                 Blood package manifest (entry: pythonplon.cli.main)
 src/
-  domain/                     Language core (lexer/parser/VM; runtime FS via std.sys.Fs)
+  domain/                     Language core (lexer/parser/VM; host capabilities Fs/Process/Env/Net)
     value.blood               Value (Copy tagged union) + BuiltinId
     token.blood lexer.blood   Tokenizer (indentation, literals, operators)
     ast.blood parser.blood    Arena AST + recursive-descent/Pratt parser
@@ -73,6 +88,9 @@ src/
     imports.blood             Pure AST import collector + shim-module registry
     runtime_eval.blood        Dynamic `eval`/`exec` over cloned/merged program arenas
     host_fs.blood             Host filesystem builtins backing os/io (std.sys.Fs)
+    host_proc.blood           Process execution builtins backing subprocess (std.sys.Process)
+    host_env.blood            Host environment enumeration backing os.environ (std.sys.Env)
+    host_net.blood            Socket builtins backing socket (std.sys.Net)
     shims.blood               Embedded Python shims (`itertools`, `re`, `io`, `os`/`posixpath`, `asyncio`, `unittest`, ...)
   application/
     interpreter.blood         Use cases: run_source / run_string / run_embedded / run_with_bindings
@@ -121,24 +139,27 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
 
 ## Status and known limitations
 
-- Differential conformance: **38 / 38** corpus files pass (~2469 individual checks): all tier-1
-  (15/15), tier-2 (12/12) and tier-3 (10/10) files, including generators (`yield`, `send`, `throw`,
+- Differential conformance: **39 / 39** corpus files pass (~2529 individual checks): all tier-1
+  (15/15), tier-2 (12/12) and tier-3 (11/11) files, including generators (`yield`, `send`, `throw`,
   `close`, `yield from`, lazy generator expressions), `contextlib` (`contextmanager`, `suppress`),
   complex numbers (`1j` literals, arithmetic, constructor/string parsing, repr/format, `cmath`) and
   async/await (coroutines, awaitables, async generators `asend`/`athrow`/`aclose`, `async for`,
   `async with`, async comprehensions/generator expressions and a concurrent cooperative
-  `asyncio` event loop).
+  `asyncio` event loop), and `t3_stdlib_and_language_gaps.py` (60 checks covering the stdlib and
+  language completion work).
 - Standard library: the CLI discovers the host Python 3.9 `Lib/` tree (or `PYTHONPLON_PATH` /
   `PYTHONPLON_STDLIB`), recursively parses imported `.py` files into the shared arena, and runs
   real stdlib modules such as `functools`, `copy`, `types`, `abc`, `weakref`, `reprlib`, `heapq`,
-  `bisect`, `operator`, `keyword`, `__future__`, `collections` internals and `contextlib`. Missing
-  C-backed or platform modules are replaced by embedded Python shims (`itertools`, `_thread`,
-  `_weakref`, `_abc`, `_collections`, `collections.namedtuple`, `gc`, a `unittest` test harness,
-  a small `test.support`, `re`, `io`, `os`/`posixpath` over the host filesystem, `codecs`, `cmath`,
-  `asyncio` and `inspect`). `eval`/`exec`/`compile`, relative/package imports, `sys.path`,
-  `sys.modules`, `__import__`, star imports and `__main__` module registration are implemented.
-  With these modules, real stdlib `json`, `textwrap`, `dataclasses`/`fnmatch` dependencies and
-  more now import and run.
+  `bisect`, `operator`, `keyword`, `__future__`, `collections` internals, `contextlib`, `json`,
+  `textwrap`, `logging`, `argparse`, `pathlib`, `shutil`, `tempfile`, `decimal`, `fractions`,
+  `statistics`, `uuid`, `enum`, `typing` and `dataclasses`. Missing C-backed or platform modules are
+  replaced by embedded Python shims (`itertools`, `_thread`, `_weakref`, `_abc`, `_collections`,
+  `collections.namedtuple`, `gc`, a `unittest` test harness, `test.support`, `re`, `io`,
+  `os`/`posixpath` over host filesystem/descriptors, `socket`, `subprocess`, `sqlite3`, `hashlib`,
+  `base64`, `struct`, `array`, `zlib`, `csv`, `codecs`, `cmath`, `asyncio`, `inspect`, `random`,
+  `errno`, `atexit`, `contextvars`, `logging` dependencies and more). `eval`/`exec`/`compile`,
+  relative/package imports, `sys.path`, `sys.modules`, `__import__`, star imports and `__main__`
+  module registration are implemented.
 - CPython tests: **15 / 15** vendored CPython v3.9.6 test files pass (88 test methods).
 - Complex numbers are IEEE-double based (`complex.blood`) with CPython-compatible literals,
   arithmetic, `complex()`/string conversion, repr/format, hashing, `abs`/`conjugate` and a `cmath`
@@ -156,33 +177,48 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   `loop.time()` advances with real elapsed time, `asyncio.sleep(delay)` and `time.sleep(delay)`
   really wait for that duration (in-process busy-wait), and timers fire in real deadline order
   while other tasks continue to be scheduled cooperatively.
-- The native `time` module provides real monotonic/perf-counter clocks (`std.perf.now_ns`),
-  real sleeping (`time.sleep`), and real UTC wall-clock `time.time()`/`time.time_ns()`: the CLI
-  captures `std.time.wall_ns()` once at startup and feeds it into the VM wall-clock base (the
-  monotonic intrinsic advances it in real time thereafter). Embedded hosts can pass a real wall
-  clock with `pythonplon.app.run_source_with_wall_clock` / `run_string_with_wall_clock` using
+- The `time` shim provides real monotonic/perf-counter clocks (`std.perf.now_ns`), real sleeping
+  (`time.sleep`), UTC wall-clock `time.time()`/`time.time_ns()`, and calendar functions
+  (`gmtime`/`localtime`/`strftime`/`strptime`/`mktime`/`asctime`/`ctime`/`struct_time`/
+  `clock_gettime`/`get_clock_info`): the CLI captures `std.time.wall_ns()` once at startup and
+  feeds it into the VM wall-clock base (the monotonic intrinsic advances it in real time
+  thereafter). Embedded hosts can pass a real wall clock with
+  `pythonplon.app.run_source_with_wall_clock` / `run_string_with_wall_clock` using
   `std.time.wall_ns()`; plain `run_string` without a supplied wall clock keeps the epoch-offset
   monotonic fallback.
 - `re` is a pure-Python backtracking engine shim (literals, classes, quantifiers, groups,
   backreferences, anchors, lookaround, inline/scoped flags, bytes patterns, `sub`/`split`/
   `findall`/`finditer`/`scanner`, cache); it does not implement locale-specific regex behavior.
 - `io` (StringIO, BytesIO, FileIO, Buffered*/TextIOWrapper, `open`, `io.open`) and `os`/`os.path`
-  use a real host filesystem backend (`domain/host_fs.blood` + `std.sys.Fs`): `open` reads/writes
-  actual files, and `os.listdir/mkdir/makedirs/remove/rmdir/rename/stat/resolve/readlink/walk`,
-  `os.getcwd/chdir`, and `os.path` operations reflect host directories. `os.chdir` tracks a
-  per-interpreter cwd while all native paths are resolved absolute; `os.environ` starts with
-  deterministic POSIX defaults (not the host environment), and `os.urandom` is deterministic.
-  Sockets, subprocesses, real `os.open`/file-descriptor semantics, and `os.environ` host sync are
-  not implemented. `io`/`os` errors map `std.sys.IoError` kinds to FileNotFoundError/
-  FileExistsError/IsADirectoryError/NotADirectoryError/PermissionError/OSError.
-- Executing Python code now requires the `std.sys.Fs` capability because any call can reach
-  `open`/`os`; `main` auto-wires `std.sys.SystemFs`, while tests/embedded hosts declare
-  `needs { std.sys.Fs }` / `provide { std.sys.SystemFs }`.
-- Not implemented: C extensions and modules needing them (`_io`, `_sre`/`re` C engine,
-  `_struct`/`struct`, `array`, `zlib`, ...), host `os.environ` access, garbage collection (arenas
-  are append-only), full Unicode case-fold/category tables (ASCII + common ranges implemented),
-  recursion limit around ~900 Python frames, and a handful of minor edge semantics listed at the
-  end of `docs/CONFORMANCE.md`.
+  use real host backends (`domain/host_fs.blood` + `std.sys.Fs`): `open` reads/writes actual files,
+  `os.listdir/mkdir/makedirs/remove/rmdir/rename/stat/lstat/symlink/readlink/utime/walk`,
+  `os.open/read/write/lseek/fstat/close/fdopen` (host-path fd table), `getcwd/chdir`, and `os.path`
+  reflect host directories. `os.environ` is seeded from the host environment
+  (`domain/host_env.blood` + `std.sys.Env`); `os.chdir` tracks per-interpreter cwd while native
+  paths resolve absolute; `os.symlink`/`os.utime` use `std.sys.Fs`; `os.stat` follows symlinks and
+  `os.lstat` does not; `OSError` carries `errno`/`filename`. `subprocess` runs real processes
+  through `std.sys.Process` (`run`, `Popen`, `check_output`, `call`, `shell=True`) and `socket`
+  supports real TCP via `std.sys.Net`. `sqlite3` delegates SQL execution to the host `sqlite3`
+  CLI. `os.chmod` is a no-op, `os.pipe`/`os.times` and signal handling are lightweight shims, and
+  `os.urandom` is time-seeded PRNG rather than cryptographic. `io`/`os` errors map
+  `std.sys.IoError` kinds to FileNotFoundError/FileExistsError/IsADirectoryError/
+  NotADirectoryError/PermissionError/OSError; Python-raised errors may lack `.errno`/`.filename`.
+- Executing Python code requires the `std.sys.Fs`, `std.sys.Process`, `std.sys.Env` and
+  `std.sys.Net` capabilities because any call can reach `open`/`os`, `subprocess`, `os.environ`
+  or `socket`; `main` auto-wires the default layers, while tests/embedded hosts declare all four
+  in `provide` (e.g. `provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv,
+  std.sys.Net.Live }`).
+- Not implemented or limited: `_thread`/`threading` are synchronous (locks and thread start/join
+  work, but no true concurrent OS threads); `asyncio` remains a single-threaded cooperative loop
+  with no real network server integration (`open_connection`/`start_server` are stubs), though
+  `to_thread`/`run_in_executor` run synchronously; `ctypes`/FFI extensions are absent; C-extension
+  modules such as `_sqlite3`, `_ssl`, `_lzma`, `_bz2`, `_decimal` C engine and `_sre` are not
+  supported (pure-Python shims cover common APIs instead); no garbage collector (arenas are
+  append-only, cycles are never reclaimed); no execution budget/timeout/interrupt API; full
+  Unicode case-fold/category tables are approximate (ASCII + common ranges); recursion limit
+  around ~900 Python frames; Windows `ntpath`/`msvcrt` behavior is not implemented; `inspect`
+  source retrieval and some introspection helpers are stubs; and a handful of minor edge semantics
+  are listed in `docs/CONFORMANCE.md`.
 - See `docs/CONFORMANCE.md` for exact numbers and `docs/formal/PROOFS.md` for formally stated
   invariants and proof sketches.
 

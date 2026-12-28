@@ -94,12 +94,12 @@ fn resolve_range(vm: Vm, args: [Value], start_arg: u64, n: u64) -> (u64, u64) fa
     if mut_e < mut_s { (mut_s.to_u64(), mut_s.to_u64()) } else { (mut_s.to_u64(), mut_e.to_u64()) }
 }
 
-pub fn str_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env } fails { PyErr } {
+pub fn str_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
     let s = self_str_content(vm, args)?
     str_method_core(prog, mut vm, b, s, args, kwargs)?
 }
 
-fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env } fails { PyErr } {
+fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
     let n = s.len()
     if b is .StrLower { return new_str(mut vm, map_case(s, false, false)) }
     if b is .StrUpper { return new_str(mut vm, map_case(s, true, false)) }
@@ -649,7 +649,7 @@ fn reverse_values(values: Vec<Value>) -> Vec<Value> {
     out
 }
 
-fn splitlines_impl(prog: Program, mut vm: Vm, s: str, args: Vec<Value>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env } fails { PyErr } {
+fn splitlines_impl(prog: Program, mut vm: Vm, s: str, args: Vec<Value>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
     let keepends = if args.len() > 1 { truthy(prog, mut vm, args[1])? } else { false }
     let parts: Vec<Value> = Vec.new()
     let n = s.len()

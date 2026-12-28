@@ -1,0 +1,61 @@
+PASS int_to_bytes b'\x00\xff'
+PASS int_to_bytes_signed b'\xff'
+PASS int_from_bytes -1
+PASS int_ratio (3, 1)
+PASS int_denominator 1
+PASS int_index 3
+PASS bytes_expandtabs b'a       b'
+PASS bytes_translate b'bb'
+PASS bytes_isalnum (True, False)
+PASS bytes_swapcase b'aB'
+PASS bytes_percent b'3 x'
+PASS str_percent_a "'\\xe9'"
+PASS memoryview_len 3
+PASS memoryview_index 98
+PASS memoryview_tolist [97, 98, 99]
+PASS memoryview_tobytes b'abc'
+PASS memoryview_format 'B'
+PASS math_sinh 1.1752011936
+PASS math_frexp (0.5, 4)
+PASS math_hypot3 13.0
+PASS math_erf 0.842701
+PASS time_gmtime (1970, 1, 1, 3, 1)
+PASS time_strftime '1970-01-01 00:00:00'
+PASS time_strptime (2020, 2, 29, 12, 34, 56, 60)
+PASS time_asctime 'Thu Jan  1 00:00:00 1970'
+PASS fstring_nested_spec '    3'
+PASS augassign_once ([1], 1)
+PASS exec_module_scope 42
+PASS compile_eval (2, '<s>', '<module>')
+PASS compile_exec 5
+PASS enum_members ('Color.RED', 'GREEN', 1, 2)
+PASS dataclass (Point(x=1, y=2), 1, 2, Point(x=1, y=5), True)
+PASS typing_generic 'typing.List[int]'
+PASS fraction_add '1/2'
+PASS decimal_add '4.0'
+PASS statistics (2, 2)
+PASS random_same_seq True
+PASS random_range True
+PASS hash_md5 '900150983cd24fb0d6963f7d28e17f72'
+PASS hash_sha1 'a9993e364706816aba3e25717850c26c9cd0d89d'
+PASS hash_sha256 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+PASS hash_sha512 'ddaf35a193617aba'
+PASS base64 (b'aGVsbG8=', b'hello')
+FAIL codecs_hex (b'a', b'YWI=\n') != (b'a', b'YWI=')
+PASS struct (b'\x00\x00\x00\x01\x00\x02', (1,))
+PASS array ([1, 2, 3], b'\x02\x01')
+PASS zlib_roundtrip True
+PASS zlib_crc (891568578, 38600999)
+PASS csv_roundtrip [['a', 'b,c', 'd"e']]
+PASS json {'x': [1, 2.5, True, None]}
+PASS pathlib 'a/b/c'
+PASS os_fd_write 5
+PASS os_fd_lseek 0
+PASS os_fd_read b'hello'
+PASS os_fd_fstat 5
+PASS os_fd_exists True
+PASS os_error_class 'FileNotFoundError'
+PASS os_error_attrs (2, '/nonexistent_pp_gaps_path')
+PASS subprocess_run (0, 'hello\n')
+PASS subprocess_shell (0, 'abc')
+DONE

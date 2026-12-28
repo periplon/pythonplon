@@ -1,0 +1,100 @@
+/// Host networking for `socket` via the `std.sys.Net` service.
+namespace pythonplon.domain
+
+fn net_arg_str(mut vm: Vm, args: [Value], idx: u64, fname: str) -> str fails { PyErr } {
+    if args.len() <= idx { fail make_err(CLS_TYPE_ERROR, "${fname} missing argument") }
+    match args[idx] {
+        .Str(sid) => str_content(vm, sid),
+        _ => fail make_err(CLS_TYPE_ERROR, "${fname} expected str")
+    }
+}
+
+fn net_arg_int(mut vm: Vm, args: [Value], idx: u64, fname: str) -> i64 fails { PyErr } {
+    if args.len() <= idx { fail make_err(CLS_TYPE_ERROR, "${fname} missing argument") }
+    as_int(args[idx]) ?? fail make_err(CLS_TYPE_ERROR, "${fname} expected int")
+}
+
+pub fn host_net_connect(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    let host = net_arg_str(mut vm, args, 0, "net_connect")?
+    let port = net_arg_int(mut vm, args, 1, "net_connect")?
+    let addr = std.sys.SocketAddr.parse_ip(host, port.to_u16()) catch { _ => fail make_err(CLS_VALUE_ERROR, "invalid host address") }
+    let fd = std.sys.Net.connect(addr, Option.None) catch { e => fail host_io_error(e) }
+    .Int(std.os.into_raw(fd).to_i64())
+}
+
+pub fn host_net_listen(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    let host = net_arg_str(mut vm, args, 0, "net_listen")?
+    let port = net_arg_int(mut vm, args, 1, "net_listen")?
+    let addr = if host.len() == 0 || host == "0.0.0.0" || host == "::" {
+        std.sys.SocketAddr.unspecified(port.to_u16())
+    } else {
+        std.sys.SocketAddr.parse_ip(host, port.to_u16()) catch { _ => fail make_err(CLS_VALUE_ERROR, "invalid bind address") }
+    }
+    let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 128, v6_only: Option.None }
+    let fd = std.sys.Net.listen(addr, opts) catch { e => fail host_io_error(e) }
+    .Int(std.os.into_raw(fd).to_i64())
+}
+
+pub fn host_net_accept(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    let raw = net_arg_int(mut vm, args, 0, "net_accept")?.to_i32()
+    let lfd = std.os.from_raw(raw)
+    let cfd = std.sys.Net.accept(lfd) catch { e => { let _ = std.os.into_raw(lfd); fail host_io_error(e) } }
+    let _ = std.os.into_raw(lfd)
+    .Int(std.os.into_raw(cfd).to_i64())
+}
+
+pub fn host_net_send(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    let raw = net_arg_int(mut vm, args, 0, "net_send")?.to_i32()
+    let bid = match byteslike_id(vm, args[1]) {
+        .Some(id) => id,
+        .None => fail make_err(CLS_TYPE_ERROR, "net_send expected bytes"),
+    }
+    let data = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+    let n = data.len()
+    let fd = std.os.from_raw(raw)
+    std.sys.Net.send(fd, data) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
+    let _ = std.os.into_raw(fd)
+    .Int(n.to_i64())
+}
+
+pub fn host_net_recv(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    let raw = net_arg_int(mut vm, args, 0, "net_recv")?.to_i32()
+    let want = net_arg_int(mut vm, args, 1, "net_recv")?.to_u64()
+    let fd = std.os.from_raw(raw)
+    let buf = std.bytes.Bytes.with_capacity(want)
+    let got = std.sys.Net.recv_upto(fd, mut buf, want) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
+    let _ = std.os.into_raw(fd)
+    let _ = got
+    let data = std.bytes.Bytes.into_vec(move buf)
+    new_bytes(mut vm, move data)
+}
+
+pub fn host_net_close(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = vm
+    let _ = kwargs
+    let raw = net_arg_int(mut vm, args, 0, "net_close")?.to_i32()
+    let fd = std.os.from_raw(raw)
+    std.sys.Net.close(move fd) catch { e => fail host_io_error(e) }
+    .None
+}
+
+pub fn host_net_local_port(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    let raw = net_arg_int(mut vm, args, 0, "net_local_port")?.to_i32()
+    let fd = std.os.from_raw(raw)
+    let p = std.sys.Net.local_port(fd) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
+    let _ = std.os.into_raw(fd)
+    .Int(p.to_i64())
+}
