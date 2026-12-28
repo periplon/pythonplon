@@ -62,7 +62,7 @@ $ ./pythonplon script.py arg1 arg2
   direct local/attribute/loop fast paths, inline instance attributes, int-key dict/list/sort fast
   paths, lazy shim parsing, and a fast no-import CLI startup path (~0.1 ms internal work, a few ms
   per process including native exec overhead vs ~20 ms for CPython 3.9). Peak RSS is also below
-  CPython on the measured kernels (3–29 MB; class instantiations are 18 MB vs CPython's 9 MB
+  CPython on the measured kernels (3–29 MB; class instantiations are 13.4 MB vs CPython's 9.3 MB
   because arena objects are not garbage-collected). Outputs are checked byte-for-byte against
   CPython.
 - **Embedding API**: `pythonplon.app.run_source`, `run_string`, `run_embedded`,

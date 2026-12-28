@@ -833,7 +833,7 @@ fn builtin_type_new(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     for pair in attrs.clone() {
         if pair.1 is .Func(fid) { vm.funcs[fid.to_u64()].owner_class = cid }
     }
-    vm.classes.push(ClassObj { name: nm, bases: bases.clone(), attrs: attrs.clone(), builtin: false, doc: mut_doc, metaclass: meta_cid, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false })
+    vm.classes.push(ClassObj { name: nm, bases: bases.clone(), attrs: attrs.clone(), builtin: false, doc: mut_doc, metaclass: meta_cid, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false, slot0: std.u32.MAX, slot1: std.u32.MAX, inst_chunk: std.u32.MAX })
     // __set_name__ hooks
     for pair in attrs {
         if pair.1 is .Instance(did) {
@@ -900,7 +900,7 @@ fn builtin_type(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, V
             }
         }
         let cid = vm.classes.len().to_u32()
-        vm.classes.push(ClassObj { name: nm, bases, attrs, builtin: false, doc: Option.None, metaclass: CLS_TYPE, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false })
+        vm.classes.push(ClassObj { name: nm, bases, attrs, builtin: false, doc: Option.None, metaclass: CLS_TYPE, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false, slot0: std.u32.MAX, slot1: std.u32.MAX, inst_chunk: std.u32.MAX })
         return .Class(cid)
     }
     fail make_err(CLS_TYPE_ERROR, "type() takes 1 or 3 arguments")

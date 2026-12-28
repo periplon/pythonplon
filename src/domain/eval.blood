@@ -724,7 +724,7 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
         }
     }
     let base_list = bases.clone()
-    vm.classes.push(ClassObj { name: cname, bases, attrs, builtin: false, doc: cdoc, metaclass: mut_meta, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false })
+    vm.classes.push(ClassObj { name: cname, bases, attrs, builtin: false, doc: cdoc, metaclass: mut_meta, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false, slot0: std.u32.MAX, slot1: std.u32.MAX, inst_chunk: std.u32.MAX })
     mro_strict_check(vm, cid, bases_desc)?
     let own_attrs = vm.classes[cid.to_u64()].attrs.clone()
     for pair in own_attrs {

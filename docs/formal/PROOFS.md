@@ -528,11 +528,14 @@ remains future work.
   builtins are registered only when `prog.mod_infos` is non-empty (the public Python surface is
   unchanged). `builtin_vars` is a dense `Vec<Option<Value>>` indexed by symbol with bounds-checked
   misses, equivalent to the former map; no-thread `vm_dispose` releases the holder/registry
-  directly because no worker can hold a VM. (e) `InstObj` keeps up to two attributes inline
-  (sentinel symbol keys `u32::MAX` mark empty slots) and stores further attributes in the
-  `Vm.instance_extra` side arena; `inst_attr_find/set/at/all/del/set_all_attrs` preserve
-  first-match update and insertion-order iteration. Instances live in fixed 4096-entry chunks with
-  `id = chunk * 4096 + offset`; chunking changes storage only, not ids or equality. The dictionary
+  directly because no worker can hold a VM. (e) Instance attribute symbols are interned per class
+  in `ClassObj.slot0`/`slot1`; instances are stored as per-class `InstChunk`s containing two
+  `Vec<Value>` columns and one-byte order/overflow flags, with `id = chunk * 32768 + offset`
+  (chunking changes storage only, not ids/equality). `Unbound` marks a missing slot; flags record
+  slot insertion order and whether the instance has migrated to the `Vm.instance_extra` overflow
+  vector (looked up through `Vm.inst_overflow`). `inst_attr_find/set/at/all/del/set_all_attrs`
+  preserve first-match update, deletion, and insertion-order iteration for up to two inline slots
+  and arbitrary overflow attributes. The dictionary
   hash index is an open-addressed `Vec<u32>` table of entry indexes (empty slot `u32::MAX`, load
   factor 0.7, stored hashes in `dict_hashes` for rehash on resize/deletion); lookups compare keys
   with `values_identical` or `py_eq`, and insertion order remains the entries vector order.

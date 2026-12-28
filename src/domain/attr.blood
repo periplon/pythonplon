@@ -1319,14 +1319,9 @@ pub fn del_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> () need
                     }
                 }
             }
-            let attrs = inst_attr_all(vm, id)
-            let kept: Vec<(u32, Value)> = Vec.new()
-            let mut_removed = false
-            for pair in attrs {
-                if pair.0 == name_sym { mut_removed = true } else { kept.push(pair) }
+            if !inst_attr_del(mut vm, id, name_sym) {
+                fail make_err(CLS_ATTRIBUTE_ERROR, "'${type_name(vm, obj)}' object has no attribute '${name}'")
             }
-            if !mut_removed { fail make_err(CLS_ATTRIBUTE_ERROR, "'${type_name(vm, obj)}' object has no attribute '${name}'") }
-            inst_set_all_attrs(mut vm, id, kept)
         }
         .Class(cid) => {
             let attrs = vm.classes[cid.to_u64()].attrs.clone()

@@ -166,6 +166,14 @@ Delta log (same machine, interleaved runs):
   kernel is now below CPython's peak RSS (`fib` 3.3 MB vs 9.2 MB, `sum_loop` 3.1 MB vs 9.2 MB,
   `list` 27.5 MB vs 34.5 MB, `dict` 29.1 MB vs 47.7 MB, `str` 22.3 MB vs 24.6 MB, `sort` 17.1 MB
   vs 23.1 MB; `class` remains 18.3 MB vs 9.3 MB because arena instances are not garbage-collected).
+- Round 11 — class memory: instance attribute slot symbols moved from each instance into
+  `ClassObj.slot0`/`slot1`, and instances are stored in per-class `InstChunk` arrays (two inline
+  `Value` columns plus one-byte order/overflow flags; 32 bytes of values + 1 flag byte per instance).
+  IDs are `chunk * 32768 + offset`; chunks are created on demand for each class and grow the first
+  chunk from small capacity so sparse classes stay cheap. Attributes beyond the two class slots
+  migrate to an overflow vector keyed sparsely from `Vm.inst_overflow`. Peak RSS for
+  class(300k) dropped from **18.3 MB to 13.4 MB** (−27%; −77% versus the 59.1 MB starting point),
+  with the same instantiation/method benchmark output (0.6–0.8x CPython wall time).
 
 ## 4. Formal invariants and proofs
 
