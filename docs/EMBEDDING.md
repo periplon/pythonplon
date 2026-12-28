@@ -133,7 +133,7 @@ code by parsing dynamic source into a cloned/extended arena owned by the `Vm`.
 Complex numbers (`complex`, literals, arithmetic, `cmath`) and `async`/`await` (coroutines,
 async generators, `async for`/`async with`, concurrent cooperative `asyncio`/`inspect` shims)
 work in embedded programs as well; `asyncio.run` drives tasks, futures, timers, locks and queues
-with deterministic virtual time.
+using a real monotonic clock (`std.perf.now_ns`) and real sleeping for `asyncio.sleep`.
 
 ## Embedding tests
 

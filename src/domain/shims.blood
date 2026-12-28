@@ -1269,6 +1269,7 @@ def isclose(a, b, rel_tol=1e-9, abs_tol=0.0):
 """))
     out.push(("asyncio", false, """
 import sys
+import time
 
 _running_loop = [None]
 _default_loop = [None]
@@ -1471,7 +1472,6 @@ class _Loop:
         self._ready = []
         self._timers = []
         self._seq = 0
-        self._now = 0.0
         self._closed = False
         self._running = False
         self._stopping = False
@@ -1479,7 +1479,7 @@ class _Loop:
         self._tasks = []
 
     def time(self):
-        return self._now
+        return time.monotonic()
 
     def get_debug(self):
         return self._debug
@@ -1495,7 +1495,7 @@ class _Loop:
         return self.call_soon(callback, *args)
 
     def call_later(self, delay, callback, *args, context=None):
-        return self.call_at(self._now + delay, callback, *args)
+        return self.call_at(time.monotonic() + delay, callback, *args)
 
     def call_at(self, when, callback, *args, context=None):
         self._seq += 1
@@ -1529,12 +1529,14 @@ class _Loop:
                     best = i
                 i += 1
             when = self._timers[best][0]
-            if when > self._now:
-                self._now = when
+            now = time.monotonic()
+            if when > now:
+                time.sleep(when - now)
+                now = time.monotonic()
             due = []
             kept = []
             for item in self._timers:
-                if item[0] <= self._now:
+                if item[0] <= now:
                     due.append(item)
                 else:
                     kept.append(item)

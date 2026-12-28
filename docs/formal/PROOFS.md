@@ -421,7 +421,7 @@ remains future work.
   tracking rejects `await` outside async functions, `yield from` inside async functions, and
   `return value` in async generators before execution.
 - **I18 — Cooperative asyncio scheduling.** The `asyncio` shim maintains a ready queue and sorted
-  timer queue over a virtual monotonic clock. `Task` is a `Future` that steps its coroutine with
+  timer queue over a real monotonic clock (`std.perf.now_ns`). `Task` is a `Future` that steps its coroutine with
   `send(None)` via `call_soon`; when the coroutine yields a pending `Future` (through the
   `__await__` generator), the task attaches a completion callback that schedules the next step;
   when it yields `None`/other control, the task is rescheduled on the ready queue. `Future`
@@ -429,5 +429,6 @@ remains future work.
   from `set_result` in the task step), preserving cooperative scheduling. `gather` starts all
   child tasks before awaiting their shared outer Future; `wait_for` races a task against a timer
   and cancels on timeout; `Event`/`Lock`/`Semaphore`/`Queue`/`Condition` wake waiters through
-  futures. Verified by `t3_async_await.py` (29 checks), 50 Blood tests, and CPython test suite
-  gates.
+  futures. When the ready queue is empty and timers exist, the loop waits until the earliest real
+  timer deadline before firing due timers. Verified by `t3_async_await.py` (30 checks), 51 Blood
+  tests, and CPython test suite gates.

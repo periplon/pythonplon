@@ -347,13 +347,16 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   inside context managers. Compiled `except` handlers always bind active exception state, so a
   bare `raise` works even without `as`.
 - **`asyncio` event loop shim.** A cooperative scheduler with ready queue, sorted timer queue,
-  virtual monotonic clock (`loop.time()`), `Future`/`Task` (tasks started with `call_soon`,
+  real monotonic clock (`loop.time()` via the native `time` module backed by
+  `std.perf.now_ns`), `Future`/`Task` (tasks started with `call_soon`,
   `send(None)` stepping, callback wakeups, cancellation throwing `CancelledError`),
   `create_task`/`ensure_future`/`run`/`run_until_complete`, `sleep`, concurrently scheduled
   `gather` (all tasks started before awaiting, `return_exceptions`), `as_completed`, `wait`,
   `wait_for` (timeout cancels the task), `shield`, `Event`, `Lock`, `Semaphore`, `Queue`/
   `LifoQueue`/`PriorityQueue` (including `task_done`/`join`), and `Condition`. Timers advance
-  virtual time without wall-clock blocking. Embedded Python shims also include `inspect`
+  real elapsed time: `asyncio.sleep`/`time.sleep` wait for the requested real duration (via an
+  in-process `now_ns` loop), and `_run_once` blocks on the earliest real timer deadline when no
+  ready callbacks remain. Embedded Python shims also include `inspect`
   (`iscoroutine*`, `isawaitable`, generator/coroutine/asyncgen state helpers) and `cmath`;
   generator objects expose `gi_state`/`cr_state`/`ag_state` and functions expose async/generator
   predicate attributes.
@@ -364,9 +367,10 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
 
 ### Verification
 
-- Differential conformance: **37 / 37** files, ~2375 checks pass byte-for-byte against CPython
+- Differential conformance: **37 / 37** files, ~2376 checks pass byte-for-byte against CPython
   3.9.6, including new files `t3_complex_numbers.py` (64 checks) and `t3_async_await.py`
-  (29 checks, including concurrent gather/task/event/lock/queue/timeout/as_completed ordering).
-- Blood unit tests: **50 / 50** pass (embedded complex/`cmath`, async coroutine/async generator
-  and concurrent event-loop interleaving tests).
+  (30 checks, including concurrent gather/task/event/lock/queue/timeout/as_completed ordering
+  and real wall-clock sleep timing).
+- Blood unit tests: **51 / 51** pass (embedded complex/`cmath`, async coroutine/async generator,
+  concurrent event-loop interleaving and real monotonic sleep tests).
 - Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.

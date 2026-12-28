@@ -335,4 +335,17 @@ async def async_gen_concurrency():
 
 check("async_gen_concurrency", asyncio.run(async_gen_concurrency()), ([0, 1, 2], [0, 2, 4], [2, 3]))
 
+import time
+
+
+async def real_time_check():
+    loop = asyncio.get_running_loop()
+    t_loop = loop.time()
+    t_ext = time.monotonic()
+    await asyncio.sleep(0.06)
+    return (loop.time() - t_loop >= 0.05 and time.monotonic() - t_ext >= 0.05)
+
+
+check("real_wall_clock", asyncio.run(real_time_check()), True)
+
 print("SUMMARY passed=%d failed=%d" % (passed, failed))

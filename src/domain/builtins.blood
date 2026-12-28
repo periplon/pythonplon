@@ -155,6 +155,13 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .SysExit => builtin_sys_exit(prog, mut vm, args, kwargs)?,
         .ImportBuiltin => builtin_import(prog, mut vm, args, kwargs)?,
         .CompileBuiltin => builtin_compile(prog, mut vm, args, kwargs)?,
+        .TimeMonotonic => .Float(std.perf.now_ns().to_f64() / 1000000000.0),
+        .TimeMonotonicNs => .Int(std.perf.now_ns().to_i64()),
+        .TimePerfCounter => .Float(std.perf.now_ns().to_f64() / 1000000000.0),
+        .TimePerfCounterNs => .Int(std.perf.now_ns().to_i64()),
+        .TimeTime => .Float(1700000000.0 + std.perf.now_ns().to_f64() / 1000000000.0),
+        .TimeTimeNs => .Int(1700000000000000000i64.wrapping_add(std.perf.now_ns().to_i64())),
+        .TimeSleep => builtin_time_sleep(mut vm, args, kwargs)?,
         .TypeMro => {
             need_count("mro", args, 1, 1)?
             let cid = match args[0] { .Class(c) => c, _ => fail make_err(CLS_TYPE_ERROR, "mro() argument must be a class") }
@@ -319,6 +326,28 @@ fn builtin_range(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Val
         let stop = range_arg(vm, args[1]) ?? 0
         new_range(mut vm, start, stop, step)
     }
+}
+
+fn builtin_time_sleep(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    no_kwargs("sleep", kwargs)?
+    need_count("sleep", args, 1, 1)?
+    let sec = match args[0] {
+        .Float(x) => x,
+        .Int(n) => n.to_f64(),
+        .Bool(b) => if b { 1.0 } else { 0.0 },
+        .Big(id) => big_to_f64(vm.bigs.get_cloned(id.to_u64()) ?? big_zero()),
+        _ => fail make_err(CLS_TYPE_ERROR, "a real number is required")
+    }
+    if std.f64.is_nan(sec) || sec <= 0.0 { return Value.None }
+    let ns_f = sec * 1000000000.0
+    let ns: u64 = if ns_f > 9000000000000000000.0 { 9000000000000000000u64 } else { ns_f.to_u64() }
+    let start = std.perf.now_ns()
+    let going = true
+    while going {
+        let cur = std.perf.now_ns()
+        if cur.wrapping_sub(start) >= ns { going = false }
+    }
+    Value.None
 }
 
 fn builtin_abs(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {

@@ -27,4 +27,5 @@ PASS wait_for_timeout 'timeout'
 PASS as_completed ['q', 'r', 'p']
 PASS as_completed_order ['end q', 'end r', 'end p']
 PASS async_gen_concurrency ([0, 1, 2], [0, 2, 4], [2, 3])
-SUMMARY passed=29 failed=0
+PASS real_wall_clock True
+SUMMARY passed=30 failed=0

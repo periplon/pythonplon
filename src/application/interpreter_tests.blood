@@ -274,3 +274,21 @@ print(log)
     assert o.exit_code == 0
     assert o.stdout == "['a', 'b']\n['start a', 'start b', 'end b', 'end a']\n"
 }
+
+test "embedded asyncio sleep advances real monotonic wall-clock time" {
+    let src = """
+import time, asyncio
+
+async def main():
+    loop = asyncio.get_running_loop()
+    a = loop.time()
+    b = time.monotonic()
+    await asyncio.sleep(0.03)
+    return loop.time() - a >= 0.025 and time.monotonic() - b >= 0.025
+
+print(asyncio.run(main()))
+"""
+    let o = run_string(src)
+    assert o.exit_code == 0
+    assert o.stdout == "True\n"
+}

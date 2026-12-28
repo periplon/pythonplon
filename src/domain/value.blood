@@ -162,6 +162,13 @@ pub enum BuiltinId {
     AsyncGenAclose
     CoroutineAwait
     AsyncOpAwait
+    TimeMonotonic
+    TimeMonotonicNs
+    TimePerfCounter
+    TimePerfCounterNs
+    TimeSleep
+    TimeTime
+    TimeTimeNs
     ListAppend
     ListExtend
     ListInsert
