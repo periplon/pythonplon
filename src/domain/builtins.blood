@@ -46,6 +46,8 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .BytesCtor => call_builtin_class(prog, mut vm, CLS_BYTES, move args, move kwargs)?,
         .SliceCtor => call_builtin_class(prog, mut vm, CLS_SLICE, move args, move kwargs)?,
         .ObjectCtor => call_builtin_class(prog, mut vm, CLS_OBJECT, move args, move kwargs)?,
+        .TypeNew => builtin_type_new(prog, mut vm, args, kwargs)?,
+        .TypeCall => builtin_type_call(prog, mut vm, args, kwargs)?,
         .Abs => builtin_abs(prog, mut vm, args, kwargs)?,
         .Min => builtin_minmax(prog, mut vm, args, kwargs, false)?,
         .Max => builtin_minmax(prog, mut vm, args, kwargs, true)?,
@@ -113,6 +115,7 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .MathLog => math_log(mut vm, args, kwargs)?,
         .MathLog2 => math_unary(mut vm, args, kwargs, .Log2)?,
         .MathLog10 => math_unary(mut vm, args, kwargs, .Log10)?,
+        .MathLog1p => math_log1p(mut vm, args, kwargs)?,
         .MathDegrees => math_unary(mut vm, args, kwargs, .Degrees)?,
         .MathRadians => math_unary(mut vm, args, kwargs, .Radians)?,
         .MathFmod => math_binary_f(mut vm, args, kwargs, .Fmod, "fmod")?,
@@ -124,6 +127,12 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .MathIsnan => math_pred(mut vm, args, kwargs, .IsNan)?,
         .MathIsclose => math_isclose(mut vm, args, kwargs)?,
         .MathLdexp => math_ldexp(mut vm, args, kwargs)?,
+        .MathIsqrt => math_isqrt(prog, mut vm, args, kwargs)?,
+        .MathLcm => math_lcm(mut vm, args, kwargs)?,
+        .MathDist => math_dist(prog, mut vm, args, kwargs)?,
+        .MathExpm => math_expm(mut vm, args, kwargs)?,
+        .MathModf => math_modf(mut vm, args, kwargs)?,
+        .MathRemainder => math_remainder(mut vm, args, kwargs)?,
         .MathFsum => math_fsum(prog, mut vm, args, kwargs)?,
         .MathProd => math_prod(prog, mut vm, args, kwargs)?,
         .MathFactorial => math_factorial(mut vm, args, kwargs)?,
@@ -131,10 +140,16 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .MathComb => math_comb(mut vm, args, kwargs)?,
         .MathPerm => math_perm(mut vm, args, kwargs)?,
         .SysExit => builtin_sys_exit(prog, mut vm, args, kwargs)?,
+        .FloatFromHex => builtin_float_fromhex(mut vm, args, kwargs)?,
+        .ClassMethodCtor | .StaticMethodCtor | .PropertyCtor | .PropertySetter | .PropertyGetter | .PropertyDeleter => builtin_descriptor_ctor(mut vm, b, args, kwargs)?,
+        .RangeIndex => range_index(prog, mut vm, args, kwargs)?,
+        .RangeCount => range_count(prog, mut vm, args, kwargs)?,
+        .SliceIndices => slice_indices(mut vm, args, kwargs)?,
         // String methods
-        .StrUpper | .StrLower | .StrStrip | .StrLstrip | .StrRstrip | .StrSplit | .StrRsplit | .StrSplitlines | .StrJoin | .StrReplace | .StrFind | .StrRfind | .StrIndex | .StrRindex | .StrStartswith | .StrEndswith | .StrCount | .StrIsdigit | .StrIsalpha | .StrIsalnum | .StrIsspace | .StrIslower | .StrIsupper | .StrIstitle | .StrIsdecimal | .StrIsnumeric | .StrIsidentifier | .StrTitle | .StrCapitalize | .StrSwapcase | .StrCasefold | .StrCenter | .StrLjust | .StrRjust | .StrZfill | .StrFormat | .StrPartition | .StrRpartition | .StrRemoveprefix | .StrRemovesuffix | .StrEncode | .BytesDecode => str_method(prog, mut vm, b, move args, move kwargs)?,
+        .StrUpper | .StrLower | .StrStrip | .StrLstrip | .StrRstrip | .StrSplit | .StrRsplit | .StrSplitlines | .StrJoin | .StrReplace | .StrFind | .StrRfind | .StrIndex | .StrRindex | .StrStartswith | .StrEndswith | .StrCount | .StrIsdigit | .StrIsalpha | .StrIsalnum | .StrIsspace | .StrIslower | .StrIsupper | .StrIstitle | .StrIsdecimal | .StrIsnumeric | .StrIsidentifier | .StrTitle | .StrCapitalize | .StrSwapcase | .StrCasefold | .StrCenter | .StrLjust | .StrRjust | .StrZfill | .StrFormat | .StrPartition | .StrRpartition | .StrRemoveprefix | .StrRemovesuffix | .StrEncode | .StrIsascii | .StrIsprintable | .StrExpandtabs | .StrFormatMap => str_method(prog, mut vm, b, move args, move kwargs)?,
+        .BytesDecode | .BytesUpper | .BytesLower | .BytesStrip | .BytesLstrip | .BytesRstrip | .BytesSplit | .BytesRsplit | .BytesSplitlines | .BytesJoin | .BytesReplace | .BytesFind | .BytesRfind | .BytesIndex | .BytesCount | .BytesStartswith | .BytesEndswith | .BytesIsdigit | .BytesIsalpha | .BytesIsspace | .BytesIslower | .BytesIsupper | .BytesCapitalize | .BytesTitle | .BytesCenter | .BytesLjust | .BytesRjust | .BytesZfill | .BytesPartition | .BytesRemoveprefix | .BytesRemovesuffix | .BytesHex | .BytesFromHex | .ByteArrayAppend | .ByteArrayExtend | .ByteArrayInsert | .ByteArrayPop | .ByteArrayRemove | .ByteArrayReverse | .ByteArrayClear => bytes_method(prog, mut vm, b, move args, move kwargs)?,
         // Collection / numeric methods
-        .ListAppend | .ListExtend | .ListInsert | .ListPop | .ListRemove | .ListIndex | .ListCount | .ListSort | .ListReverse | .ListClear | .ListCopy | .TupleCount | .TupleIndex | .DictGet | .DictKeys | .DictValues | .DictItems | .DictPop | .DictPopitem | .DictUpdate | .DictSetdefault | .DictClear | .DictCopy | .DictFromkeys | .SetAdd | .SetRemove | .SetDiscard | .SetPop | .SetClear | .SetCopy | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetUpdate | .SetIntersectionUpdate | .SetDifferenceUpdate | .SetSymmetricDifferenceUpdate | .SetIssubset | .SetIssuperset | .SetIsdisjoint | .IntBitLength | .IntBitCount | .FloatIsInteger | .FloatHex | .ExcInit | .ObjectInit | .ObjectNew => coll_method(prog, mut vm, b, move args, move kwargs)?,
+        .ListAppend | .ListExtend | .ListInsert | .ListPop | .ListRemove | .ListIndex | .ListCount | .ListSort | .ListReverse | .ListClear | .ListCopy | .TupleCount | .TupleIndex | .DictGet | .DictKeys | .DictValues | .DictItems | .DictPop | .DictPopitem | .DictUpdate | .DictSetdefault | .DictClear | .DictCopy | .DictFromkeys | .SetAdd | .SetRemove | .SetDiscard | .SetPop | .SetClear | .SetCopy | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetUpdate | .SetIntersectionUpdate | .SetDifferenceUpdate | .SetSymmetricDifferenceUpdate | .SetIssubset | .SetIssuperset | .SetIsdisjoint | .IntBitLength | .IntBitCount | .FloatIsInteger | .FloatHex | .FloatAsIntegerRatio | .ExcInit | .ObjectInit | .ObjectNew | .ObjectSetattr | .ObjectGetattribute => coll_method(prog, mut vm, b, move args, move kwargs)?,
     }
 }
 
@@ -292,6 +307,11 @@ fn builtin_reversed(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
         if get_dunder(mut vm, v, "__reversed__") is .Some(m) {
             return call_value(prog, mut vm, m, Vec.new(), Vec.new())?
         }
+        let has_len = get_dunder(mut vm, v, "__len__") is .Some(_)
+        let has_get = get_dunder(mut vm, v, "__getitem__") is .Some(_)
+        if !(has_len && has_get) {
+            fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, v)}' object is not reversible")
+        }
     }
     if v is .Str(sid) {
         let s = str_content(vm, sid)
@@ -325,6 +345,11 @@ fn builtin_reversed(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
         out.push(items[mut_i.to_u64()])
         mut_i -= 1
     }
+    if v is .List(_) {
+        let sid = vm.seq_pool.len().to_u32()
+        vm.seq_pool.push(move out)
+        return new_iter(mut vm, .Rev(sid))
+    }
     new_seq_iter(mut vm, move out)
 }
 
@@ -349,10 +374,8 @@ fn builtin_zip(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
         let it = py_iter(prog, mut vm, v)?
         if it is .Iter(iid) { ids.push(iid) }
     }
-    if ids.len() == 0 {
-        return new_seq_iter(mut vm, Vec.new())
-    }
-    new_zip_iter(mut vm, move ids)
+    let z = new_zip_iter(mut vm, move ids)
+    z
 }
 
 fn builtin_map(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
@@ -435,6 +458,74 @@ fn builtin_issubclass(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     .Bool(classinfo_match(prog, mut vm, cid, args[1], true)?)
 }
 
+fn builtin_type_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    if args.len() == 0 { fail make_err(CLS_TYPE_ERROR, "descriptor '__call__' requires a type") }
+    let cid = match args[0] { .Class(c) => c, _ => fail make_err(CLS_TYPE_ERROR, "descriptor '__call__' requires a type") }
+    let rest: Vec<Value> = Vec.new()
+    for i in 1..args.len() { rest.push(args[i]) }
+    call_class_core(prog, mut vm, cid, move rest, kwargs.clone())?
+}
+
+fn builtin_type_new(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    need_count("__new__", args, 4, 4)?
+    let meta_cid = match args[0] { .Class(c) => c, _ => CLS_TYPE }
+    let nm = match args[1] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "type.__new__() argument 2 must be str") }
+    let bases: Vec<u32> = Vec.new()
+    if args[2] is .Tuple(tid) {
+        let items = vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
+        for it in items {
+            if it is .Class(c) { bases.push(c) } else { fail make_err(CLS_TYPE_ERROR, "type.__new__() argument 3 must be tuple of classes") }
+        }
+    }
+    if bases.len() == 0 { bases.push(CLS_OBJECT) }
+    let attrs: Vec<(u32, Value)> = Vec.new()
+    let mut_doc: Option<str> = .None
+    if args[3] is .Dict(did) {
+        let es = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
+        for en in es {
+            if en.0 is .Str(sid) {
+                let key = str_content(vm, sid)
+                if key == "__doc__" && en.1 is .Str(ds) {
+                    let dv = str_content(vm, ds)
+                    mut_doc = .Some(dv)
+                }
+                let sym = vm_intern(mut vm, key)
+                attrs.push((sym, en.1))
+            }
+        }
+    }
+    let cid = vm.classes.len().to_u32()
+    // Tag method owners before pushing (attrs are copied into the class).
+    for pair in attrs.clone() {
+        if pair.1 is .Func(fid) { vm.funcs[fid.to_u64()].owner_class = cid }
+    }
+    vm.classes.push(ClassObj { name: nm, bases: bases.clone(), attrs: attrs.clone(), builtin: false, doc: mut_doc, metaclass: meta_cid })
+    // __set_name__ hooks
+    for pair in attrs {
+        if pair.1 is .Instance(did) {
+            let dcls = vm.instances[did.to_u64()].class
+            if lookup_class_attr(vm, dcls, "__set_name__") is .Some(setter) {
+                let m = bind_if_method(mut vm, setter, pair.1)
+                let key = sym_name(vm, pair.0)
+                let name_val = new_str(mut vm, key)
+                let sargs: Vec<Value> = [.Class(cid), name_val]
+                let _ = call_value(prog, mut vm, m, move sargs, Vec.new())?
+            }
+        }
+    }
+    // __init_subclass__ on bases
+    for b in bases {
+        if lookup_class_attr(vm, b, "__init_subclass__") is .Some(hook) {
+            if hook is .Func(_) || hook is .Builtin(_) {
+                let bound = new_bound(mut vm, hook, .Class(cid))
+                let _ = call_value(prog, mut vm, bound, Vec.new(), Vec.new())?
+            }
+        }
+    }
+    .Class(cid)
+}
+
 fn builtin_type(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let _ = kwargs
     if args.len() == 1 {
@@ -450,6 +541,20 @@ fn builtin_type(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, V
                 if it is .Class(c) { bases.push(c) }
             }
         }
+        let mut_meta: u32 = CLS_TYPE
+        for b in bases {
+            let bm = vm.classes[b.to_u64()].metaclass
+            if bm != CLS_TYPE {
+                if mut_meta == CLS_TYPE { mut_meta = bm }
+                else if is_subclass(vm, bm, mut_meta)? { mut_meta = bm }
+                else if !is_subclass(vm, mut_meta, bm)? {
+                    fail make_err(CLS_TYPE_ERROR, "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases")
+                }
+            }
+        }
+        if mut_meta != CLS_TYPE {
+            return call_class(prog, mut vm, mut_meta, args.clone(), Vec.new())?
+        }
         if bases.len() == 0 { bases.push(CLS_OBJECT) }
         let attrs: Vec<(u32, Value)> = Vec.new()
         if args[2] is .Dict(did) {
@@ -462,7 +567,7 @@ fn builtin_type(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, V
             }
         }
         let cid = vm.classes.len().to_u32()
-        vm.classes.push(ClassObj { name: nm, bases, attrs, builtin: false, doc: Option.None })
+        vm.classes.push(ClassObj { name: nm, bases, attrs, builtin: false, doc: Option.None, metaclass: CLS_TYPE })
         return .Class(cid)
     }
     fail make_err(CLS_TYPE_ERROR, "type() takes 1 or 3 arguments")
@@ -480,7 +585,7 @@ fn builtin_ord(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
         let cp = str_char_at(s, 0) ?? 0
         return .Int(cp.to_i64())
     }
-    if args[0] is .Bytes(bid) {
+    if byteslike_id(vm, args[0]) is .Some(bid) {
         let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
         if bs.len() != 1 {
             fail make_err(CLS_TYPE_ERROR, "ord() expected a character, but string of length ${bs.len()} found")
@@ -524,6 +629,7 @@ fn value_identity(v: Value) -> i64 {
         .Slice(id) => 0xE000000000i64 + id.to_i64(),
         .Range(id) => 0xF000000000i64 + id.to_i64(),
         .Super(id) => 0x11000000000i64 + id.to_i64(),
+        .Unbound => 0x13000000000i64,
         .NotImplemented => 11,
         .Ellipsis => 12,
     }
@@ -564,9 +670,8 @@ fn builtin_round(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, 
         return .Int(mut_res)
     }
     if v is .Float(x) {
-        if std.f64.is_nan(x) || std.f64.is_infinite(x) {
-            fail make_err(CLS_VALUE_ERROR, "cannot convert float NaN/Infinity to integer")
-        }
+        if std.f64.is_nan(x) { fail make_err(CLS_VALUE_ERROR, "cannot convert float NaN to integer") }
+        if std.f64.is_infinite(x) { fail make_err(CLS_OVERFLOW_ERROR, "cannot convert float infinity to integer") }
         if !has_nd {
             return .Int(round_half_even(x).to_i64())
         }
@@ -576,7 +681,7 @@ fn builtin_round(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, 
             return Value.Float(r)
         }
         let p = std.f64.pow(10.0, (- nd).to_f64())
-        Value.Float(round_half_even(x / p) * p)
+        return Value.Float(round_half_even(x / p) * p)
     }
     if v is .Instance(_) {
         if get_dunder(mut vm, v, "__round__") is .Some(m) {
@@ -753,7 +858,7 @@ fn builtin_setattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     need_count("setattr", args, 3, 3)?
     let nm = if args[1] is .Str(sid) { str_content(vm, sid) } else { fail make_err(CLS_TYPE_ERROR, "attribute name must be string, not '${type_name(vm, args[1])}'") }
     let sym = vm_intern(mut vm, nm)
-    set_attr(mut vm, args[0], sym, args[2])?
+    set_attr(prog, mut vm, args[0], sym, args[2])?
     .None
 }
 
@@ -778,7 +883,7 @@ fn builtin_delattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     need_count("delattr", args, 2, 2)?
     let nm = if args[1] is .Str(sid) { str_content(vm, sid) } else { fail make_err(CLS_TYPE_ERROR, "attribute name must be string, not '${type_name(vm, args[1])}'") }
     let sym = vm_intern(mut vm, nm)
-    del_attr(mut vm, args[0], sym)?
+    del_attr(prog, mut vm, args[0], sym)?
     .None
 }
 
@@ -928,19 +1033,167 @@ fn builtin_super(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, 
         fail make_err(CLS_TYPE_ERROR, "super() takes 0 or 2 arguments")
     }
     let obj_cls = if mut_obj is .Class(c) { c } else { class_of(vm, mut_obj) }
-    let mro: Vec<u32> = Vec.new()
-    build_mro(vm, obj_cls, mut mro)
+    let mut_mro = mro_best(vm, obj_cls)
     let mut_idx: i64 = -1
-    for i in 0..mro.len() {
-        if mro[i] == mut_owner { mut_idx = i.to_i64() }
+    for i in 0..mut_mro.len() {
+        if mut_mro[i] == mut_owner { mut_idx = i.to_i64() }
     }
-    if mut_idx < 0 || mut_idx + 1 >= mro.len().to_i64() {
+    if mut_idx < 0 && mut_obj is .Class(_) {
+        // Metaclass method: search the metaclass MRO instead.
+        let meta_cls = class_of(vm, mut_obj)
+        mut_mro = mro_best(vm, meta_cls)
+        for i in 0..mut_mro.len() {
+            if mut_mro[i] == mut_owner { mut_idx = i.to_i64() }
+        }
+    }
+    if mut_idx < 0 || mut_idx + 1 >= mut_mro.len().to_i64() {
         fail make_err(CLS_TYPE_ERROR, "super(type, obj): obj must be an instance or subtype of type")
     }
-    let start = mro[(mut_idx + 1).to_u64()]
+    let start = mut_mro[(mut_idx + 1).to_u64()]
     let sid = vm.supers.len().to_u32()
     vm.supers.push(SuperObj { cls_start: start, obj: mut_obj })
     .Super(sid)
+}
+
+fn builtin_float_fromhex(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    need_count("fromhex", args, 1, 1)?
+    let sid = match args[0] {
+        .Str(x) => x,
+        _ => fail make_err(CLS_TYPE_ERROR, "fromhex() argument must be str, not ${type_name(vm, args[0])}"),
+    }
+    let s = str_content(vm, sid)
+    .Float(parse_hex_float(s)?)
+}
+
+fn hex_digit_val(c: u8) -> i64 {
+    if c >= '0' && c <= '9' { (c - '0').to_i64() }
+    else if c >= 'a' && c <= 'f' { (c - 'a' + 10).to_i64() }
+    else if c >= 'A' && c <= 'F' { (c - 'A' + 10).to_i64() }
+    else { -1 }
+}
+
+fn parse_hex_float(s: str) -> f64 fails { PyErr } {
+    let t = s.trim()
+    let bad = "invalid hexadecimal floating-point string"
+    let mut_i: u64 = 0
+    let neg = false
+    if t.len() > 0 && (t.byte(0) == '+' || t.byte(0) == '-') {
+        neg = t.byte(0) == '-'
+        mut_i = 1
+    }
+    let body = part_str(t, mut_i, t.len())
+    let lower: str = ""
+    for k in 0..body.len() { lower.push_scalar(lower_byte_pub(body.byte(k)).to_u32()) }
+    let lb = lower.trim()
+    if lb == "inf" || lb == "infinity" { return if neg { std.f64.NEG_INFINITY } else { std.f64.INFINITY } }
+    if lb == "nan" { return std.f64.NAN }
+    if mut_i >= t.len() { fail make_err(CLS_VALUE_ERROR, bad) }
+    let rest = part_str(t, mut_i, t.len())
+    let p = rest.trim()
+    let mut_k: u64 = 0
+    if p.len() >= 2 && p.byte(0) == '0' && lower_byte_pub(p.byte(1)) == 'x' { mut_k = 2 }
+    let mant: f64 = 0.0
+    let mut_m = mant
+    let mut_any = false
+    while mut_k < p.len() {
+        let d = hex_digit_val(p.byte(mut_k))
+        if d < 0 { break }
+        mut_m = mut_m * 16.0 + d.to_f64()
+        mut_any = true
+        mut_k += 1
+    }
+    if mut_k < p.len() && p.byte(mut_k) == '.' {
+        mut_k += 1
+        let scale: f64 = 1.0 / 16.0
+        let mut_s = scale
+        while mut_k < p.len() {
+            let d = hex_digit_val(p.byte(mut_k))
+            if d < 0 { break }
+            mut_m += d.to_f64() * mut_s
+            mut_s /= 16.0
+            mut_any = true
+            mut_k += 1
+        }
+    }
+    if !mut_any { fail make_err(CLS_VALUE_ERROR, bad) }
+    let exp: i64 = 0
+    let mut_e = exp
+    if mut_k < p.len() && lower_byte_pub(p.byte(mut_k)) == 'p' {
+        mut_k += 1
+        let eneg = mut_k < p.len() && p.byte(mut_k) == '-'
+        if mut_k < p.len() && (p.byte(mut_k) == '-' || p.byte(mut_k) == '+') { mut_k += 1 }
+        let digits = part_str(p, mut_k, p.len())
+        if digits.len() == 0 { fail make_err(CLS_VALUE_ERROR, bad) }
+        for j in 0..digits.len() {
+            let c = digits.byte(j)
+            if c < '0' || c > '9' { fail make_err(CLS_VALUE_ERROR, bad) }
+            mut_e = mut_e * 10 + (c - '0').to_i64()
+        }
+        if eneg { mut_e = - mut_e }
+    } else if mut_k < p.len() {
+        fail make_err(CLS_VALUE_ERROR, bad)
+    }
+    let val = mut_m * std.f64.exp2(mut_e.to_f64())
+    if neg { - val } else { val }
+}
+
+fn type_name_str(v: Value) -> str {
+    match v {
+        .Str(_) => "str",
+        .Int(_) | .Big(_) => "int",
+        .Float(_) => "float",
+        _ => "object",
+    }
+}
+
+fn range_index(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    need_count("index", args, 2, 2)?
+    let rid = match args[0] { .Range(r) => r, _ => fail make_err(CLS_TYPE_ERROR, "descriptor requires a range") }
+    let r = vm.ranges[rid.to_u64()]
+    let x = range_int(prog, mut vm, args[1])?
+    let n = range_len(r)
+    let _ = n
+    let q: i64 = if r.step > 0 {
+        if x < r.start || x >= r.stop || (x - r.start) % r.step != 0 {
+            fail make_err(CLS_VALUE_ERROR, "${x} is not in range")
+        }
+        (x - r.start) / r.step
+    } else {
+        if x > r.start || x <= r.stop || (r.start - x) % (- r.step) != 0 {
+            fail make_err(CLS_VALUE_ERROR, "${x} is not in range")
+        }
+        (r.start - x) / (- r.step)
+    }
+    .Int(q)
+}
+
+fn range_count(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    need_count("count", args, 2, 2)?
+    let rid = match args[0] { .Range(r) => r, _ => fail make_err(CLS_TYPE_ERROR, "descriptor requires a range") }
+    if !is_intlike(args[1]) { return .Int(0) }
+    let r = vm.ranges[rid.to_u64()]
+    let x = range_int(prog, mut vm, args[1])?
+    let inside = if r.step > 0 {
+        x >= r.start && x < r.stop && (x - r.start) % r.step == 0
+    } else {
+        x <= r.start && x > r.stop && (r.start - x) % (- r.step) == 0
+    }
+    .Int(if inside { 1 } else { 0 })
+}
+
+fn slice_indices(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    need_count("indices", args, 2, 2)?
+    let sid = match args[0] { .Slice(s) => s, _ => fail make_err(CLS_TYPE_ERROR, "descriptor requires a slice") }
+    let length = py_index(vm, args[1])?
+    if length < 0 { fail make_err(CLS_VALUE_ERROR, "length should not be negative") }
+    let (start, stop, step, count) = slice_bounds(vm, sid, length.to_u64())?
+    let _ = count
+    let vals: Vec<Value> = [.Int(start), .Int(stop), .Int(step)]
+    new_tuple(mut vm, move vals)
 }
 
 fn builtin_sys_exit(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
@@ -969,9 +1222,8 @@ fn math_round_like(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, kind
     let _ = kwargs
     need_count("math", args, 1, 1)?
     let x = math_arg(args, 0, vm)?
-    if std.f64.is_nan(x) || std.f64.is_infinite(x) {
-        fail make_err(CLS_VALUE_ERROR, "cannot convert float NaN/Infinity to integer")
-    }
+    if std.f64.is_nan(x) { fail make_err(CLS_VALUE_ERROR, "cannot convert float NaN to integer") }
+    if std.f64.is_infinite(x) { fail make_err(CLS_OVERFLOW_ERROR, "cannot convert float infinity to integer") }
     let r: f64 = if kind is .Floor { std.f64.floor(x) } else if kind is .Ceil { std.f64.ceil(x) } else { if x >= 0.0 { std.f64.floor(x) } else { std.f64.ceil(x) } }
     .Int(r.to_i64())
 }
@@ -1030,6 +1282,14 @@ fn math_pow(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
     .Float(std.f64.pow(x, y))
 }
 
+fn math_log1p(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    need_count("log1p", args, 1, 1)?
+    let x = math_arg(args, 0, vm)?
+    if x <= -1.0 { fail make_err(CLS_VALUE_ERROR, "math domain error") }
+    .Float(std.f64.log1p(x))
+}
+
 fn math_log(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let _ = kwargs
     need_count("log", args, 1, 2)?
@@ -1064,6 +1324,102 @@ fn math_isclose(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Valu
     .Bool(diff <= (if tol > abs_tol { tol } else { abs_tol }))
 }
 
+fn math_expm(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    need_count("expm1", args, 1, 1)?
+    let x = math_arg(args, 0, vm)?
+    .Float(std.f64.expm1(x))
+}
+
+fn math_modf(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    need_count("modf", args, 1, 1)?
+    let x = math_arg(args, 0, vm)?
+    if std.f64.is_infinite(x) { fail make_err(CLS_VALUE_ERROR, "math domain error") }
+    let ip = if x >= 0.0 { std.f64.floor(x) } else { std.f64.ceil(x) }
+    let frac = x - ip
+    let pair: Vec<Value> = [.Float(frac), .Float(ip)]
+    new_tuple(mut vm, move pair)
+}
+
+fn math_remainder(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    need_count("remainder", args, 2, 2)?
+    let x = math_arg(args, 0, vm)?
+    let y = math_arg(args, 1, vm)?
+    if y == 0.0 || std.f64.is_infinite(x) { fail make_err(CLS_VALUE_ERROR, "math domain error") }
+    if std.f64.is_nan(x) || std.f64.is_nan(y) { return .Float(std.f64.NAN) }
+    let q = x / y
+    let n = round_half_even(q)
+    .Float(x - n * y)
+}
+
+fn math_lcm(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = vm
+    let _ = kwargs
+    let result: i64 = 1
+    let mut_r = result
+    for a in args {
+        let n = as_int(a) ?? fail make_err(CLS_TYPE_ERROR, "lcm() takes integer arguments")
+        let an = if n < 0 { - n } else { n }
+        if an == 0 { return .Int(0) }
+        // gcd(mut_r, an)
+        let mut_a = mut_r
+        let mut_b = an
+        let going = true
+        while going {
+            if mut_b == 0 { going = false } else { let t = mut_a % mut_b; mut_a = mut_b; mut_b = t }
+        }
+        mut_r = mut_r / mut_a * an
+    }
+    .Int(mut_r)
+}
+
+fn math_dist(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    need_count("dist", args, 2, 2)?
+    let p = collect_iter(prog, mut vm, args[0])?
+    let q = collect_iter(prog, mut vm, args[1])?
+    if p.len() != q.len() { fail make_err(CLS_VALUE_ERROR, "both points must have the same number of dimensions") }
+    let total: f64 = 0.0
+    for i in 0..p.len() {
+        let a = as_float(p[i]) ?? fail make_err(CLS_TYPE_ERROR, "must be real number")
+        let b = as_float(q[i]) ?? fail make_err(CLS_TYPE_ERROR, "must be real number")
+        let d = a - b
+        total += d * d
+    }
+    .Float(std.f64.sqrt(total))
+}
+
+fn math_isqrt(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    need_count("isqrt", args, 1, 1)?
+    if !is_intlike(args[0]) { fail make_err(CLS_TYPE_ERROR, "isqrt() argument must be an integer") }
+    if args[0] is .Int(n) {
+        if n < 0 { fail make_err(CLS_VALUE_ERROR, "isqrt() argument must be nonnegative") }
+        if n < 2 { return .Int(n) }
+        let x: i64 = std.f64.sqrt(n.to_f64()).to_i64()
+        let mut_x = x
+        while (mut_x + 1) <= n / (mut_x + 1) { mut_x += 1 }
+        while mut_x > n / mut_x { mut_x -= 1 }
+        return .Int(mut_x)
+    }
+    let b = as_big(vm, args[0]) ?? big_zero()
+    if b.neg { fail make_err(CLS_VALUE_ERROR, "isqrt() argument must be nonnegative") }
+    // Newton iteration starting from 2^ceil(bits/2)
+    let bits = big_bit_len(b)
+    let mut_x = big_shl(big_one(), ((bits + 1) / 2).to_i64())
+    let going = true
+    while going {
+        let (q, r) = big_divmod(b, mut_x)
+        let _ = r
+        let nx = big_shr(big_add(mut_x, q), 1)
+        if big_cmp(nx, mut_x) >= 0 { going = false } else { mut_x = nx }
+    }
+    big_to_value(mut vm, mut_x)
+}
+
 fn math_ldexp(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let _ = kwargs
     need_count("ldexp", args, 2, 2)?
@@ -1076,32 +1432,73 @@ fn math_fsum(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Valu
     let _ = kwargs
     need_count("fsum", args, 1, 1)?
     let items = collect_iter(prog, mut vm, args[0])?
-    let total: f64 = 0.0
-    for x in items {
-        total += as_float(x) ?? fail make_err(CLS_TYPE_ERROR, "must be real number, not ${type_name(vm, x)}")
+    let partials: Vec<f64> = Vec.new()
+    for it in items {
+        let v = as_float(it) ?? fail make_err(CLS_TYPE_ERROR, "must be real number, not ${type_name(vm, it)}")
+        let mut_x = v
+        let snapshot = partials.clone()
+        let mut_i: u64 = 0
+        let mut_wrote: u64 = 0
+        for k in 0..snapshot.len() {
+            let mut_y = snapshot[k]
+            let ax = if mut_x < 0.0 { - mut_x } else { mut_x }
+            let ay = if mut_y < 0.0 { - mut_y } else { mut_y }
+            if ax < ay {
+                let tmp = mut_x
+                mut_x = mut_y
+                mut_y = tmp
+            }
+            let hi = mut_x + mut_y
+            let lo = mut_y - (hi - mut_x)
+            if lo != 0.0 {
+                partials[mut_wrote] = lo
+                mut_wrote += 1
+            }
+            mut_x = hi
+            mut_i = k + 1
+        }
+        let _ = mut_i
+        partials.truncate(mut_wrote)
+        partials.push(mut_x)
     }
-    .Float(total)
+    let total: f64 = 0.0
+    let mut_t = total
+    let mut_k: i64 = partials.len().to_i64() - 1
+    while mut_k >= 0 {
+        mut_t += partials[mut_k.to_u64()]
+        mut_k -= 1
+    }
+    .Float(mut_t)
 }
 
 fn math_prod(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     need_count("prod", args, 1, 2)?
-    let start: Value = if args.len() == 2 { args[1] } else { .Int(1) }
+    let kw_start = kw_lookup(vm, kwargs, "start")
+    let start: Value = if kw_start is .Some(sv) { sv } else if args.len() == 2 { args[1] } else { .Int(1) }
     let items = collect_iter(prog, mut vm, args[0])?
     let acc = start
     for x in items {
         acc = bin_op(prog, mut vm, .Mul, acc, x)?
     }
-    let _ = kwargs
     acc
 }
 
 fn math_factorial(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
-    let _ = vm
     let _ = kwargs
     need_count("factorial", args, 1, 1)?
-    let n = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "factorial() only accepts integral values")
+    if !is_intlike(args[0]) { fail make_err(CLS_TYPE_ERROR, "factorial() only accepts integral values") }
+    let n = as_int(args[0]) ?? fail make_err(CLS_OVERFLOW_ERROR, "factorial argument too large")
     if n < 0 { fail make_err(CLS_VALUE_ERROR, "factorial() not defined for negative values") }
-    if n > 20 { fail make_err(CLS_OVERFLOW_ERROR, "factorial overflow") }
+    if n > 20 {
+        let acc = big_one()
+        let mut_a = acc
+        let mut_i: i64 = 2
+        while mut_i <= n {
+            mut_a = big_mul(mut_a, big_from_i64(mut_i))
+            mut_i += 1
+        }
+        return big_to_value(mut vm, mut_a)
+    }
     let r: i64 = 1
     for i in 2..=n { r *= i }
     .Int(r)
@@ -1136,7 +1533,8 @@ fn math_comb(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value f
     need_count("comb", args, 2, 2)?
     let n = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "comb() takes integer arguments")
     let k = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "comb() takes integer arguments")
-    if n < 0 || k < 0 { fail make_err(CLS_VALUE_ERROR, "n and k must be non-negative integers") }
+    if n < 0 { fail make_err(CLS_VALUE_ERROR, "n must be a non-negative integer") }
+    if k < 0 { fail make_err(CLS_VALUE_ERROR, "k must be a non-negative integer") }
     if k > n { return .Int(0) }
     let kk = if k > n - k { n - k } else { k }
     let result: i64 = 1
@@ -1152,7 +1550,8 @@ fn math_perm(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value f
     need_count("perm", args, 1, 2)?
     let n = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "perm() takes integer arguments")
     let k: i64 = if args.len() == 2 { as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "perm() takes integer arguments") } else { n }
-    if n < 0 || k < 0 { fail make_err(CLS_VALUE_ERROR, "n and k must be non-negative integers") }
+    if n < 0 { fail make_err(CLS_VALUE_ERROR, "n must be a non-negative integer") }
+    if k < 0 { fail make_err(CLS_VALUE_ERROR, "k must be a non-negative integer") }
     if k > n { return .Int(0) }
     let result: i64 = 1
     for i in 0..k { result = result * (n - i) }
@@ -1162,6 +1561,15 @@ fn math_perm(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value f
 // ---- class constructors --------------------------------------------------
 
 pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    if cid == CLS_PROPERTY {
+        return builtin_descriptor_ctor(mut vm, .PropertyCtor, args, kwargs)?
+    }
+    if cid == CLS_CLASSMETHOD {
+        return builtin_descriptor_ctor(mut vm, .ClassMethodCtor, args, kwargs)?
+    }
+    if cid == CLS_STATICMETHOD {
+        return builtin_descriptor_ctor(mut vm, .StaticMethodCtor, args, kwargs)?
+    }
     if cid == CLS_INT {
         return ctor_int(prog, mut vm, args, kwargs)?
     }
@@ -1179,10 +1587,6 @@ pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Va
         let _ = kwargs
         if args.len() == 0 { return new_str(mut vm, "") }
         if args[0] is .Str(_) { return args[0] }
-        if args[0] is .Bytes(bid) {
-            let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
-            return new_str(mut vm, std.text.from_utf8_lossy(bs))
-        }
         let t = py_str(prog, mut vm, args[0])?
         return new_str(mut vm, t)
     }
@@ -1221,34 +1625,42 @@ pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Va
         }
         return s
     }
-    if cid == CLS_BYTES {
-        if args.len() == 0 { return new_bytes(mut vm, Vec.new()) }
-        if args.len() == 1 {
-            if args[0] is .Int(n) {
-                let out: Vec<u8> = Vec.new()
-                if n > 0 { for _ in 0..n.to_u64() { out.push_byte(0) } }
-                return new_bytes(mut vm, move out)
-            }
-            if args[0] is .Str(sid) {
-                let s = str_content(vm, sid)
-                let out: Vec<u8> = Vec.new()
-                for i in 0..s.len() { out.push_byte(s.byte(i)) }
-                return new_bytes(mut vm, move out)
-            }
-            if args[0] is .Bytes(bid) {
-                let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
-                return new_bytes(mut vm, move bs)
-            }
-            let items = collect_iter(prog, mut vm, args[0])?
-            let out: Vec<u8> = Vec.new()
-            for x in items {
-                let n = as_int(x) ?? fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, x)}' object cannot be interpreted as an integer")
-                if n < 0 || n > 255 { fail make_err(CLS_VALUE_ERROR, "bytes must be in range(0, 256)") }
-                out.push_byte(n.to_u8())
-            }
-            return new_bytes(mut vm, move out)
+    if cid == CLS_BYTES || cid == CLS_BYTEARRAY {
+        let as_ba = cid == CLS_BYTEARRAY
+        if args.len() == 0 {
+            let empty: Vec<u8> = Vec.new()
+            return if as_ba { new_bytearray(mut vm, move empty) } else { new_bytes(mut vm, move empty) }
         }
-        fail make_err(CLS_TYPE_ERROR, "bytes() takes at most 1 argument")
+        if args.len() >= 2 {
+            if args.len() > 3 { fail make_err(CLS_TYPE_ERROR, "argument list too long") }
+            let sval = match args[0] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "encoding without a string argument") }
+            let enc = match args[1] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "encode() argument 'encoding' must be str") }
+            let errs: str = if args.len() == 3 { match args[2] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "encode() argument 'errors' must be str") } } else { "strict" }
+            let out = encode_str_to_bytes(vm, sval, enc, errs)?
+            return if as_ba { new_bytearray(mut vm, move out) } else { new_bytes(mut vm, move out) }
+        }
+        let v = args[0]
+        if v is .Int(n) {
+            let out: Vec<u8> = Vec.new()
+            if n < 0 { fail make_err(CLS_VALUE_ERROR, "negative count") }
+            for _ in 0..n.to_u64() { out.push_byte(0) }
+            return if as_ba { new_bytearray(mut vm, move out) } else { new_bytes(mut vm, move out) }
+        }
+        if v is .Str(_) {
+            fail make_err(CLS_TYPE_ERROR, "string argument without an encoding")
+        }
+        if byteslike_id(vm, v) is .Some(bid) {
+            let cp = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+            return if as_ba { new_bytearray(mut vm, move cp) } else { new_bytes(mut vm, move cp) }
+        }
+        let items = collect_iter(prog, mut vm, v)?
+        let out: Vec<u8> = Vec.new()
+        for x in items {
+            let n = as_int(x) ?? fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, x)}' object cannot be interpreted as an integer")
+            if n < 0 || n > 255 { fail make_err(CLS_VALUE_ERROR, "bytes must be in range(0, 256)") }
+            out.push_byte(n.to_u8())
+        }
+        return if as_ba { new_bytearray(mut vm, move out) } else { new_bytes(mut vm, move out) }
     }
     if cid == CLS_RANGE {
         return builtin_range(mut vm, args, kwargs)?
@@ -1296,9 +1708,7 @@ fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
         }
         .Float(x) => {
             if args.len() == 2 || base_v is .Some(_) { fail make_err(CLS_TYPE_ERROR, "int() can't convert non-string with explicit base") }
-            if std.f64.is_nan(x) { fail make_err(CLS_VALUE_ERROR, "cannot convert float NaN to integer") }
-            if std.f64.is_infinite(x) { fail make_err(CLS_OVERFLOW_ERROR, "cannot convert float infinity to integer") }
-            .Int(x.to_i64())
+            return float_to_py_int(mut vm, x)?
         }
         .Str(sid) => {
             let base: i64 = if base_v is .Some(bv) && !(bv is .None) { as_int(bv) ?? fail make_err(CLS_TYPE_ERROR, "int() base must be integer") } else { 10 }
@@ -1339,6 +1749,70 @@ fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
         }
         _ => fail make_err(CLS_TYPE_ERROR, "int() argument must be a string, a bytes-like object or a number, not '${type_name(vm, v)}'"),
     }
+}
+
+fn desc_set(mut vm: Vm, inst: Value, name: str, v: Value) {
+    let sym = vm_intern(mut vm, name)
+    if inst is .Instance(iid) { vars_set_pub(mut vm.instances[iid.to_u64()].attrs, sym, v) }
+}
+
+fn desc_get(vm: Vm, inst: Value, name: str) -> Option<Value> {
+    if inst is .Instance(iid) {
+        for pair in vm.instances[iid.to_u64()].attrs {
+            if sym_name(vm, pair.0) == name { return .Some(pair.1) }
+        }
+    }
+    Option.None
+}
+
+fn builtin_descriptor_ctor(mut vm: Vm, b: BuiltinId, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    if b is .ClassMethodCtor || b is .StaticMethodCtor {
+        need_count("descriptor", args, 1, 1)?
+        let inst = new_instance(mut vm, if b is .ClassMethodCtor { CLS_CLASSMETHOD } else { CLS_STATICMETHOD })
+        desc_set(mut vm, inst, "func", args[0])
+        return inst
+    }
+    if b is .PropertyCtor {
+        let inst = new_instance(mut vm, CLS_PROPERTY)
+        if args.len() > 0 { desc_set(mut vm, inst, "fget", args[0]) }
+        if args.len() > 1 { desc_set(mut vm, inst, "fset", args[1]) }
+        if args.len() > 2 { desc_set(mut vm, inst, "fdel", args[2]) }
+        return inst
+    }
+    if b is .PropertySetter || b is .PropertyGetter || b is .PropertyDeleter {
+        need_count("property accessor", args, 2, 2)?
+        let old = args[0]
+        let inst = new_instance(mut vm, CLS_PROPERTY)
+        if desc_get(vm, old, "fget") is .Some(f) { desc_set(mut vm, inst, "fget", f) }
+        if desc_get(vm, old, "fset") is .Some(f) { desc_set(mut vm, inst, "fset", f) }
+        if desc_get(vm, old, "fdel") is .Some(f) { desc_set(mut vm, inst, "fdel", f) }
+        if b is .PropertySetter { desc_set(mut vm, inst, "fset", args[1]) }
+        else if b is .PropertyGetter { desc_set(mut vm, inst, "fget", args[1]) }
+        else { desc_set(mut vm, inst, "fdel", args[1]) }
+        return inst
+    }
+    fail make_err(CLS_RUNTIME_ERROR, "descriptor not implemented")
+}
+
+fn float_to_py_int(mut vm: Vm, x: f64) -> Value fails { PyErr } {
+    if std.f64.is_nan(x) { fail make_err(CLS_VALUE_ERROR, "cannot convert float NaN to integer") }
+    if std.f64.is_infinite(x) { fail make_err(CLS_OVERFLOW_ERROR, "cannot convert float infinity to integer") }
+    let neg = x < 0.0
+    let ax = if neg { -x } else { x }
+    let two63 = 9223372036854775808.0
+    if ax < two63 {
+        let t = ax.to_i64()
+        return .Int(if neg { - t } else { t })
+    }
+    if ax == two63 && neg { return .Int(std.i64.MIN) }
+    let bits = std.f64.to_bits(ax)
+    let exp = ((bits >> 52) & 0x7FF).to_i64() - 1023
+    let frac = bits & ((1u64 << 52) - 1)
+    let mant: u64 = frac | (1u64 << 52)
+    let shift = exp - 52
+    let b = big_shl(big_from_u64(mant, false), shift)
+    if neg { big_to_value(mut vm, big_neg(b)) } else { big_to_value(mut vm, b) }
 }
 
 fn parse_py_int(raw: str, base: i64) -> i64 fails { PyErr } {
@@ -1412,7 +1886,11 @@ fn ctor_float(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Val
     if args.len() == 0 { return .Float(0.0) }
     match args[0] {
         .Float(x) => .Float(x),
-        .Big(id) => .Float(big_to_f64(vm.bigs.get_cloned(id.to_u64()) ?? big_zero())),
+        .Big(id) => {
+            let f = big_to_f64(vm.bigs.get_cloned(id.to_u64()) ?? big_zero())
+            if std.f64.is_infinite(f) { fail make_err(CLS_OVERFLOW_ERROR, "int too large to convert to float") }
+            .Float(f)
+        }
         .Int(n) => .Float(n.to_f64()),
         .Bool(b) => .Float(if b { 1.0 } else { 0.0 }),
         .Str(sid) => {

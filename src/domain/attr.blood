@@ -3,7 +3,26 @@ namespace pythonplon.domain
 
 // ---- dictionary and set storage (insertion-ordered) ----------------------
 
+pub fn ensure_hashable(vm: Vm, v: Value) -> () fails { PyErr } {
+    if bytearray_id(vm, v) is .Some(_) { fail make_err(CLS_TYPE_ERROR, "unhashable type: 'bytearray'") }
+    match v {
+        .List(_) | .Dict(_) | .Set(_) => fail make_err(CLS_TYPE_ERROR, "unhashable type: '${type_name(vm, v)}'"),
+        .Tuple(id) => {
+            let items = vm.tuples.get_cloned(id.to_u64()) ?? Vec.new()
+            for x in items { ensure_hashable(vm, x)? }
+        }
+        .Instance(id) => {
+            let cls = vm.instances[id.to_u64()].class
+            if lookup_class_attr(vm, cls, "__hash__") is .None && lookup_class_attr(vm, cls, "__eq__") is .Some(_) {
+                fail make_err(CLS_TYPE_ERROR, "unhashable type: '${class_name(vm, cls)}'")
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn dict_find(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<u64> fails { PyErr } {
+    ensure_hashable(vm, key)?
     let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
     for i in 0..entries.len() {
         if py_eq(prog, mut vm, entries[i].0, key)? { return .Some(i) }
@@ -30,6 +49,7 @@ pub fn dict_set(prog: Program, mut vm: Vm, did: u32, key: Value, val: Value) -> 
 }
 
 pub fn dict_delete(prog: Program, mut vm: Vm, did: u32, key: Value) -> bool fails { PyErr } {
+    ensure_hashable(vm, key)?
     let idx = dict_find(prog, mut vm, did, key)?
     if idx is .Some(i) {
         let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
@@ -45,6 +65,7 @@ pub fn dict_delete(prog: Program, mut vm: Vm, did: u32, key: Value) -> bool fail
 }
 
 pub fn set_index(prog: Program, mut vm: Vm, sid: u32, item: Value) -> Option<u64> fails { PyErr } {
+    ensure_hashable(vm, item)?
     let items = vm.sets.get_cloned(sid.to_u64()) ?? Vec.new()
     for i in 0..items.len() {
         if py_eq(prog, mut vm, items[i], item)? { return .Some(i) }
@@ -63,28 +84,76 @@ pub fn set_add(prog: Program, mut vm: Vm, sid: u32, item: Value) -> bool fails {
 
 // ---- class attribute lookup ----------------------------------------------
 
+/// Best-effort C3 linearization (stops early if no consistent head exists).
+pub fn mro_best(vm: Vm, cls: u32) -> Vec<u32> {
+    let result: Vec<u32> = [cls]
+    if cls.to_u64() >= vm.classes.len() { return result }
+    let bases = vm.classes[cls.to_u64()].bases.clone()
+    if bases.len() == 0 { return result }
+    let seqs: Vec<Vec<u32>> = Vec.new()
+    for b in bases { seqs.push(mro_best(vm, b)) }
+    seqs.push(bases.clone())
+    let cur_seqs = seqs
+    let going = true
+    while going {
+        let nonempty: Vec<Vec<u32>> = Vec.new()
+        for s in cur_seqs { if s.len() > 0 { nonempty.push(s.clone()) } }
+        if nonempty.len() == 0 {
+            going = false
+        } else {
+            let candidate: Option<u32> = .None
+            for s in nonempty {
+                if candidate is .None {
+                    let cand = s[0]
+                    let mut_ok = true
+                    for t in nonempty {
+                        for i in 1..t.len() {
+                            if t[i] == cand { mut_ok = false }
+                        }
+                    }
+                    if mut_ok { candidate = Option.Some(cand) }
+                }
+            }
+            match candidate {
+                .Some(c) => {
+                    result.push(c)
+                    let next_seqs: Vec<Vec<u32>> = Vec.new()
+                    for s in nonempty {
+                        let ns: Vec<u32> = Vec.new()
+                        for i in 0..s.len() {
+                            if !(i == 0 && s[0] == c) { ns.push(s[i]) }
+                        }
+                        if ns.len() > 0 { next_seqs.push(ns) }
+                    }
+                    cur_seqs = next_seqs
+                }
+                .None => going = false
+            }
+        }
+    }
+    result
+}
+
 pub fn lookup_class_attr(vm: Vm, cls: u32, name: str) -> Option<Value> {
     if cls.to_u64() >= vm.classes.len() { return .None }
-    let attrs = vm.classes[cls.to_u64()].attrs.clone()
-    for pair in attrs {
-        if sym_name(vm, pair.0) == name { return .Some(pair.1) }
-    }
-    let bases = vm.classes[cls.to_u64()].bases.clone()
-    for b in bases {
-        if lookup_class_attr(vm, b, name) is .Some(v) { return .Some(v) }
+    let mro = mro_best(vm, cls)
+    for c in mro {
+        let attrs = vm.classes[c.to_u64()].attrs.clone()
+        for pair in attrs {
+            if sym_name(vm, pair.0) == name { return .Some(pair.1) }
+        }
     }
     .None
 }
 
 pub fn lookup_class_attr_sym(vm: Vm, cls: u32, sym: u32) -> Option<Value> {
     if cls.to_u64() >= vm.classes.len() { return .None }
-    let attrs = vm.classes[cls.to_u64()].attrs.clone()
-    for pair in attrs {
-        if pair.0 == sym { return .Some(pair.1) }
-    }
-    let bases = vm.classes[cls.to_u64()].bases.clone()
-    for b in bases {
-        if lookup_class_attr_sym(vm, b, sym) is .Some(v) { return .Some(v) }
+    let mro = mro_best(vm, cls)
+    for c in mro {
+        let attrs = vm.classes[c.to_u64()].attrs.clone()
+        for pair in attrs {
+            if pair.0 == sym { return .Some(pair.1) }
+        }
     }
     .None
 }
@@ -120,6 +189,44 @@ fn frozenset_method(name: str) -> Option<BuiltinId> {
     else { .None }
 }
 
+fn unbound_builtin_method(cid: u32, name: str) -> Option<BuiltinId> {
+    if cid == CLS_STR { return str_method_id(name) }
+    if cid == CLS_BYTES { return bytes_method_id(name) }
+    if cid == CLS_LIST { return list_method_id(name) }
+    if cid == CLS_TUPLE { return tuple_method_id(name) }
+    if cid == CLS_DICT { return dict_method_id(name) }
+    if cid == CLS_SET || cid == CLS_FROZENSET { return set_method_id(name) }
+    if cid == CLS_INT || cid == CLS_BOOL { return int_method_id(name) }
+    if cid == CLS_FLOAT { return float_method_id(name) }
+    Option.None
+}
+
+pub fn attrs_to_dict_pub(mut vm: Vm, attrs: Vec<(u32, Value)>) -> Value {
+    attrs_to_dict(mut vm, attrs)
+}
+
+fn attrs_to_dict(mut vm: Vm, attrs: Vec<(u32, Value)>) -> Value {
+    let d = new_dict_empty(mut vm)
+    if d is .Dict(did) {
+        for pair in attrs {
+            let nm = sym_name(vm, pair.0)
+            let k = new_str(mut vm, nm)
+            // dict_set needs prog; inline insertion since keys are unique symbols
+            let found = dict_find_noprog(vm, did, k)
+            if found is .Some(i) { vm.dicts[did.to_u64()][i] = (k, pair.1) } else { vm.dicts[did.to_u64()].push((k, pair.1)) }
+        }
+    }
+    d
+}
+
+fn dict_find_noprog(vm: Vm, did: u32, key: Value) -> Option<u64> {
+    let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
+    for i in 0..entries.len() {
+        if values_identical(entries[i].0, key) { return .Some(i) }
+    }
+    Option.None
+}
+
 pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value fails { PyErr } {
     let name = sym_name(vm, name_sym)
     if name == "__class__" {
@@ -128,21 +235,82 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
     match obj {
         .Instance(id) => {
             let own = vm.instances[id.to_u64()].attrs.clone()
+            if name == "__dict__" {
+                return attrs_to_dict(mut vm, own)
+            }
             for pair in own {
                 if pair.0 == name_sym { return pair.1 }
             }
             let cls = vm.instances[id.to_u64()].class
             if lookup_class_attr(vm, cls, name) is .Some(v) {
+                if v is .Instance(did) {
+                    let dcls = vm.instances[did.to_u64()].class
+                    if dcls == CLS_CLASSMETHOD {
+                        let f = desc_get(vm, v, "func") ?? fail make_err(CLS_TYPE_ERROR, "classmethod has no func")
+                        return bind_if_method(mut vm, f, .Class(cls))
+                    }
+                    if dcls == CLS_STATICMETHOD {
+                        return desc_get(vm, v, "func") ?? Value.None
+                    }
+                    if dcls == CLS_PROPERTY {
+                        match desc_get(vm, v, "fget") {
+                            .Some(f) => {
+                                let m = bind_if_method(mut vm, f, obj)
+                                return call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+                            }
+                            .None => fail make_err(CLS_ATTRIBUTE_ERROR, "unreadable attribute")
+                        }
+                    }
+                    if lookup_class_attr(vm, dcls, "__get__") is .Some(getter) {
+                        let m = bind_if_method(mut vm, getter, v)
+                        let args: Vec<Value> = [obj, .Class(cls)]
+                        return call_value(prog, mut vm, m, move args, Vec.new())?
+                    }
+                }
                 return bind_if_method(mut vm, v, obj)
+            }
+            if cls == CLS_PROPERTY && name == "__doc__" {
+                match desc_get(vm, obj, "fget") {
+                    .Some(f) => {
+                        if f is .Func(fid) {
+                            match vm.funcs[fid.to_u64()].doc.clone() {
+                                .Some(d) => return new_str(mut vm, d),
+                                .None => return Value.None
+                            }
+                        }
+                        return Value.None
+                    }
+                    .None => return Value.None
+                }
+            }
+            if cls == CLS_PROPERTY && (name == "setter" || name == "getter" || name == "deleter") {
+                if name == "setter" { return new_bound(mut vm, .Builtin(.PropertySetter), obj) }
+                if name == "getter" { return new_bound(mut vm, .Builtin(.PropertyGetter), obj) }
+                return new_bound(mut vm, .Builtin(.PropertyDeleter), obj)
             }
             if name == "__init__" && is_subclass(vm, cls, CLS_BASE_EXCEPTION)? {
                 return new_bound(mut vm, .Builtin(.ExcInit), obj)
+            }
+            if is_subclass(vm, cls, CLS_BASE_EXCEPTION)? {
+                if name == "__cause__" || name == "__context__" { return Value.None }
+                if name == "__suppress_context__" { return .Bool(false) }
+                if name == "code" && is_subclass(vm, cls, CLS_SYSTEM_EXIT)? {
+                    let eargs = get_exc_args(vm, obj)
+                    if eargs.len() > 0 { return eargs[0] }
+                    return Value.None
+                }
             }
             if cls == CLS_FROZENSET {
                 if frozenset_method(name) is .Some(b) {
                     return new_bound(mut vm, .Builtin(b), obj)
                 }
                 fail make_err(CLS_ATTRIBUTE_ERROR, "'frozenset' object has no attribute '${name}'")
+            }
+            if cls == CLS_BYTEARRAY {
+                if bytes_method_id(name) is .Some(b) {
+                    return new_bound(mut vm, .Builtin(b), obj)
+                }
+                fail make_err(CLS_ATTRIBUTE_ERROR, "'bytearray' object has no attribute '${name}'")
             }
             if lookup_class_attr(vm, cls, "__getattr__") is .Some(f) {
                 let m = bind_if_method(mut vm, f, obj)
@@ -152,6 +320,10 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
             fail make_err(CLS_ATTRIBUTE_ERROR, "'${class_name(vm, cls)}' object has no attribute '${name}'")
         }
         .Class(cid) => {
+            if name == "__dict__" {
+                let attrs = vm.classes[cid.to_u64()].attrs.clone()
+                return attrs_to_dict(mut vm, attrs)
+            }
             if name == "__name__" { return new_str(mut vm, class_name(vm, cid)) }
             if name == "__doc__" {
                 let doc = vm.classes[cid.to_u64()].doc.clone()
@@ -166,16 +338,69 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
                 for b in bs { vals.push(.Class(b)) }
                 return new_tuple(mut vm, move vals)
             }
+            if name == "__mro__" {
+                let mro = mro_best(vm, cid)
+                let vals: Vec<Value> = Vec.new()
+                for c in mro { vals.push(.Class(c)) }
+                return new_tuple(mut vm, move vals)
+            }
             if lookup_class_attr_sym(vm, cid, name_sym) is .Some(v) {
+                if v is .Instance(did) {
+                    let dcls = vm.instances[did.to_u64()].class
+                    if dcls == CLS_CLASSMETHOD {
+                        let f = desc_get(vm, v, "func") ?? fail make_err(CLS_TYPE_ERROR, "classmethod has no func")
+                        return bind_if_method(mut vm, f, .Class(cid))
+                    }
+                    if dcls == CLS_STATICMETHOD {
+                        return desc_get(vm, v, "func") ?? Value.None
+                    }
+                }
                 return v
             }
             if builtin_class_method(cid, name) is .Some(b) {
                 return .Builtin(b)
             }
+            if unbound_builtin_method(cid, name) is .Some(b) {
+                return .Builtin(b)
+            }
+            let meta = vm.classes[cid.to_u64()].metaclass
+            if meta != CLS_TYPE {
+                if lookup_class_attr_sym(vm, meta, name_sym) is .Some(v) {
+                    if v is .Instance(did) {
+                        let dcls = vm.instances[did.to_u64()].class
+                        if dcls == CLS_CLASSMETHOD {
+                            let f = desc_get(vm, v, "func") ?? fail make_err(CLS_TYPE_ERROR, "classmethod has no func")
+                            return bind_if_method(mut vm, f, .Class(cid))
+                        }
+                        if dcls == CLS_STATICMETHOD { return desc_get(vm, v, "func") ?? Value.None }
+                        if dcls == CLS_PROPERTY {
+                            match desc_get(vm, v, "fget") {
+                                .Some(f) => {
+                                    let m = bind_if_method(mut vm, f, obj)
+                                    return call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+                                }
+                                .None => fail make_err(CLS_ATTRIBUTE_ERROR, "unreadable attribute")
+                            }
+                        }
+                    }
+                    return bind_if_method(mut vm, v, obj)
+                }
+            }
+            let meta2 = vm.classes[cid.to_u64()].metaclass
+            if meta2 != CLS_TYPE {
+                if lookup_class_attr(vm, meta2, "__getattr__") is .Some(f) {
+                    let m = bind_if_method(mut vm, f, obj)
+                    let arg = new_str(mut vm, name)
+                    return call_value(prog, mut vm, m, [arg], Vec.new())?
+                }
+            }
             fail make_err(CLS_ATTRIBUTE_ERROR, "type object '${class_name(vm, cid)}' has no attribute '${name}'")
         }
         .Module(id) => {
             let attrs = vm.modules[id.to_u64()].attrs.clone()
+            if name == "__dict__" {
+                return attrs_to_dict(mut vm, attrs)
+            }
             for pair in attrs {
                 if pair.0 == name_sym { return pair.1 }
             }
@@ -183,6 +408,13 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
             fail make_err(CLS_ATTRIBUTE_ERROR, "module '${mname}' has no attribute '${name}'")
         }
         .Func(id) => {
+            let fattrs = vm.funcs[id.to_u64()].attrs.clone()
+            if name == "__dict__" {
+                return attrs_to_dict(mut vm, fattrs)
+            }
+            for pair in fattrs {
+                if pair.0 == name_sym { return pair.1 }
+            }
             if name == "__name__" { return new_str(mut vm, vm.funcs[id.to_u64()].name.clone()) }
             if name == "__doc__" {
                 let doc = vm.funcs[id.to_u64()].doc.clone()
@@ -197,7 +429,24 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
             if name == "__name__" { return new_str(mut vm, "$b") }
             fail make_err(CLS_ATTRIBUTE_ERROR, "'builtin_function_or_method' object has no attribute '${name}'")
         }
-        .Str(_) | .Bytes(_) | .List(_) | .Tuple(_) | .Dict(_) | .Set(_) | .Int(_) | .Bool(_) | .Float(_) | .Range(_) | .Slice(_) => {
+        .Range(rid) => {
+            let r = vm.ranges[rid.to_u64()]
+            if name == "start" { return .Int(r.start) }
+            if name == "stop" { return .Int(r.stop) }
+            if name == "step" { return .Int(r.step) }
+            if name == "index" { return new_bound(mut vm, .Builtin(.RangeIndex), obj) }
+            if name == "count" { return new_bound(mut vm, .Builtin(.RangeCount), obj) }
+            fail make_err(CLS_ATTRIBUTE_ERROR, "'range' object has no attribute '${name}'")
+        }
+        .Slice(sid) => {
+            let sl = vm.slices[sid.to_u64()]
+            if name == "start" { return sl.lower }
+            if name == "stop" { return sl.upper }
+            if name == "step" { return sl.step }
+            if name == "indices" { return new_bound(mut vm, .Builtin(.SliceIndices), obj) }
+            fail make_err(CLS_ATTRIBUTE_ERROR, "'slice' object has no attribute '${name}'")
+        }
+        .Str(_) | .Bytes(_) | .List(_) | .Tuple(_) | .Dict(_) | .Set(_) | .Int(_) | .Bool(_) | .Float(_) => {
             if name == "real" || name == "imag" || name == "numerator" || name == "denominator" {
                 if obj is .Int(_) || obj is .Bool(_) {
                     if name == "real" || name == "numerator" { return .Int(as_int(obj) ?? 0) }
@@ -216,12 +465,45 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
         .Super(sid) => {
             let s = vm.supers[sid.to_u64()]
             if lookup_class_attr_sym(vm, s.cls_start, name_sym) is .Some(v) {
+                if v is .Instance(did) {
+                    let dcls = vm.instances[did.to_u64()].class
+                    if dcls == CLS_CLASSMETHOD {
+                        let f = desc_get(vm, v, "func") ?? fail make_err(CLS_TYPE_ERROR, "classmethod has no func")
+                        let this_cls = if s.obj is .Class(c) { c } else { class_of(vm, s.obj) }
+                        return bind_if_method(mut vm, f, .Class(this_cls))
+                    }
+                    if dcls == CLS_STATICMETHOD {
+                        return desc_get(vm, v, "func") ?? Value.None
+                    }
+                    if dcls == CLS_PROPERTY {
+                        match desc_get(vm, v, "fget") {
+                            .Some(f) => {
+                                let m = bind_if_method(mut vm, f, s.obj)
+                                return call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+                            }
+                            .None => fail make_err(CLS_ATTRIBUTE_ERROR, "unreadable attribute")
+                        }
+                    }
+                }
                 return bind_if_method(mut vm, v, s.obj)
             }
             if name == "__init__" && is_subclass(vm, s.cls_start, CLS_BASE_EXCEPTION)? {
                 return new_bound(mut vm, .Builtin(.ExcInit), s.obj)
             }
             if name == "__init__" && s.cls_start == CLS_OBJECT {
+                return new_bound(mut vm, .Builtin(.ObjectInit), s.obj)
+            }
+            if name == "__new__" {
+                if s.cls_start == CLS_TYPE { return .Builtin(.TypeNew) }
+                return .Builtin(.ObjectNew)
+            }
+            if name == "__init__" && s.cls_start == CLS_TYPE {
+                return new_bound(mut vm, .Builtin(.ObjectInit), s.obj)
+            }
+            if name == "__call__" && s.cls_start == CLS_TYPE {
+                return new_bound(mut vm, .Builtin(.TypeCall), s.obj)
+            }
+            if name == "__init_subclass__" {
                 return new_bound(mut vm, .Builtin(.ObjectInit), s.obj)
             }
             fail make_err(CLS_ATTRIBUTE_ERROR, "'super' object has no attribute '${name}'")
@@ -235,10 +517,50 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
     }
 }
 
-pub fn set_attr(mut vm: Vm, obj: Value, name_sym: u32, val: Value) -> () fails { PyErr } {
+pub fn set_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32, val: Value) -> () fails { PyErr } {
     match obj {
-        .Instance(id) => vars_set_pub(mut vm.instances[id.to_u64()].attrs, name_sym, val),
-        .Class(cid) => vars_set_pub(mut vm.classes[cid.to_u64()].attrs, name_sym, val),
+        .Instance(id) => {
+            let cls = vm.instances[id.to_u64()].class
+            if lookup_class_attr_sym(vm, cls, name_sym) is .Some(cv) {
+                if cv is .Instance(pid) {
+                    let pcls = vm.instances[pid.to_u64()].class
+                    if pcls == CLS_PROPERTY {
+                        let fset: Option<Value> = .None
+                        let mut_fset = fset
+                        for pair in vm.instances[pid.to_u64()].attrs {
+                            if sym_name(vm, pair.0) == "fset" { mut_fset = .Some(pair.1) }
+                        }
+                        match mut_fset {
+                            .Some(f) => {
+                                let m = bind_if_method(mut vm, f, obj)
+                                let _ = call_value(prog, mut vm, m, [val], Vec.new())?
+                                return
+                            }
+                            .None => fail make_err(CLS_ATTRIBUTE_ERROR, "can't set attribute")
+                        }
+                    }
+                    if lookup_class_attr(vm, pcls, "__set__") is .Some(setter) {
+                        let m = bind_if_method(mut vm, setter, cv)
+                        let args: Vec<Value> = [obj, val]
+                        let _ = call_value(prog, mut vm, m, move args, Vec.new())?
+                        return
+                    }
+                }
+            }
+            vars_set_pub(mut vm.instances[id.to_u64()].attrs, name_sym, val)
+        }
+        .Class(cid) => {
+            let nm = sym_name(vm, name_sym)
+            if nm == "__name__" {
+                if val is .Str(sid) {
+                    let s = str_content(vm, sid)
+                    vm.classes[cid.to_u64()].name = s
+                    return
+                }
+            }
+            vars_set_pub(mut vm.classes[cid.to_u64()].attrs, name_sym, val)
+        },
+        .Func(fid) => vars_set_pub(mut vm.funcs[fid.to_u64()].attrs, name_sym, val),
         .Module(id) => vars_set_pub(mut vm.modules[id.to_u64()].attrs, name_sym, val),
         _ => {
             let name = sym_name(vm, name_sym)
@@ -247,10 +569,32 @@ pub fn set_attr(mut vm: Vm, obj: Value, name_sym: u32, val: Value) -> () fails {
     }
 }
 
-pub fn del_attr(mut vm: Vm, obj: Value, name_sym: u32) -> () fails { PyErr } {
+pub fn del_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> () fails { PyErr } {
     let name = sym_name(vm, name_sym)
     match obj {
         .Instance(id) => {
+            let icls = vm.instances[id.to_u64()].class
+            if lookup_class_attr_sym(vm, icls, name_sym) is .Some(cv) {
+                if cv is .Instance(pid) {
+                    let pcls = vm.instances[pid.to_u64()].class
+                    if pcls == CLS_PROPERTY {
+                        match desc_get(vm, cv, "fdel") {
+                            .Some(f) => {
+                                let m = bind_if_method(mut vm, f, obj)
+                                let _ = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+                                return ()
+                            }
+                            .None => fail make_err(CLS_ATTRIBUTE_ERROR, "can't delete attribute")
+                        }
+                    }
+                    if lookup_class_attr(vm, pcls, "__delete__") is .Some(deleter) {
+                        let m = bind_if_method(mut vm, deleter, cv)
+                        let args: Vec<Value> = [obj]
+                        let _ = call_value(prog, mut vm, m, move args, Vec.new())?
+                        return ()
+                    }
+                }
+            }
             let attrs = vm.instances[id.to_u64()].attrs.clone()
             let kept: Vec<(u32, Value)> = Vec.new()
             let mut_removed = false
@@ -376,6 +720,25 @@ pub fn subscript_get(prog: Program, mut vm: Vm, obj: Value, key: Value) -> Value
             .Int(r.start + adj * r.step)
         }
         .Instance(_) => {
+            if bytearray_id(vm, obj) is .Some(bid) {
+                let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+                let n = bs.len()
+                if key is .Slice(sl) {
+                    let (start, stop, step, count) = slice_bounds(vm, sl, n)?
+                    let out: Vec<u8> = Vec.new()
+                    let i: u64 = 0
+                    while i < count {
+                        let idx = start + (i.to_i64() * step)
+                        if idx >= 0 { out.push_byte(bs[idx.to_u64()]) }
+                        i += 1
+                    }
+                    return new_bytearray(mut vm, move out)
+                }
+                let i = py_index(vm, key)?
+                let adj = adjust_index(i, n)
+                if adj < 0 || adj >= n.to_i64() { fail make_err(CLS_INDEX_ERROR, "bytearray index out of range") }
+                return .Int(bs[adj.to_u64()].to_i64())
+            }
             if get_dunder(mut vm, obj, "__getitem__") is .Some(m) {
                 return call_value(prog, mut vm, m, [key], [])?
             }
@@ -530,6 +893,53 @@ pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Val
         }
         .Dict(did) => dict_set(prog, mut vm, did, key, val)?,
         .Instance(_) => {
+            if bytearray_id(vm, obj) is .Some(bid) {
+                let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+                let n = bs.len()
+                if key is .Slice(sl) {
+                    let (start, stop, step, count) = slice_bounds(vm, sl, n)?
+                    let repl: Vec<u8> = Vec.new()
+                    if byteslike_id(vm, val) is .Some(vid) {
+                        let raw = vm.bytes_objs.get_cloned(vid.to_u64()) ?? Vec.new()
+                        for b in raw { repl.push_byte(b) }
+                    } else {
+                        let items = collect_iter(prog, mut vm, val)?
+                        for it in items {
+                            let x = as_int(it) ?? fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, it)}' object cannot be interpreted as an integer")
+                            if x < 0 || x > 255 { fail make_err(CLS_VALUE_ERROR, "byte must be in range(0, 256)") }
+                            repl.push_byte(x.to_u8())
+                        }
+                    }
+                    if step == 1 {
+                        if start < 0 { return () }
+                        let s0 = start.to_u64()
+                        let e0 = stop.to_u64()
+                        let out: Vec<u8> = Vec.new()
+                        for i in 0..s0 { out.push_byte(bs[i]) }
+                        for c in repl { out.push_byte(c) }
+                        for i in e0..n { out.push_byte(bs[i]) }
+                        vm.bytes_objs[bid.to_u64()] = out
+                    } else {
+                        if repl.len() != count {
+                            fail make_err(CLS_VALUE_ERROR, "attempt to assign bytes of size ${repl.len()} to extended slice of size ${count}")
+                        }
+                        for i in 0..count {
+                            let idx = start + (i.to_i64() * step)
+                            if idx >= 0 && idx.to_u64() < n {
+                                vm.bytes_objs[bid.to_u64()][idx.to_u64()] = repl[i]
+                            }
+                        }
+                    }
+                    return
+                }
+                let i = py_index(vm, key)?
+                let adj = adjust_index(i, n)
+                if adj < 0 || adj >= n.to_i64() { fail make_err(CLS_INDEX_ERROR, "bytearray index out of range") }
+                let x = as_int(val) ?? fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, val)}' object cannot be interpreted as an integer")
+                if x < 0 || x > 255 { fail make_err(CLS_VALUE_ERROR, "byte must be in range(0, 256)") }
+                vm.bytes_objs[bid.to_u64()][adj.to_u64()] = x.to_u8()
+                return
+            }
             if get_dunder(mut vm, obj, "__setitem__") is .Some(m) {
                 let _ = call_value(prog, mut vm, m, [key, val], [])?
                 return
@@ -575,6 +985,32 @@ pub fn subscript_del(prog: Program, mut vm: Vm, obj: Value, key: Value) -> () fa
             }
         }
         .Instance(_) => {
+            if bytearray_id(vm, obj) is .Some(bid) {
+                let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+                let n = bs.len()
+                let out: Vec<u8> = Vec.new()
+                if key is .Slice(sl) {
+                    let (start, stop, step, count) = slice_bounds(vm, sl, n)?
+                    let dropping: Vec<bool> = Vec.filled(n, false)
+                    for i in 0..count {
+                        let idx = start + (i.to_i64() * step)
+                        if idx >= 0 && idx.to_u64() < n { dropping[idx.to_u64()] = true }
+                    }
+                    for i in 0..n {
+                        if !dropping[i] { out.push_byte(bs[i]) }
+                    }
+                    vm.bytes_objs[bid.to_u64()] = out
+                    return
+                }
+                let i = py_index(vm, key)?
+                let adj = adjust_index(i, n)
+                if adj < 0 || adj >= n.to_i64() { fail make_err(CLS_INDEX_ERROR, "bytearray index out of range") }
+                for k in 0..n {
+                    if k != adj.to_u64() { out.push_byte(bs[k]) }
+                }
+                vm.bytes_objs[bid.to_u64()] = out
+                return
+            }
             if get_dunder(mut vm, obj, "__delitem__") is .Some(m) {
                 let _ = call_value(prog, mut vm, m, [key], [])?
                 return

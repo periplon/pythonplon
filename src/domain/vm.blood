@@ -18,6 +18,7 @@ pub struct EnvObj {
     kind: EnvKind
     globals_decl: Vec<u32>
     nonlocals_decl: Vec<u32>
+    is_comp: bool
 }
 
 pub struct FuncObj {
@@ -29,6 +30,8 @@ pub struct FuncObj {
     closure_env: u32
     doc: Option<str>
     owner_class: u32
+    locals: Vec<u32>
+    attrs: Vec<(u32, Value)>
 }
 
 pub struct ClassObj {
@@ -37,6 +40,7 @@ pub struct ClassObj {
     attrs: Vec<(u32, Value)>
     builtin: bool
     doc: Option<str>
+    metaclass: u32
 }
 
 pub struct InstObj {
@@ -85,6 +89,7 @@ pub enum IterKind {
     Set(u32)
     Range
     Seq(u32)
+    Rev(u32)
     Enumerate { inner: u32 }
     Zip(u32)
     Map { func: Value, inner: u32 }
@@ -142,7 +147,7 @@ pub struct Vm {
 // ---- construction --------------------------------------------------------
 
 fn make_class(name: str, bases: Vec<u32>, builtin: bool) -> ClassObj {
-    ClassObj { name: name.clone(), bases: bases.clone(), attrs: Vec.new(), builtin, doc: Option.None }
+    ClassObj { name: name.clone(), bases: bases.clone(), attrs: Vec.new(), builtin, doc: Option.None, metaclass: CLS_TYPE }
 }
 
 pub fn vm_init(prog: Program) -> Vm {
@@ -204,6 +209,7 @@ pub fn vm_init(prog: Program) -> Vm {
         kind: .Module,
         globals_decl: Vec.new(),
         nonlocals_decl: Vec.new(),
+        is_comp: false,
     }
     vm.envs.push(glob)
     vm
@@ -281,6 +287,28 @@ fn init_classes(mut vm: Vm) {
     add_class(mut vm, "dict_keys", [CLS_OBJECT])
     add_class(mut vm, "dict_values", [CLS_OBJECT])
     add_class(mut vm, "dict_items", [CLS_OBJECT])
+    add_class(mut vm, "classmethod", [CLS_OBJECT])
+    add_class(mut vm, "staticmethod", [CLS_OBJECT])
+    add_class(mut vm, "property", [CLS_OBJECT])
+    add_class(mut vm, "list_iterator", [CLS_OBJECT])
+    add_class(mut vm, "tuple_iterator", [CLS_OBJECT])
+    add_class(mut vm, "str_iterator", [CLS_OBJECT])
+    add_class(mut vm, "bytes_iterator", [CLS_OBJECT])
+    add_class(mut vm, "dict_keyiterator", [CLS_OBJECT])
+    add_class(mut vm, "dict_valueiterator", [CLS_OBJECT])
+    add_class(mut vm, "dict_itemiterator", [CLS_OBJECT])
+    add_class(mut vm, "set_iterator", [CLS_OBJECT])
+    add_class(mut vm, "range_iterator", [CLS_OBJECT])
+    add_class(mut vm, "enumerate", [CLS_OBJECT])
+    add_class(mut vm, "zip", [CLS_OBJECT])
+    add_class(mut vm, "map", [CLS_OBJECT])
+    add_class(mut vm, "filter", [CLS_OBJECT])
+    add_class(mut vm, "callable_iterator", [CLS_OBJECT])
+    add_class(mut vm, "iterator", [CLS_OBJECT])
+    add_class(mut vm, "list_reverseiterator", [CLS_OBJECT])
+    add_class(mut vm, "bytearray", [CLS_OBJECT])
+    add_exc_class(mut vm, "UnicodeDecodeError", CLS_UNICODE_ERROR)
+    add_exc_class(mut vm, "UnicodeEncodeError", CLS_UNICODE_ERROR)
 }
 
 fn register_builtin(mut vm: Vm, name: str, f: BuiltinId) {
@@ -333,6 +361,9 @@ fn init_builtins(mut vm: Vm) {
     register_builtin(mut vm, "super", .Super)
     register_builtin(mut vm, "dir", .Dir)
     register_builtin(mut vm, "vars", .Vars)
+    register_class_name(mut vm, "classmethod", CLS_CLASSMETHOD)
+    register_class_name(mut vm, "staticmethod", CLS_STATICMETHOD)
+    register_class_name(mut vm, "property", CLS_PROPERTY)
     register_class_name(mut vm, "int", CLS_INT)
     register_class_name(mut vm, "float", CLS_FLOAT)
     register_class_name(mut vm, "str", CLS_STR)
@@ -343,6 +374,9 @@ fn init_builtins(mut vm: Vm) {
     register_class_name(mut vm, "set", CLS_SET)
     register_class_name(mut vm, "frozenset", CLS_FROZENSET)
     register_class_name(mut vm, "bytes", CLS_BYTES)
+    register_class_name(mut vm, "bytearray", CLS_BYTEARRAY)
+    register_class_name(mut vm, "UnicodeDecodeError", CLS_UNICODE_DECODE_ERROR)
+    register_class_name(mut vm, "UnicodeEncodeError", CLS_UNICODE_ENCODE_ERROR)
     register_class_name(mut vm, "range", CLS_RANGE)
     register_class_name(mut vm, "slice", CLS_SLICE)
     register_class_name(mut vm, "object", CLS_OBJECT)
@@ -462,6 +496,34 @@ pub fn new_frozenset_from_set(mut vm: Vm, sid: u32) -> Value {
     inst
 }
 
+pub fn bytearray_id(vm: Vm, v: Value) -> Option<u32> {
+    if v is .Instance(iid) {
+        if vm.instances[iid.to_u64()].class == CLS_BYTEARRAY {
+            for pair in vm.instances[iid.to_u64()].attrs {
+                if sym_name(vm, pair.0) == "_bytes" {
+                    if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+                }
+            }
+        }
+    }
+    Option.None
+}
+
+pub fn byteslike_id(vm: Vm, v: Value) -> Option<u32> {
+    if v is .Bytes(id) { Option.Some(id) } else { bytearray_id(vm, v) }
+}
+
+pub fn new_bytearray(mut vm: Vm, move bs: Vec<u8>) -> Value {
+    let id = vm.bytes_objs.len().to_u32()
+    vm.bytes_objs.push(move bs)
+    let inst = new_instance(mut vm, CLS_BYTEARRAY)
+    let sym = vm_intern(mut vm, "_bytes")
+    if inst is .Instance(iid) {
+        vars_set_pub(mut vm.instances[iid.to_u64()].attrs, sym, .Int(id.to_i64()))
+    }
+    inst
+}
+
 /// Builds a dict view object (`d.keys()`, `d.values()`, `d.items()`).
 pub fn new_dict_view(mut vm: Vm, cls: u32, did: u32) -> Value {
     let inst = new_instance(mut vm, cls)
@@ -545,6 +607,20 @@ pub fn new_env(mut vm: Vm, parent: u32, kind: EnvKind) -> u32 {
         kind,
         globals_decl: Vec.new(),
         nonlocals_decl: Vec.new(),
+        is_comp: false,
+    })
+    id
+}
+
+pub fn new_comp_env(mut vm: Vm, parent: u32) -> u32 {
+    let id = vm.envs.len().to_u32()
+    vm.envs.push(EnvObj {
+        vars: Vec.new(),
+        parent,
+        kind: .Function,
+        globals_decl: Vec.new(),
+        nonlocals_decl: Vec.new(),
+        is_comp: true,
     })
     id
 }
@@ -657,14 +733,35 @@ pub fn class_of(vm: Vm, v: Value) -> u32 {
         .Set(_) => CLS_SET
         .Func(_) => CLS_FUNCTION
         .Builtin(_) => CLS_BUILTIN
-        .Class(_) => CLS_TYPE
+        .Class(id) => {
+            if id.to_u64() < vm.classes.len() { vm.classes[id.to_u64()].metaclass } else { CLS_TYPE }
+        }
         .Instance(id) => vm.instances[id.to_u64()].class
         .Bound(_) => CLS_METHOD
-        .Iter(_) => CLS_ITERATOR
+        .Iter(id) => match vm.iters[id.to_u64()].kind {
+            .List(_) => CLS_LIST_ITERATOR
+            .Tuple(_) => CLS_TUPLE_ITERATOR
+            .Str(_) => CLS_STR_ITERATOR
+            .Bytes(_) => CLS_BYTES_ITERATOR
+            .DictKeys(_) => CLS_DICT_KEYITERATOR
+            .DictValues(_) => CLS_DICT_VALUEITERATOR
+            .DictItems(_) => CLS_DICT_ITEMITERATOR
+            .Set(_) => CLS_SET_ITERATOR
+            .Range => CLS_RANGE_ITERATOR
+            .Seq(_) => CLS_SEQ_ITERATOR
+            .Rev(_) => CLS_LIST_REVERSEITERATOR
+            .Enumerate { .. } => CLS_ENUMERATE
+            .Zip(_) => CLS_ZIP
+            .Map { .. } | .StarMap { .. } => CLS_MAP
+            .Filter { .. } => CLS_FILTER
+            .CallSentinel { .. } => CLS_CALLABLE_ITERATOR
+            .UserObj { .. } => CLS_ITERATOR
+        }
         .Module(_) => CLS_MODULE
         .Slice(_) => CLS_SLICE
         .Range(_) => CLS_RANGE
         .Super(_) => CLS_OBJECT
+        .Unbound => CLS_NONE
         .NotImplemented => CLS_NOT_IMPLEMENTED
         .Ellipsis => CLS_ELLIPSIS
     }

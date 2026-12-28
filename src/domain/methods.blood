@@ -18,6 +18,12 @@ pub fn builtin_method_for(obj: Value, name: str) -> Option<BuiltinId> {
 
 pub fn builtin_class_method(cid: u32, name: str) -> Option<BuiltinId> {
     if cid == CLS_DICT && name == "fromkeys" { return .Some(.DictFromkeys) }
+    if cid == CLS_BYTES && name == "fromhex" { return .Some(.BytesFromHex) }
+    if cid == CLS_FLOAT && name == "fromhex" { return .Some(.FloatFromHex) }
+    if cid == CLS_TYPE && name == "__new__" { return .Some(.TypeNew) }
+    if cid == CLS_TYPE && name == "__call__" { return .Some(.TypeCall) }
+    if cid == CLS_OBJECT && name == "__setattr__" { return .Some(.ObjectSetattr) }
+    if cid == CLS_OBJECT && name == "__getattribute__" { return .Some(.ObjectGetattribute) }
     .None
 }
 
@@ -62,11 +68,57 @@ fn str_method_id(name: str) -> Option<BuiltinId> {
     else if name == "rpartition" { .Some(.StrRpartition) }
     else if name == "removeprefix" { .Some(.StrRemoveprefix) }
     else if name == "removesuffix" { .Some(.StrRemovesuffix) }
+    else if name == "encode" { .Some(.StrEncode) }
+    else if name == "isascii" { .Some(.StrIsascii) }
+    else if name == "isprintable" { .Some(.StrIsprintable) }
+    else if name == "expandtabs" { .Some(.StrExpandtabs) }
+    else if name == "format_map" { .Some(.StrFormatMap) }
+    else if name == "decode" { .Some(.BytesDecode) }
     else { .None }
 }
 
 fn bytes_method_id(name: str) -> Option<BuiltinId> {
-    if name == "decode" { .Some(.BytesDecode) } else { .None }
+    if name == "decode" { .Some(.BytesDecode) }
+    else if name == "upper" { .Some(.BytesUpper) }
+    else if name == "lower" { .Some(.BytesLower) }
+    else if name == "strip" { .Some(.BytesStrip) }
+    else if name == "lstrip" { .Some(.BytesLstrip) }
+    else if name == "rstrip" { .Some(.BytesRstrip) }
+    else if name == "split" { .Some(.BytesSplit) }
+    else if name == "rsplit" { .Some(.BytesRsplit) }
+    else if name == "splitlines" { .Some(.BytesSplitlines) }
+    else if name == "join" { .Some(.BytesJoin) }
+    else if name == "replace" { .Some(.BytesReplace) }
+    else if name == "find" { .Some(.BytesFind) }
+    else if name == "rfind" { .Some(.BytesRfind) }
+    else if name == "index" { .Some(.BytesIndex) }
+    else if name == "count" { .Some(.BytesCount) }
+    else if name == "startswith" { .Some(.BytesStartswith) }
+    else if name == "endswith" { .Some(.BytesEndswith) }
+    else if name == "isdigit" { .Some(.BytesIsdigit) }
+    else if name == "isalpha" { .Some(.BytesIsalpha) }
+    else if name == "isspace" { .Some(.BytesIsspace) }
+    else if name == "islower" { .Some(.BytesIslower) }
+    else if name == "isupper" { .Some(.BytesIsupper) }
+    else if name == "capitalize" { .Some(.BytesCapitalize) }
+    else if name == "title" { .Some(.BytesTitle) }
+    else if name == "center" { .Some(.BytesCenter) }
+    else if name == "ljust" { .Some(.BytesLjust) }
+    else if name == "rjust" { .Some(.BytesRjust) }
+    else if name == "zfill" { .Some(.BytesZfill) }
+    else if name == "partition" { .Some(.BytesPartition) }
+    else if name == "removeprefix" { .Some(.BytesRemoveprefix) }
+    else if name == "removesuffix" { .Some(.BytesRemovesuffix) }
+    else if name == "hex" { .Some(.BytesHex) }
+    else if name == "fromhex" { .Some(.BytesFromHex) }
+    else if name == "append" { .Some(.ByteArrayAppend) }
+    else if name == "extend" { .Some(.ByteArrayExtend) }
+    else if name == "insert" { .Some(.ByteArrayInsert) }
+    else if name == "pop" { .Some(.ByteArrayPop) }
+    else if name == "remove" { .Some(.ByteArrayRemove) }
+    else if name == "reverse" { .Some(.ByteArrayReverse) }
+    else if name == "clear" { .Some(.ByteArrayClear) }
+    else { .None }
 }
 
 fn list_method_id(name: str) -> Option<BuiltinId> {
@@ -133,7 +185,8 @@ fn int_method_id(name: str) -> Option<BuiltinId> {
 
 fn float_method_id(name: str) -> Option<BuiltinId> {
     if name == "is_integer" { .Some(.FloatIsInteger) }
-    else if name == "hex" { .Some(.FloatHex) } else { .None }
+    else if name == "hex" { .Some(.FloatHex) }
+    else if name == "as_integer_ratio" { .Some(.FloatAsIntegerRatio) } else { .None }
 }
 
 fn range_method_id(name: str) -> Option<BuiltinId> {

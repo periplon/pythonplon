@@ -1164,6 +1164,30 @@ fn parse_brace_display(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } 
         advance(mut p)
         return add_expr(mut prog, move ExprKind.Dict(Vec.new()), line)
     }
+    if cur_kind(p) == .Star {
+        // Set literal whose first element is *iterable.
+        let items: Vec<u32> = Vec.new()
+        let more = true
+        while more {
+            let e = if cur_kind(p) == .Star {
+                let sl = cur(p).line
+                advance(mut p)
+                let inner = parse_test(mut prog, mut p)?
+                add_expr(mut prog, move ExprKind.Starred(inner), sl)
+            } else {
+                parse_test(mut prog, mut p)?
+            }
+            items.push(e)
+            if cur_kind(p) == .Comma {
+                advance(mut p)
+                if cur_kind(p) == .RBrace { more = false }
+            } else {
+                more = false
+            }
+        }
+        expect(mut p, .RBrace)?
+        return add_expr(mut prog, move ExprKind.Set(items), line)
+    }
     if cur_kind(p) == .StarStar {
         // {**d, ...}: dict unpacking
         let entries: Vec<(u32, u32)> = Vec.new()
@@ -1465,7 +1489,28 @@ fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32) 
                     expr_end = conv_pos
                     conv = raw_text.byte(conv_pos + 1)
                 }
-                let expr_src = slice_owned(raw_text, expr_start, expr_end)
+                // Debug syntax `f"{expr=}"`: emit the source text up to '=' and use repr.
+                let has_debug = false
+                let trim_end = expr_end
+                let probe = trim_end
+                let probing = true
+                while probing && probe > expr_start {
+                    let b = raw_text.byte(probe - 1)
+                    if b == ' ' || b == '\t' || b == '\n' || b == '\r' { probe -= 1 } else { probing = false }
+                }
+                if probe > expr_start && raw_text.byte(probe - 1) == '=' {
+                    let eq_pos = probe - 1
+                    let prev_ok = eq_pos == expr_start || !(raw_text.byte(eq_pos - 1) == '=' || raw_text.byte(eq_pos - 1) == '!' || raw_text.byte(eq_pos - 1) == '<' || raw_text.byte(eq_pos - 1) == '>')
+                    if prev_ok {
+                        has_debug = true
+                        let dbg_text = slice_owned(raw_text, expr_start, eq_pos + 1)
+                        let dpid = pool_str(mut prog, dbg_text)
+                        parts.push(FPart.Lit(dpid))
+                        expr_end = eq_pos
+                        if conv == 0 && spec == NO_ID { conv = 'r' }
+                    }
+                }
+                let expr_src = slice_owned(raw_text, expr_start, expr_end).trim()
                 // Parse the embedded expression with a fresh sub-parser sharing the program.
                 let lx = lex(expr_src)?
                 let sp = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools }

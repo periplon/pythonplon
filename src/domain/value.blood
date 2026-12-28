@@ -104,7 +104,50 @@ pub enum BuiltinId {
     StrRemoveprefix
     StrRemovesuffix
     StrEncode
+    StrIsascii
+    StrIsprintable
+    StrExpandtabs
+    StrFormatMap
     BytesDecode
+    BytesUpper
+    BytesLower
+    BytesStrip
+    BytesLstrip
+    BytesRstrip
+    BytesSplit
+    BytesRsplit
+    BytesSplitlines
+    BytesJoin
+    BytesReplace
+    BytesFind
+    BytesRfind
+    BytesIndex
+    BytesCount
+    BytesStartswith
+    BytesEndswith
+    BytesIsdigit
+    BytesIsalpha
+    BytesIsspace
+    BytesIslower
+    BytesIsupper
+    BytesCapitalize
+    BytesTitle
+    BytesCenter
+    BytesLjust
+    BytesRjust
+    BytesZfill
+    BytesPartition
+    BytesRemoveprefix
+    BytesRemovesuffix
+    BytesHex
+    BytesFromHex
+    ByteArrayAppend
+    ByteArrayExtend
+    ByteArrayInsert
+    ByteArrayPop
+    ByteArrayRemove
+    ByteArrayReverse
+    ByteArrayClear
     ListAppend
     ListExtend
     ListInsert
@@ -150,9 +193,24 @@ pub enum BuiltinId {
     IntBitCount
     FloatIsInteger
     FloatHex
+    FloatFromHex
+    FloatAsIntegerRatio
+    ClassMethodCtor
+    StaticMethodCtor
+    PropertyCtor
+    PropertySetter
+    PropertyGetter
+    PropertyDeleter
+    RangeIndex
+    RangeCount
+    SliceIndices
     ExcInit
     ObjectInit
     ObjectNew
+    ObjectSetattr
+    ObjectGetattribute
+    TypeNew
+    TypeCall
     MathFloor
     MathCeil
     MathSqrt
@@ -186,6 +244,13 @@ pub enum BuiltinId {
     MathPerm
     MathHypot
     MathLdexp
+    MathLog1p
+    MathIsqrt
+    MathLcm
+    MathDist
+    MathExpm
+    MathModf
+    MathRemainder
     SysExit
 }
 
@@ -212,6 +277,7 @@ pub enum Value {
     Slice(u32)
     Range(u32)
     Super(u32)
+    Unbound
     NotImplemented
     Ellipsis
 }

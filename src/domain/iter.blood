@@ -35,6 +35,7 @@ pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value fails { PyErr } {
             it
         }
         .Instance(_) => {
+            if bytearray_id(vm, v) is .Some(bid) { return new_iter(mut vm, .Bytes(bid)) }
             if frozenset_id(vm, v) is .Some(fsid) {
                 return new_iter(mut vm, .Set(fsid))
             }
@@ -196,6 +197,18 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> fail
                 .Some(v)
             }
         }
+        .Rev(sid) => {
+            let pos = vm.iters[iid.to_u64()].pos
+            let n = vm.seq_pool[sid.to_u64()].len()
+            if pos >= n {
+                vm.iters[iid.to_u64()].done = true
+                .None
+            } else {
+                let v = vm.seq_pool[sid.to_u64()].get_cloned(pos) ?? .None
+                vm.iters[iid.to_u64()].pos = pos + 1
+                .Some(v)
+            }
+        }
         .Enumerate { inner } => {
             let nx = py_next(prog, mut vm, .Iter(inner))?
             if nx is .Some(x) {
@@ -210,9 +223,13 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> fail
             }
         }
         .Zip(zid) => {
+            let iters = vm.zip_pool[zid.to_u64()].clone()
+            if iters.len() == 0 {
+                vm.iters[iid.to_u64()].done = true
+                return .None
+            }
             let vals: Vec<Value> = Vec.new()
             let mut_done = false
-            let iters = vm.zip_pool[zid.to_u64()].clone()
             for sub in iters {
                 match py_next(prog, mut vm, .Iter(sub))? {
                     .Some(x) => vals.push(x)

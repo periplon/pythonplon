@@ -404,11 +404,25 @@ fn append_plain(src: str, mut st: LexState, n: u64, mut out: str, mut outb: Vec<
             if c >= 128 { fail syntax("bytes can only contain ASCII literal characters", st.line) }
             outb.push_byte(c)
         }
-    } else {
-        let piece: view str = src[at..at + n]
-        out.push(piece)
+        adv(mut st, n)
+        return
     }
-    adv(mut st, n)
+    let end = at + n
+    if end > src.len() { fail syntax("unterminated string literal", st.line) }
+    let pos = at
+    while pos < end {
+        let c = src.byte(pos)
+        let w: u64 = if c < 128 { 1 }
+            else if (c & 0xE0) == 0xC0 { 2 }
+            else if (c & 0xF0) == 0xE0 { 3 }
+            else if (c & 0xF8) == 0xF0 { 4 }
+            else { 1 }
+        let stop = if pos + w <= src.len() { pos + w } else { end }
+        let piece: view str = src[pos..stop]
+        out.push(piece)
+        pos = stop
+    }
+    adv(mut st, pos - at)
 }
 
 /// Scans a string literal starting at the opening quote.

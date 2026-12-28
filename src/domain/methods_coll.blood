@@ -43,8 +43,29 @@ pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value
         }
         return d
     }
-    if b is .ObjectInit || b is .ObjectNew {
+    if b is .ObjectNew {
+        if args.len() > 0 && args[0] is .Class(c) { return new_instance(mut vm, c) }
         return Value.None
+    }
+    if b is .ObjectInit {
+        return Value.None
+    }
+    if b is .ObjectSetattr {
+        need_count("__setattr__", args, 3, 3)?
+        let nm = match args[1] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }
+        let sym = vm_intern(mut vm, nm)
+        if args[0] is .Instance(iid) {
+            vars_set_pub(mut vm.instances[iid.to_u64()].attrs, sym, args[2])
+        } else {
+            set_attr(prog, mut vm, args[0], sym, args[2])?
+        }
+        return Value.None
+    }
+    if b is .ObjectGetattribute {
+        need_count("__getattribute__", args, 2, 2)?
+        let nm = match args[1] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }
+        let sym = vm_intern(mut vm, nm)
+        return get_attr(prog, mut vm, args[0], sym)?
     }
     if b is .ExcInit {
         if args.len() > 0 {
@@ -66,6 +87,7 @@ pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value
         .Big(_) => big_method(mut vm, b, recv)?,
         .Float(x) => {
             if b is .FloatHex { return new_str(mut vm, f64_hex(x)) }
+            if b is .FloatAsIntegerRatio { return float_as_integer_ratio(mut vm, x)? }
             float_method(b, x)?
         }
         _ => fail make_err(CLS_TYPE_ERROR, "descriptor requires a compatible receiver"),
@@ -357,6 +379,7 @@ fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<
         return .None
     }
     if b is .SetCopy {
+        if is_frozen { return recv0 }
         let items = vm.sets.get_cloned(sid.to_u64()) ?? Vec.new()
         let s = new_set_empty(mut vm)
         let mut_nid: u32 = 0
@@ -472,6 +495,42 @@ fn big_method(mut vm: Vm, b: BuiltinId, recv: Value) -> Value fails { PyErr } {
     if b is .IntBitLength { return .Int(big_bit_len(bval).to_i64()) }
     if b is .IntBitCount { return .Int(big_bit_count(bval).to_i64()) }
     fail make_err(CLS_RUNTIME_ERROR, "int method not implemented")
+}
+
+fn float_as_integer_ratio(mut vm: Vm, x: f64) -> Value fails { PyErr } {
+    if std.f64.is_nan(x) { fail make_err(CLS_VALUE_ERROR, "cannot convert NaN to integer ratio") }
+    if std.f64.is_infinite(x) { fail make_err(CLS_OVERFLOW_ERROR, "cannot convert Infinity to integer ratio") }
+    if x == 0.0 {
+        let pair: Vec<Value> = [.Int(0), .Int(1)]
+        return new_tuple(mut vm, move pair)
+    }
+    let bits = std.f64.to_bits(x)
+    let neg = (bits >> 63) != 0
+    let exp = ((bits >> 52) & 0x7FF).to_i64()
+    let frac = bits & ((1u64 << 52) - 1)
+    let mut_mant: u64 = frac
+    let mut_e: i64 = 0
+    if exp == 0 {
+        mut_e = -1074
+    } else {
+        mut_mant = frac | (1u64 << 52)
+        mut_e = exp - 1075
+    }
+    // Reduce powers of two.
+    let going = true
+    while going && mut_e < 0 && (mut_mant & 1) == 0 {
+        mut_mant >>= 1
+        mut_e += 1
+    }
+    let num_big = if neg { big_neg(big_from_u64(mut_mant, false)) } else { big_from_u64(mut_mant, false) }
+    let num = big_to_value(mut vm, num_big)
+    let den = if mut_e >= 0 {
+        big_to_value(mut vm, big_shl(big_one(), mut_e))
+    } else {
+        big_to_value(mut vm, big_shl(big_one(), - mut_e))
+    }
+    let pair: Vec<Value> = [num, den]
+    new_tuple(mut vm, move pair)
 }
 
 fn f64_hex(x: f64) -> str {

@@ -41,15 +41,15 @@ fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>
 }
 
 /// Creates a function value from a `def` / `lambda` in the current environment.
-pub fn make_function(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, body: Block, closure_env: u32, doc: Option<str>) -> Value {
+pub fn make_function(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, body: Block, closure_env: u32, doc: Option<str>, locals: Vec<u32>) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, locals: locals.clone(), attrs: Vec.new() })
     .Func(fid)
 }
 
 pub fn make_lambda(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, expr_body: u32, closure_env: u32) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, locals: Vec.new(), attrs: Vec.new() })
     .Func(fid)
 }
 
@@ -61,6 +61,8 @@ pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>,
     let expr_body = vm.funcs[fid.to_u64()].expr_body
     let closure_env = vm.funcs[fid.to_u64()].closure_env
     let env = new_env(mut vm, closure_env, .Function)
+    let local_syms = vm.funcs[fid.to_u64()].locals.clone()
+    for sym in local_syms { env_define(mut vm, env, sym, Value.Unbound) }
     let prev_env = vm.cur_env
     let prev_func = vm.cur_func
     let prev_owner = vm.cur_owner
@@ -178,12 +180,70 @@ fn run_function_body(prog: Program, mut vm: Vm, env: u32, body: Block, expr_body
 }
 
 pub fn call_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    if cid >= CLS_COUNT {
+        let meta_of = vm.classes[cid.to_u64()].metaclass
+        if meta_of != CLS_TYPE {
+            if lookup_class_attr(vm, meta_of, "__call__") is .Some(cf) {
+                let call_args: Vec<Value> = Vec.new()
+                call_args.push(.Class(cid))
+                for a in args.clone() { call_args.push(a) }
+                return call_value(prog, mut vm, cf, move call_args, move kwargs)?
+            }
+        }
+    }
+    call_class_core(prog, mut vm, cid, move args, move kwargs)?
+}
+
+pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     if cid < CLS_COUNT {
         return call_builtin_class(prog, mut vm, cid, move args, move kwargs)?
     }
+    if cid != CLS_TYPE && is_subclass(vm, cid, CLS_TYPE)? && args.len() == 3 {
+        // Calling a metaclass creates a class: metaclass(name, bases, namespace).
+        let full: Vec<Value> = Vec.new()
+        full.push(.Class(cid))
+        for a in args.clone() { full.push(a) }
+        let cls_val = if lookup_class_attr(vm, cid, "__new__") is .Some(nf) {
+            let nkw: Vec<(u32, Value)> = kwargs.clone()
+            if nf is .Builtin(_) {
+                call_builtin(prog, mut vm, .TypeNew, move full, move nkw)?
+            } else {
+                call_value(prog, mut vm, nf, move full, move nkw)?
+            }
+        } else {
+            call_builtin(prog, mut vm, .TypeNew, move full, Vec.new())?
+        }
+        if !(cls_val is .Class(_)) { return cls_val }
+        if lookup_class_attr(vm, cid, "__init__") is .Some(initf) {
+            let init_args: Vec<Value> = Vec.new()
+            init_args.push(cls_val)
+            for a in args { init_args.push(a) }
+            let _ = call_value(prog, mut vm, initf, move init_args, move kwargs)?
+        }
+        return cls_val
+    }
     let cname = class_name(vm, cid)
-    let inst = new_instance(mut vm, cid)
     let is_exc = is_subclass(vm, cid, CLS_BASE_EXCEPTION)?
+    let mut_inst = new_instance(mut vm, cid)
+    if lookup_class_attr(vm, cid, "__new__") is .Some(nf) {
+        let new_args: Vec<Value> = Vec.new()
+        new_args.push(.Class(cid))
+        for a in args { new_args.push(a) }
+        let new_kw: Vec<(u32, Value)> = kwargs.clone()
+        let made = match nf {
+            .Func(_) | .Builtin(_) => call_value(prog, mut vm, nf, move new_args, move new_kw)?,
+            .Instance(did) if vm.instances[did.to_u64()].class == CLS_STATICMETHOD => {
+                let inner = desc_get(vm, nf, "func") ?? Value.None
+                call_value(prog, mut vm, inner, move new_args, move new_kw)?
+            }
+            _ => call_value(prog, mut vm, nf, move new_args, move new_kw)?,
+        }
+        if !(made is .Instance(_) && is_subclass(vm, class_of(vm, made), cid)?) {
+            return made
+        }
+        mut_inst = made
+    }
+    let inst = mut_inst
     if lookup_class_attr(vm, cid, "__init__") is .Some(f) {
         let m = bind_if_method(mut vm, f, inst)
         let r = call_value(prog, mut vm, m, move args, move kwargs) catch {

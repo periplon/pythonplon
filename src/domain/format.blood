@@ -125,14 +125,16 @@ pub fn utf8_decode_at(s: str, off: u64) -> Option<u32> {
     if off >= s.len() { return .None }
     let b0 = s.byte(off).to_u32()
     if b0 < 128 { return .Some(b0) }
-    let n = utf8_width_of(b0)
+    let n: u64 = if (b0 & 0xE0) == 0xC0 { 2 } else if (b0 & 0xF0) == 0xE0 { 3 } else if (b0 & 0xF8) == 0xF0 { 4 } else { 1 }
     if off + n > s.len() { return .None }
     if n == 2 {
         .Some(((b0 & 0x1F) << 6) | (s.byte(off + 1).to_u32() & 0x3F))
     } else if n == 3 {
         .Some(((b0 & 0x0F) << 12) | ((s.byte(off + 1).to_u32() & 0x3F) << 6) | (s.byte(off + 2).to_u32() & 0x3F))
-    } else {
+    } else if n == 4 {
         .Some(((b0 & 0x07) << 18) | ((s.byte(off + 1).to_u32() & 0x3F) << 12) | ((s.byte(off + 2).to_u32() & 0x3F) << 6) | (s.byte(off + 3).to_u32() & 0x3F))
+    } else {
+        .Some(0xFFFD)
     }
 }
 
@@ -164,12 +166,21 @@ pub fn py_repr(prog: Program, mut vm: Vm, v: Value) -> str fails { PyErr } {
         .Bound(_) => "<bound method>",
         .Iter(_) => "<iterator object>",
         .Module(id) => "<module '${vm.modules[id.to_u64()].name}'>",
-        .Slice(_) => "slice(...)",
+        .Slice(id) => slice_repr(prog, mut vm, id)?,
         .Range(id) => range_repr(vm, id),
         .Super(_) => "<super object>",
+        .Unbound => "<unbound>",
         .NotImplemented => "NotImplemented",
         .Ellipsis => "Ellipsis",
     }
+}
+
+fn slice_repr(prog: Program, mut vm: Vm, id: u32) -> str fails { PyErr } {
+    let sl = vm.slices[id.to_u64()]
+    let a = py_repr(prog, mut vm, sl.lower)?
+    let b = py_repr(prog, mut vm, sl.upper)?
+    let c = py_repr(prog, mut vm, sl.step)?
+    "slice(${a}, ${b}, ${c})"
 }
 
 fn range_repr(vm: Vm, id: u32) -> str {
@@ -235,6 +246,10 @@ fn set_repr(prog: Program, mut vm: Vm, id: u32) -> str fails { PyErr } {
 }
 
 fn instance_repr(prog: Program, mut vm: Vm, v: Value) -> str fails { PyErr } {
+    if bytearray_id(vm, v) is .Some(bid) {
+        let inner = bytes_repr(vm, bid)
+        return "bytearray(${inner})"
+    }
     if frozenset_id(vm, v) is .Some(fsid) {
         let items = vm.sets.get_cloned(fsid.to_u64()) ?? Vec.new()
         if items.len() == 0 { return "frozenset()" }
@@ -350,12 +365,12 @@ fn align_text(text: str, width: u64, fill: u8, align: u8) -> str {
     out
 }
 
-fn group_thousands(s: str) -> str {
+fn group_thousands(s: str, sep: u8) -> str {
     // s is an unsigned digit string without sign
     let out: str = ""
     let n = s.len()
     for i in 0..n {
-        if i > 0 && (n - i) % 3 == 0 { out.push(",") }
+        if i > 0 && (n - i) % 3 == 0 { out.push_scalar(sep.to_u32()) }
         let ch: view str = s[i..i + 1]
         out.push(ch)
     }
@@ -408,7 +423,7 @@ pub fn format_value(prog: Program, mut vm: Vm, v: Value, spec: str) -> str fails
     let alt = false
     let zero_pad = false
     let width: u64 = 0
-    let grouping = false
+    let group_char: u8 = 0
     let precision: i64 = -1
     let ftype: u8 = 0
     if i < spec_len {
@@ -425,7 +440,7 @@ pub fn format_value(prog: Program, mut vm: Vm, v: Value, spec: str) -> str fails
         i += 1
     }
     if i < spec_len && (spec.byte(i) == ',' || spec.byte(i) == '_') {
-        grouping = true
+        group_char = spec.byte(i)
         i += 1
     }
     if i < spec_len && spec.byte(i) == '.' {
@@ -452,14 +467,14 @@ pub fn format_value(prog: Program, mut vm: Vm, v: Value, spec: str) -> str fails
         return align_text(trimmed, width, fill, align)
     }
     if v is .Float(_) {
-        return format_float(prog, mut vm, as_float(v) ?? 0.0, width, fill, align, sign, grouping, precision, ftype, alt)?
+        return format_float(prog, mut vm, as_float(v) ?? 0.0, width, fill, align, sign, group_char, precision, ftype, alt)?
     }
     if v is .Big(id) {
-        return format_big(prog, mut vm, id, width, fill, align, sign, grouping, precision, ftype, alt)?
+        return format_big(prog, mut vm, id, width, fill, align, sign, group_char, precision, ftype, alt)?
     }
     if is_intlike(v) {
         let n = as_int(v) ?? 0
-        return format_int(prog, mut vm, v, n, width, fill, align, sign, grouping, precision, ftype, alt, zero_pad)?
+        return format_int(prog, mut vm, v, n, width, fill, align, sign, group_char, precision, ftype, alt, zero_pad)?
     }
     fail make_err(CLS_VALUE_ERROR, "Unknown format code '${std.text.from_scalar(ftype.to_u32())}' for object of type '${type_name(vm, v)}'")
 }
@@ -480,7 +495,7 @@ fn sign_prefix(neg: bool, sign: u8) -> str {
     else { "" }
 }
 
-fn format_int(prog: Program, mut vm: Vm, v: Value, n: i64, width: u64, fill: u8, align: u8, sign: u8, grouping: bool, precision: i64, ftype: u8, alt: bool, zero_pad: bool) -> str fails { PyErr } {
+fn format_int(prog: Program, mut vm: Vm, v: Value, n: i64, width: u64, fill: u8, align: u8, sign: u8, group_char: u8, precision: i64, ftype: u8, alt: bool, zero_pad: bool) -> str fails { PyErr } {
     let _ = precision
     let radix: u64 = if ftype == 'x' || ftype == 'X' { 16 }
         else if ftype == 'o' { 8 }
@@ -490,13 +505,13 @@ fn format_int(prog: Program, mut vm: Vm, v: Value, n: i64, width: u64, fill: u8,
             if n < 0 || n > 0x10FFFF { fail make_err(CLS_OVERFLOW_ERROR, "%c arg not in range(0x110000)") }
             return align_text(std.text.from_scalar(n.to_u32()), width, fill, align)
         } else if ftype == 'f' || ftype == 'F' || ftype == 'e' || ftype == 'E' || ftype == 'g' || ftype == 'G' || ftype == '%' {
-            return format_float(prog, mut vm, n.to_f64(), width, fill, align, sign, grouping, precision, ftype, alt)?
+            return format_float(prog, mut vm, n.to_f64(), width, fill, align, sign, group_char, precision, ftype, alt)?
         } else {
             fail make_err(CLS_VALUE_ERROR, "Unknown format code '${ftype}' for object of type 'int'")
         }
     let upper = ftype == 'X'
     let (digits, neg) = int_to_base(n, radix, upper)
-    let grouped = if grouping { group_thousands(digits) } else { digits }
+    let grouped = if group_char != 0 { group_thousands(digits, group_char) } else { digits }
     let prefix = sign_prefix(neg, sign)
     let alt_prefix: str = if alt {
         if radix == 16 { if upper { "0X" } else { "0x" } }
@@ -523,7 +538,7 @@ fn format_int(prog: Program, mut vm: Vm, v: Value, n: i64, width: u64, fill: u8,
     align_text(body, width, fill, align)
 }
 
-fn format_big(prog: Program, mut vm: Vm, id: u32, width: u64, fill: u8, align: u8, sign: u8, grouping: bool, precision: i64, ftype: u8, alt: bool) -> str fails { PyErr } {
+fn format_big(prog: Program, mut vm: Vm, id: u32, width: u64, fill: u8, align: u8, sign: u8, group_char: u8, precision: i64, ftype: u8, alt: bool) -> str fails { PyErr } {
     let _ = precision
     let b = vm.bigs.get_cloned(id.to_u64()) ?? big_zero()
     let neg = b.neg
@@ -533,7 +548,7 @@ fn format_big(prog: Program, mut vm: Vm, id: u32, width: u64, fill: u8, align: u
         else if ftype == 'b' { 2 }
         else if ftype == 0 || ftype == 'd' || ftype == 'n' { 10 }
         else if ftype == 'f' || ftype == 'F' || ftype == 'e' || ftype == 'E' || ftype == 'g' || ftype == 'G' || ftype == '%' {
-            return format_float(prog, mut vm, big_to_f64(b), width, fill, align, sign, grouping, precision, ftype, alt)?
+            return format_float(prog, mut vm, big_to_f64(b), width, fill, align, sign, group_char, precision, ftype, alt)?
         } else {
             fail make_err(CLS_VALUE_ERROR, "Unknown format code '${std.text.from_scalar(ftype.to_u32())}' for object of type 'int'")
         }
@@ -544,7 +559,7 @@ fn format_big(prog: Program, mut vm: Vm, id: u32, width: u64, fill: u8, align: u
     } else {
         big_mag_base(mag, radix.to_u32(), upper)
     }
-    let grouped = if grouping { group_thousands(digits) } else { digits }
+    let grouped = if group_char != 0 { group_thousands(digits, group_char) } else { digits }
     let prefix = sign_prefix(neg, sign)
     let alt_prefix: str = if alt {
         if radix == 16 { if upper { "0X" } else { "0x" } }
@@ -571,9 +586,8 @@ fn format_big(prog: Program, mut vm: Vm, id: u32, width: u64, fill: u8, align: u
     align_text(body, width, fill, align)
 }
 
-fn format_float(prog: Program, mut vm: Vm, x: f64, width: u64, fill: u8, align: u8, sign: u8, grouping: bool, precision: i64, ftype: u8, alt: bool) -> str fails { PyErr } {
+fn format_float(prog: Program, mut vm: Vm, x: f64, width: u64, fill: u8, align: u8, sign: u8, group_char: u8, precision: i64, ftype: u8, alt: bool) -> str fails { PyErr } {
     let _ = vm
-    let _ = grouping
     let _ = alt
     let prec: u64 = if precision < 0 { 6 } else { precision.to_u64() }
     let neg = x < 0.0 || (x == 0.0 && 1.0 / x < 0.0)
@@ -595,22 +609,39 @@ fn format_float(prog: Program, mut vm: Vm, x: f64, width: u64, fill: u8, align: 
         // No type: shortest round-trip.
         float_repr(mag)
     }
+    let grouped_body = if group_char != 0 { group_float_body(body, group_char) } else { body }
     let prefix = sign_prefix(neg, sign)
     let full: str = ""
     full.push(prefix)
-    full.push(body)
+    full.push(grouped_body)
     if align == '=' {
         let total = str_char_len(full)
         if total < width {
             let out: str = ""
             out.push(prefix)
             out.push(repeat_char(fill, width - total))
-            out.push(body)
+            out.push(grouped_body)
             return out
         }
         return full
     }
     align_text(full, width, fill, align)
+}
+
+/// Inserts thousands separators into the integer part of a float body.
+fn group_float_body(body: str, sep: u8) -> str {
+    if body == "inf" || body == "nan" { return body.clone() }
+    let cut = body.len()
+    let mut_cut = cut
+    for i in 0..body.len() {
+        let c = body.byte(i)
+        if (c == '.' || c == 'e' || c == 'E') && i < mut_cut { mut_cut = i }
+    }
+    let int_part = own_part(body, 0, mut_cut)
+    let rest = own_part(body, mut_cut, body.len())
+    let out: str = group_thousands(int_part, sep)
+    out.push(rest)
+    out
 }
 
 fn own_part(s: str, a: u64, b: u64) -> str {
@@ -689,8 +720,13 @@ pub fn format_str_method(prog: Program, mut vm: Vm, template: str, args: Vec<Val
                     if colon > bang + 1 && bang + 1 < inner.len() { inner.byte(bang + 1) } else { 0 }
                 } else { 0 }
                 let spec_start = if colon < inner.len() { colon + 1 } else { inner.len() }
-                let spec = slice_chars(inner, spec_start, inner.len())
+                let spec_raw = slice_chars(inner, spec_start, inner.len())
                 let val = resolve_format_field(prog, mut vm, field, args, kwargs, mut auto_idx)?
+                let spec = if spec_raw.contains("{") {
+                    resolve_nested_spec(prog, mut vm, spec_raw, args, kwargs, mut auto_idx)?
+                } else {
+                    spec_raw
+                }
                 let after_conv: Value = if conv == 'r' {
                     let t = py_repr(prog, mut vm, val)?
                     new_str(mut vm, t)
@@ -712,6 +748,26 @@ pub fn format_str_method(prog: Program, mut vm: Vm, template: str, args: Vec<Val
             else { fail make_err(CLS_VALUE_ERROR, "Single '}' encountered in format string") }
         } else {
             let w = push_char_at(mut out, template, i)
+            i += w
+        }
+    }
+    out
+}
+
+fn resolve_nested_spec(prog: Program, mut vm: Vm, spec: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>, mut auto_idx: u64) -> str fails { PyErr } {
+    let out: str = ""
+    let i: u64 = 0
+    while i < spec.len() {
+        let c = spec.byte(i)
+        if c == '{' {
+            let j = spec.find_from("}", i) ?? spec.len()
+            let field = slice_chars(spec, i + 1, j)
+            let val = resolve_format_field(prog, mut vm, field, args, kwargs, mut auto_idx)?
+            let piece = format_value(prog, mut vm, val, "")?
+            out.push(piece)
+            i = j + 1
+        } else {
+            let w = push_char_at(mut out, spec, i)
             i += w
         }
     }
@@ -803,10 +859,13 @@ fn resolve_format_accessor(prog: Program, mut vm: Vm, field: str, first_at: u64,
             let mut_close = start
             while mut_close < field.len() && field.byte(mut_close) != ']' { mut_close += 1 }
             let key = slice_chars(field, start, mut_close)
+            let numeric_key = key.len() > 0 && ((key.byte(0) >= '0' && key.byte(0) <= '9') || (key.byte(0) == '-' && key.len() > 1))
             let kv: Value = if key.len() >= 2 && (key.byte(0) == '\'' || key.byte(0) == '"') {
                 new_str(mut vm, slice_chars(key, 1, key.len() - 1))
-            } else {
+            } else if numeric_key {
                 .Int(std.num.parse_i64(key) ?? 0)
+            } else {
+                new_str(mut vm, key)
             }
             mut_val = subscript_get(prog, mut vm, mut_val, kv)?
             mut_i = mut_close + 1
@@ -937,11 +996,11 @@ fn format_percent_one(prog: Program, mut vm: Vm, v: Value, spec_ch: u8, width: u
     if spec_ch == 'd' || spec_ch == 'i' || spec_ch == 'u' {
         let n = as_int(v) ?? fail make_err(CLS_TYPE_ERROR, "%d format: a number is required, not ${type_name(vm, v)}")
         spec.push("d")
-        return format_int_value(prog, mut vm, v, n, width, fill, align, sign, false, prec, 'd', alt, zero)?
+        return format_int_value(prog, mut vm, v, n, width, fill, align, sign, 0, prec, 'd', alt, zero)?
     }
     if spec_ch == 'x' || spec_ch == 'X' || spec_ch == 'o' {
         let n = as_int(v) ?? fail make_err(CLS_TYPE_ERROR, "%${spec_ch} format: an integer is required, not ${type_name(vm, v)}")
-        return format_int_value(prog, mut vm, v, n, width, fill, align, sign, false, prec, spec_ch, alt, zero)?
+        return format_int_value(prog, mut vm, v, n, width, fill, align, sign, 0, prec, spec_ch, alt, zero)?
     }
     if spec_ch == 'c' {
         if v is .Str(sid) {
@@ -960,11 +1019,11 @@ fn format_percent_one(prog: Program, mut vm: Vm, v: Value, spec_ch: u8, width: u
     fail make_err(CLS_VALUE_ERROR, "unsupported format character '${spec_ch.to_u32()}'")
 }
 
-fn format_int_value(prog: Program, mut vm: Vm, v: Value, n: i64, width: u64, fill: u8, align: u8, sign: u8, grouping: bool, prec: i64, ftype: u8, alt: bool, _zero: bool) -> str fails { PyErr } {
+fn format_int_value(prog: Program, mut vm: Vm, v: Value, n: i64, width: u64, fill: u8, align: u8, sign: u8, group_char: u8, prec: i64, ftype: u8, alt: bool, _zero: bool) -> str fails { PyErr } {
     let _ = prec
-    format_int(prog, mut vm, v, n, width, fill, align, sign, grouping, prec, ftype, alt, false)?
+    format_int(prog, mut vm, v, n, width, fill, align, sign, group_char, prec, ftype, alt, false)?
 }
 
 fn format_float_simple(prog: Program, mut vm: Vm, x: f64, width: u64, fill: u8, align: u8, sign: u8, prec: i64, ftype: u8) -> str fails { PyErr } {
-    format_float(prog, mut vm, x, width, fill, align, sign, false, prec, ftype, false)?
+    format_float(prog, mut vm, x, width, fill, align, sign, 0, prec, ftype, false)?
 }

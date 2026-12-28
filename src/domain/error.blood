@@ -69,7 +69,29 @@ pub const CLS_BUFFER_ERROR: u32 = 58
 pub const CLS_DICT_KEYS: u32 = 59
 pub const CLS_DICT_VALUES: u32 = 60
 pub const CLS_DICT_ITEMS: u32 = 61
-pub const CLS_COUNT: u32 = 62
+pub const CLS_CLASSMETHOD: u32 = 62
+pub const CLS_STATICMETHOD: u32 = 63
+pub const CLS_PROPERTY: u32 = 64
+pub const CLS_LIST_ITERATOR: u32 = 65
+pub const CLS_TUPLE_ITERATOR: u32 = 66
+pub const CLS_STR_ITERATOR: u32 = 67
+pub const CLS_BYTES_ITERATOR: u32 = 68
+pub const CLS_DICT_KEYITERATOR: u32 = 69
+pub const CLS_DICT_VALUEITERATOR: u32 = 70
+pub const CLS_DICT_ITEMITERATOR: u32 = 71
+pub const CLS_SET_ITERATOR: u32 = 72
+pub const CLS_RANGE_ITERATOR: u32 = 73
+pub const CLS_ENUMERATE: u32 = 74
+pub const CLS_ZIP: u32 = 75
+pub const CLS_MAP: u32 = 76
+pub const CLS_FILTER: u32 = 77
+pub const CLS_CALLABLE_ITERATOR: u32 = 78
+pub const CLS_SEQ_ITERATOR: u32 = 79
+pub const CLS_LIST_REVERSEITERATOR: u32 = 80
+pub const CLS_BYTEARRAY: u32 = 81
+pub const CLS_UNICODE_DECODE_ERROR: u32 = 82
+pub const CLS_UNICODE_ENCODE_ERROR: u32 = 83
+pub const CLS_COUNT: u32 = 84
 
 /// A raised Python error. Constructed by the lexer/parser (with a built-in
 /// `cls` and message) and by the evaluator (with `obj` set to the exception

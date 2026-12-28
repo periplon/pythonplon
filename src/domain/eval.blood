@@ -60,8 +60,7 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow fails { PyEr
             if e == NO_ID { .Return(.None) } else { .Return(eval_expr(prog, mut vm, env, e)?) }
         }
         .Raise { exc, cause } => {
-            let _ = cause
-            raise_error(prog, mut vm, env, exc)?
+            raise_error(prog, mut vm, env, exc, cause)?
             .Normal
         }
         .Assert { cond, msg } => {
@@ -188,23 +187,205 @@ fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Ve
     }
     let fname = sym_name(vm, name)
     let doc = block_docstring(prog, body)
-    make_function(mut vm, fname, params.clone(), defaults, body, mut_cenv, doc)
+    let local_syms = compute_locals(prog, body)
+    make_function(mut vm, fname, params.clone(), defaults, body, mut_cenv, doc, local_syms)
+}
+
+fn add_target_names(prog: Program, tid: u32, mut out: Vec<u32>) {
+    match prog.exprs[tid.to_u64()].kind {
+        .Name(sym) => out.push(sym),
+        .Tuple(items) => { for i in items { add_target_names(prog, i, mut out) } }
+        .List(items) => { for i in items { add_target_names(prog, i, mut out) } }
+        .Starred(inner) => add_target_names(prog, inner, mut out),
+        _ => {}
+    }
+}
+
+fn scan_decls(prog: Program, block: Block, mut globals: Vec<u32>, mut nonlocals: Vec<u32>) {
+    for i in 0..block.len.to_u64() {
+        let sid = prog.blocks[block.start.to_u64() + i]
+        match prog.stmts[sid.to_u64()].kind {
+            .Global(names) => { for n in names { globals.push(n) } }
+            .Nonlocal(names) => { for n in names { nonlocals.push(n) } }
+            .If { body, orelse, .. } => { scan_decls(prog, body, mut globals, mut nonlocals); scan_decls(prog, orelse, mut globals, mut nonlocals) }
+            .While { body, orelse, .. } => { scan_decls(prog, body, mut globals, mut nonlocals); scan_decls(prog, orelse, mut globals, mut nonlocals) }
+            .For { body, orelse, .. } => { scan_decls(prog, body, mut globals, mut nonlocals); scan_decls(prog, orelse, mut globals, mut nonlocals) }
+            .Try { body, handler_blocks, orelse, finalbody, .. } => {
+                scan_decls(prog, body, mut globals, mut nonlocals)
+                for hb in handler_blocks { scan_decls(prog, hb, mut globals, mut nonlocals) }
+                scan_decls(prog, orelse, mut globals, mut nonlocals)
+                scan_decls(prog, finalbody, mut globals, mut nonlocals)
+            }
+            .With { body, .. } => scan_decls(prog, body, mut globals, mut nonlocals),
+            _ => {}
+        }
+    }
+}
+
+fn scan_assigned(prog: Program, block: Block, mut out: Vec<u32>) {
+    for i in 0..block.len.to_u64() {
+        let sid = prog.blocks[block.start.to_u64() + i]
+        match prog.stmts[sid.to_u64()].kind {
+            .Assign { targets, .. } => { for t in targets { add_target_names(prog, t, mut out) } }
+            .AugAssign { target, .. } => add_target_names(prog, target, mut out),
+            .AnnAssign { target, .. } => add_target_names(prog, target, mut out),
+            .Delete(targets) => { for t in targets { add_target_names(prog, t, mut out) } }
+            .If { body, orelse, .. } => { scan_assigned(prog, body, mut out); scan_assigned(prog, orelse, mut out) }
+            .While { body, orelse, .. } => { scan_assigned(prog, body, mut out); scan_assigned(prog, orelse, mut out) }
+            .For { target, body, orelse, .. } => {
+                add_target_names(prog, target, mut out)
+                scan_assigned(prog, body, mut out)
+                scan_assigned(prog, orelse, mut out)
+            }
+            .Try { body, handlers, handler_blocks, orelse, finalbody } => {
+                scan_assigned(prog, body, mut out)
+                for i in 0..handlers.len() {
+                    if handlers[i].name != NO_ID { out.push(handlers[i].name) }
+                    scan_assigned(prog, handler_blocks[i], mut out)
+                }
+                scan_assigned(prog, orelse, mut out)
+                scan_assigned(prog, finalbody, mut out)
+            }
+            .With { items, body } => {
+                for item in items {
+                    if item.target != NO_ID { add_target_names(prog, item.target, mut out) }
+                }
+                scan_assigned(prog, body, mut out)
+            }
+            .FuncDef { name, .. } => out.push(name),
+            .ClassDef { name, .. } => out.push(name),
+            .ImportFrom { names, .. } => {
+                for alias in names { if alias.asname != NO_ID { out.push(alias.asname) } }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn compute_locals(prog: Program, body: Block) -> Vec<u32> {
+    let globals: Vec<u32> = Vec.new()
+    let nonlocals: Vec<u32> = Vec.new()
+    scan_decls(prog, body, mut globals, mut nonlocals)
+    let assigned: Vec<u32> = Vec.new()
+    scan_assigned(prog, body, mut assigned)
+    let out: Vec<u32> = Vec.new()
+    for sym in assigned {
+        let mut_skip = false
+        for g in globals { if g == sym { mut_skip = true } }
+        for n in nonlocals { if n == sym { mut_skip = true } }
+        if !mut_skip {
+            let mut_dup = false
+            for x in out { if x == sym { mut_dup = true } }
+            if !mut_dup { out.push(sym) }
+        }
+    }
+    out
+}
+
+fn mro_strict_check(vm: Vm, cls: u32, bases_desc: str) -> () fails { PyErr } {
+    let bases = vm.classes[cls.to_u64()].bases.clone()
+    if bases.len() == 0 { return () }
+    let seqs: Vec<Vec<u32>> = Vec.new()
+    for b in bases { seqs.push(mro_best(vm, b)) }
+    seqs.push(bases.clone())
+    let cur_seqs = seqs
+    let going = true
+    while going {
+        let nonempty: Vec<Vec<u32>> = Vec.new()
+        for s in cur_seqs { if s.len() > 0 { nonempty.push(s.clone()) } }
+        if nonempty.len() == 0 {
+            going = false
+        } else {
+            let candidate: Option<u32> = .None
+            for s in nonempty {
+                if candidate is .None {
+                    let cand = s[0]
+                    let mut_ok = true
+                    for t in nonempty {
+                        for i in 1..t.len() {
+                            if t[i] == cand { mut_ok = false }
+                        }
+                    }
+                    if mut_ok { candidate = Option.Some(cand) }
+                }
+            }
+            match candidate {
+                .Some(c) => {
+                    let next_seqs: Vec<Vec<u32>> = Vec.new()
+                    for s in nonempty {
+                        let ns: Vec<u32> = Vec.new()
+                        for i in 0..s.len() {
+                            if !(i == 0 && s[0] == c) { ns.push(s[i]) }
+                        }
+                        if ns.len() > 0 { next_seqs.push(ns) }
+                    }
+                    cur_seqs = next_seqs
+                }
+                .None => fail make_err(CLS_TYPE_ERROR, "Cannot create a consistent method resolution\norder (MRO) for bases ${bases_desc}")
+            }
+        }
+    }
 }
 
 fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u32>, keywords: Vec<CallArg>, body: Block, decorators: Vec<u32>) -> () fails { PyErr } {
     let bases: Vec<u32> = Vec.new()
+    let bases_desc: str = ""
     for be in bases_e {
         let bv = eval_expr(prog, mut vm, env, be)?
         if bv is .Class(bid) {
+            for i in 0..bases.len() {
+                if bases[i] == bid {
+                    let dup = class_name(vm, bid)
+                    fail make_err(CLS_TYPE_ERROR, "duplicate base class ${dup}")
+                }
+            }
+            let bn = class_name(vm, bid)
+            if bases.len() > 0 { bases_desc.push(", ") }
+            bases_desc.push(bn)
             bases.push(bid)
         } else {
             fail make_err(CLS_TYPE_ERROR, "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases")
         }
     }
+    let raw_bases = bases.clone()
     if bases.len() == 0 {
         bases.push(CLS_OBJECT)
     }
-    let _ = keywords
+    // Metaclass selection: explicit keyword, else most derived metaclass of bases.
+    let mut_meta: u32 = CLS_TYPE
+    let mut_meta_explicit = false
+    let class_kwargs: Vec<(u32, Value)> = Vec.new()
+    if keywords.len() > 0 {
+        for kw in keywords.clone() {
+            match kw {
+                .Kw(sym, e) => {
+                    let kname = sym_name(vm, sym)
+                    if kname == "metaclass" {
+                        let mv = eval_expr(prog, mut vm, env, e)?
+                        if mv is .Class(mc) { mut_meta = mc; mut_meta_explicit = true } else { fail make_err(CLS_TYPE_ERROR, "metaclass must be a type") }
+                    } else {
+                        let kv = eval_expr(prog, mut vm, env, e)?
+                        class_kwargs.push((sym, kv))
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if !mut_meta_explicit {
+        for b in bases {
+            let bm = vm.classes[b.to_u64()].metaclass
+            if bm != CLS_TYPE {
+                if mut_meta == CLS_TYPE {
+                    mut_meta = bm
+                } else if is_subclass(vm, bm, mut_meta)? {
+                    mut_meta = bm
+                } else if !is_subclass(vm, mut_meta, bm)? {
+                    fail make_err(CLS_TYPE_ERROR, "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases")
+                }
+            }
+        }
+    }
     let cenv = new_env(mut vm, env, .Class)
     let flow = exec_block(prog, mut vm, cenv, body) catch {
         e => {
@@ -216,14 +397,60 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
     }
     let attrs = vm.envs[cenv.to_u64()].vars.clone()
     let cname = sym_name(vm, name)
+    if mut_meta != CLS_TYPE {
+        let name_val = new_str(mut vm, cname)
+        let bvals: Vec<Value> = Vec.new()
+        for b in raw_bases { bvals.push(.Class(b)) }
+        let bases_t = new_tuple(mut vm, move bvals)
+        let ns = attrs_to_dict_pub(mut vm, attrs)
+        let margs: Vec<Value> = [name_val, bases_t, ns]
+        let made = call_class(prog, mut vm, mut_meta, move margs, Vec.new())?
+        let final2 = apply_decorators(prog, mut vm, decorators, env, made)?
+        env_define(mut vm, env, name, final2)
+        return ()
+    }
     let cid = vm.classes.len().to_u32()
     let cdoc = block_docstring(prog, body)
     for pair in attrs {
         if pair.1 is .Func(fid) {
             vm.funcs[fid.to_u64()].owner_class = cid
+        } else if pair.1 is .Instance(did) {
+            let dcls = vm.instances[did.to_u64()].class
+            let dattrs = vm.instances[did.to_u64()].attrs.clone()
+            for dp in dattrs {
+                let dn = sym_name(vm, dp.0)
+                if dn == "func" || dn == "fget" || dn == "fset" || dn == "fdel" {
+                    if dp.1 is .Func(fid) { vm.funcs[fid.to_u64()].owner_class = cid }
+                }
+            }
+            let _ = dcls
         }
     }
-    vm.classes.push(ClassObj { name: cname, bases, attrs, builtin: false, doc: cdoc })
+    let base_list = bases.clone()
+    vm.classes.push(ClassObj { name: cname, bases, attrs, builtin: false, doc: cdoc, metaclass: mut_meta })
+    mro_strict_check(vm, cid, bases_desc)?
+    let own_attrs = vm.classes[cid.to_u64()].attrs.clone()
+    for pair in own_attrs {
+        if pair.1 is .Instance(did) {
+            let dcls = vm.instances[did.to_u64()].class
+            if lookup_class_attr(vm, dcls, "__set_name__") is .Some(setter) {
+                let m = bind_if_method(mut vm, setter, pair.1)
+                let nm = sym_name(vm, pair.0)
+                let name_val = new_str(mut vm, nm)
+                let sargs: Vec<Value> = [.Class(cid), name_val]
+                let _ = call_value(prog, mut vm, m, move sargs, Vec.new())?
+            }
+        }
+    }
+    for b in base_list {
+        if lookup_class_attr(vm, b, "__init_subclass__") is .Some(hook) {
+            if hook is .Func(_) || hook is .Builtin(_) {
+                let bound = new_bound(mut vm, hook, .Class(cid))
+                let _ = call_value(prog, mut vm, bound, Vec.new(), class_kwargs.clone())?
+            }
+            break
+        }
+    }
     let cls_val = Value.Class(cid)
     let final = apply_decorators(prog, mut vm, decorators, env, cls_val)?
     env_define(mut vm, env, name, final)
@@ -350,10 +577,12 @@ fn handle_except(prog: Program, mut vm: Vm, env: u32, move e: PyErr, handlers: V
             let flow = exec_block(prog, mut vm, env, handler_blocks[i]) catch {
                 e2 => {
                     vm.exc_stack.truncate(vm.exc_stack.len() - 1)
+                    if h.name != NO_ID { let _ = env_delete(mut vm, env, h.name) }
                     fail e2
                 }
             }
             vm.exc_stack.truncate(vm.exc_stack.len() - 1)
+            if h.name != NO_ID { let _ = env_delete(mut vm, env, h.name) }
             return flow
         }
     }
@@ -412,7 +641,35 @@ fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64
     flow_or_raise
 }
 
-fn raise_error(prog: Program, mut vm: Vm, env: u32, exc_e: u32) -> () fails { PyErr } {
+fn set_exc_chain(prog: Program, mut vm: Vm, env: u32, inst: Value, cause_e: u32) -> () fails { PyErr } {
+    let cause_val: Value = .None
+    let mut_cause = cause_val
+    let suppress = cause_e != NO_ID
+    if cause_e != NO_ID {
+        let cv = eval_expr(prog, mut vm, env, cause_e)?
+        if cv is .Class(cid) && is_subclass(vm, cid, CLS_BASE_EXCEPTION)? {
+            mut_cause = call_class(prog, mut vm, cid, Vec.new(), Vec.new())?
+        } else {
+            mut_cause = cv
+        }
+    }
+    let context_val: Value = .None
+    let mut_context = context_val
+    if vm.exc_stack.len() > 0 {
+        let top = vm.exc_stack[vm.exc_stack.len() - 1].clone()
+        mut_context = materialize_err(mut vm, top)
+    }
+    if inst is .Instance(iid) {
+        let s_cause = vm_intern(mut vm, "__cause__")
+        let s_context = vm_intern(mut vm, "__context__")
+        let s_supp = vm_intern(mut vm, "__suppress_context__")
+        vars_set_pub(mut vm.instances[iid.to_u64()].attrs, s_cause, mut_cause)
+        vars_set_pub(mut vm.instances[iid.to_u64()].attrs, s_context, mut_context)
+        vars_set_pub(mut vm.instances[iid.to_u64()].attrs, s_supp, .Bool(suppress))
+    }
+}
+
+fn raise_error(prog: Program, mut vm: Vm, env: u32, exc_e: u32, cause_e: u32) -> () fails { PyErr } {
     if exc_e == NO_ID {
         if vm.exc_stack.len() > 0 {
             let e = vm.exc_stack[vm.exc_stack.len() - 1].clone()
@@ -426,6 +683,7 @@ fn raise_error(prog: Program, mut vm: Vm, env: u32, exc_e: u32) -> () fails { Py
             fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
         }
         let inst = call_class(prog, mut vm, cid, Vec.new(), Vec.new())?
+        set_exc_chain(prog, mut vm, env, inst, cause_e)?
         fail err_from_instance(mut vm, inst)
     }
     if v is .Instance(_) {
@@ -433,6 +691,7 @@ fn raise_error(prog: Program, mut vm: Vm, env: u32, exc_e: u32) -> () fails { Py
         if !is_subclass(vm, cls, CLS_BASE_EXCEPTION)? {
             fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
         }
+        set_exc_chain(prog, mut vm, env, v, cause_e)?
         fail err_from_instance(mut vm, v)
     }
     fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
@@ -444,7 +703,13 @@ fn load_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> Value fails 
     match prog.exprs[target.to_u64()].kind {
         .Name(sym) => {
             match env_get(vm, env, sym) {
-                .Some(v) => v
+                .Some(v) => {
+                    if v is .Unbound {
+                        let nm = sym_name(vm, sym)
+                        fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${nm}' referenced before assignment")
+                    }
+                    v
+                }
                 .None => {
                     let nm = sym_name(vm, sym)
                     fail make_err(CLS_NAME_ERROR, "name '${nm}' is not defined")
@@ -478,7 +743,7 @@ fn assign_target(prog: Program, mut vm: Vm, env: u32, target: u32, value: Value)
         }
         .Attr { obj, name } => {
             let o = eval_expr(prog, mut vm, env, obj)?
-            set_attr(mut vm, o, name, value)?
+            set_attr(prog, mut vm, o, name, value)?
         }
         .Subscript { obj, index } => {
             let o = eval_expr(prog, mut vm, env, obj)?
@@ -553,7 +818,7 @@ fn del_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> () fails { Py
         }
         .Attr { obj, name } => {
             let o = eval_expr(prog, mut vm, env, obj)?
-            del_attr(mut vm, o, name)?
+            del_attr(prog, mut vm, o, name)?
         }
         .Subscript { obj, index } => {
             let o = eval_expr(prog, mut vm, env, obj)?
@@ -588,10 +853,57 @@ fn env_delete(mut vm: Vm, env: u32, sym: u32) -> bool {
     false
 }
 
+fn inplace_dunder_name(op: BinOp) -> str {
+    match op {
+        .Add => "__iadd__"
+        .Sub => "__isub__"
+        .Mul => "__imul__"
+        .Div => "__itruediv__"
+        .FloorDiv => "__ifloordiv__"
+        .Mod => "__imod__"
+        .Pow => "__ipow__"
+        .MatMul => "__imatmul__"
+        .LShift => "__ilshift__"
+        .RShift => "__irshift__"
+        .BitAnd => "__iand__"
+        .BitOr => "__ior__"
+        .BitXor => "__ixor__"
+    }
+}
+
 fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value_e: u32) -> () fails { PyErr } {
     let cur = load_target(prog, mut vm, env, target)?
     let rhs = eval_expr(prog, mut vm, env, value_e)?
+    if cur is .Instance(_) && frozenset_id(vm, cur) is .None {
+        let iname = inplace_dunder_name(op)
+        if get_dunder(mut vm, cur, iname) is .Some(m) {
+            let r = call_value(prog, mut vm, m, [rhs], Vec.new())?
+            if !(r is .NotImplemented) {
+                assign_target(prog, mut vm, env, target, r)?
+                return
+            }
+        }
+    }
     // In-place list extend / repeat.
+    if cur is .Instance(_) && bytearray_id(vm, cur) is .Some(bid) {
+        if op is .Add && byteslike_id(vm, rhs) is .Some(rid) {
+            let raw = vm.bytes_objs.get_cloned(rid.to_u64()) ?? Vec.new()
+            for c in raw { vm.bytes_objs[bid.to_u64()].push_byte(c) }
+            assign_target(prog, mut vm, env, target, cur)?
+            return
+        }
+        if op is .Mul && is_intlike(rhs) {
+            let n = as_int(rhs) ?? 0
+            let snap = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+            let out: Vec<u8> = Vec.new()
+            if n > 0 {
+                for _ in 0..n.to_u64() { for c in snap { out.push_byte(c) } }
+            }
+            vm.bytes_objs[bid.to_u64()] = out
+            assign_target(prog, mut vm, env, target, cur)?
+            return
+        }
+    }
     if cur is .List(lid) {
         if op is .Add {
             let extra = collect_iter(prog, mut vm, rhs)?
@@ -650,7 +962,13 @@ fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails { PyE
         .Const(cid) => eval_const(prog, mut vm, cid)?,
         .Name(sym) => {
             match env_get(vm, env, sym) {
-                .Some(v) => v
+                .Some(v) => {
+                    if v is .Unbound {
+                        let nm = sym_name(vm, sym)
+                        fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${nm}' referenced before assignment")
+                    }
+                    v
+                }
                 .None => {
                     let nm = sym_name(vm, sym)
                     fail make_err(CLS_NAME_ERROR, "name '${nm}' is not defined")
@@ -801,13 +1119,13 @@ fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails { PyE
             d
         }
         .ListComp { elt, gens } => {
-            let cenv = new_env(mut vm, env, .Function)
+            let cenv = new_comp_env(mut vm, env)
             let out: Vec<Value> = Vec.new()
             comp_collect(prog, mut vm, cenv, gens, 0, elt, mut out)?
             new_list(mut vm, move out)
         }
         .SetComp { elt, gens } => {
-            let cenv = new_env(mut vm, env, .Function)
+            let cenv = new_comp_env(mut vm, env)
             let tmp: Vec<Value> = Vec.new()
             comp_collect(prog, mut vm, cenv, gens, 0, elt, mut tmp)?
             let s = new_set_empty(mut vm)
@@ -817,7 +1135,7 @@ fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails { PyE
             s
         }
         .DictComp { key, value, gens } => {
-            let cenv = new_env(mut vm, env, .Function)
+            let cenv = new_comp_env(mut vm, env)
             let ks: Vec<Value> = Vec.new()
             let vs: Vec<Value> = Vec.new()
             comp_collect_dict(prog, mut vm, cenv, gens, 0, key, value, mut ks, mut vs)?
@@ -828,14 +1146,15 @@ fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails { PyE
             d
         }
         .GenExp { elt, gens } => {
-            let cenv = new_env(mut vm, env, .Function)
+            let cenv = new_comp_env(mut vm, env)
             let out: Vec<Value> = Vec.new()
             comp_collect(prog, mut vm, cenv, gens, 0, elt, mut out)?
             new_seq_iter(mut vm, move out)
         }
         .NamedExpr { target, value } => {
             let v = eval_expr(prog, mut vm, env, value)?
-            assign_target(prog, mut vm, env, target, v)?
+            let target_env = if vm.envs[env.to_u64()].is_comp { vm.envs[env.to_u64()].parent } else { env }
+            assign_target(prog, mut vm, target_env, target, v)?
             v
         }
         .Starred(_) => fail make_err(CLS_SYNTAX_ERROR, "can't use starred expression here"),

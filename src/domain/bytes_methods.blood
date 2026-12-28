@@ -1,0 +1,706 @@
+/// Builtin `bytes` and `bytearray` methods.
+namespace pythonplon.domain
+
+fn bs_self_id(vm: Vm, args: [Value]) -> u32 fails { PyErr } {
+    if args.len() == 0 { fail make_err(CLS_TYPE_ERROR, "descriptor requires a bytes-like object") }
+    match byteslike_id(vm, args[0]) {
+        .Some(id) => id,
+        .None => fail make_err(CLS_TYPE_ERROR, "descriptor requires a bytes-like object, not '${type_name(vm, args[0])}'"),
+    }
+}
+
+fn bs_self_is_ba(vm: Vm, recv: Value) -> bool {
+    bytearray_id(vm, recv) is .Some(_)
+}
+
+fn bs_content(vm: Vm, id: u32) -> Vec<u8> {
+    vm.bytes_objs.get_cloned(id.to_u64()) ?? Vec.new()
+}
+
+fn bs_result(mut vm: Vm, is_ba: bool, move out: Vec<u8>) -> Value {
+    if is_ba { new_bytearray(mut vm, move out) } else { new_bytes(mut vm, move out) }
+}
+
+fn bs_arg_bytes(vm: Vm, v: Value, what: str) -> Vec<u8> fails { PyErr } {
+    match byteslike_id(vm, v) {
+        .Some(id) => bs_content(vm, id),
+        .None => fail make_err(CLS_TYPE_ERROR, "${what} argument must be bytes-like, not ${type_name(vm, v)}"),
+    }
+}
+
+fn bs_arg_byte(vm: Vm, v: Value, what: str) -> u8 fails { PyErr } {
+    match byteslike_id(vm, v) {
+        .Some(id) => {
+            let bs = bs_content(vm, id)
+            if bs.len() != 1 { fail make_err(CLS_TYPE_ERROR, "${what} argument must be a bytes-like object of length 1") }
+            bs[0]
+        }
+        .None => fail make_err(CLS_TYPE_ERROR, "${what} argument must be a bytes-like object, not ${type_name(vm, v)}"),
+    }
+}
+
+fn bfind(hay: [u8], needle: [u8], from: u64, to: u64) -> Option<u64> {
+    if needle.len() == 0 { return if from <= to { Option.Some(from) } else { Option.None } }
+    if to > hay.len() { return Option.None }
+    if needle.len() > to || from > to - needle.len() { return Option.None }
+    let mut_i = from
+    while mut_i + needle.len() <= to {
+        let same = true
+        let mut_ok = same
+        for j in 0..needle.len() {
+            if hay[mut_i + j] != needle[j] { mut_ok = false }
+        }
+        if mut_ok { return Option.Some(mut_i) }
+        mut_i += 1
+    }
+    Option.None
+}
+
+fn brfind(hay: [u8], needle: [u8], from: u64, to: u64) -> Option<u64> {
+    if needle.len() == 0 { return if from <= to { Option.Some(to) } else { Option.None } }
+    if to > hay.len() { return Option.None }
+    if from + needle.len() > to { return Option.None }
+    let mut_i: i64 = (to - needle.len()).to_i64()
+    while mut_i >= from.to_i64() {
+        let same = true
+        let mut_ok = same
+        let base = mut_i.to_u64()
+        for j in 0..needle.len() {
+            if hay[base + j] != needle[j] { mut_ok = false }
+        }
+        if mut_ok { return Option.Some(base) }
+        mut_i -= 1
+    }
+    Option.None
+}
+
+fn bresolve_range(vm: Vm, args: [Value], idx: u64, n: u64) -> (u64, u64) fails { PyErr } {
+    let start: i64 = if args.len() > idx && !(args[idx] is .None) { py_index(vm, args[idx])? } else { 0 }
+    let end: i64 = if args.len() > idx + 1 && !(args[idx + 1] is .None) { py_index(vm, args[idx + 1])? } else { n.to_i64() }
+    let mut_s = start
+    if mut_s < 0 { mut_s += n.to_i64(); if mut_s < 0 { mut_s = 0 } } else if mut_s > n.to_i64() { mut_s = n.to_i64() }
+    let mut_e = end
+    if mut_e < 0 { mut_e += n.to_i64(); if mut_e < 0 { mut_e = 0 } } else if mut_e > n.to_i64() { mut_e = n.to_i64() }
+    if mut_e < mut_s { (mut_s.to_u64(), mut_s.to_u64()) } else { (mut_s.to_u64(), mut_e.to_u64()) }
+}
+
+pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    if b is .BytesFromHex {
+        need_count("fromhex", args, 1, 1)?
+        let s = match args[0] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "fromhex() argument must be str") }
+        let out: Vec<u8> = Vec.new()
+        let hi: i64 = -1
+        let mut_hi = hi
+        for i in 0..s.len() {
+            let c = s.byte(i)
+            if c == ' ' || c == '\t' || c == '\n' || c == '\r' { continue }
+            let d: i64 = if c >= '0' && c <= '9' { (c - '0').to_i64() }
+                else if c >= 'a' && c <= 'f' { (c - 'a' + 10).to_i64() }
+                else if c >= 'A' && c <= 'F' { (c - 'A' + 10).to_i64() }
+                else { fail make_err(CLS_VALUE_ERROR, "non-hexadecimal number found in fromhex() arg") }
+            if mut_hi < 0 { mut_hi = d } else {
+                out.push_byte((mut_hi * 16 + d).to_u8())
+                mut_hi = -1
+            }
+        }
+        if mut_hi >= 0 { fail make_err(CLS_VALUE_ERROR, "non-hexadecimal number found in fromhex() arg") }
+        return new_bytes(mut vm, move out)
+    }
+    if b is .BytesDecode {
+        return bytes_decode_impl(mut vm, args)?
+    }
+    let bid = bs_self_id(vm, args)?
+    let is_ba = bs_self_is_ba(vm, args[0])
+    let bs = bs_content(vm, bid)
+    // bytearray mutators
+    if b is .ByteArrayAppend {
+        need_count("append", args, 2, 2)?
+        let x = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, args[1])}' object cannot be interpreted as an integer")
+        if x < 0 || x > 255 { fail make_err(CLS_VALUE_ERROR, "byte must be in range(0, 256)") }
+        vm.bytes_objs[bid.to_u64()].push_byte(x.to_u8())
+        return .None
+    }
+    if b is .ByteArrayExtend {
+        need_count("extend", args, 2, 2)?
+        let extra = collect_iter(prog, mut vm, args[1])?
+        for it in extra {
+            let x = as_int(it) ?? fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, it)}' object cannot be interpreted as an integer")
+            if x < 0 || x > 255 { fail make_err(CLS_VALUE_ERROR, "byte must be in range(0, 256)") }
+            vm.bytes_objs[bid.to_u64()].push_byte(x.to_u8())
+        }
+        return .None
+    }
+    if b is .ByteArrayInsert {
+        need_count("insert", args, 3, 3)?
+        let n = bs.len()
+        let mut_i = py_index(vm, args[1])?
+        let x = as_int(args[2]) ?? fail make_err(CLS_TYPE_ERROR, "an integer is required")
+        if x < 0 || x > 255 { fail make_err(CLS_VALUE_ERROR, "byte must be in range(0, 256)") }
+        let len = n.to_i64()
+        if mut_i < 0 { mut_i += len; if mut_i < 0 { mut_i = 0 } } else if mut_i > len { mut_i = len }
+        let out: Vec<u8> = Vec.new()
+        for i in 0..n {
+            if i.to_i64() == mut_i { out.push_byte(x.to_u8()) }
+            out.push_byte(bs[i])
+        }
+        if mut_i.to_u64() >= n { out.push_byte(x.to_u8()) }
+        vm.bytes_objs[bid.to_u64()] = out
+        return .None
+    }
+    if b is .ByteArrayPop {
+        let n = bs.len()
+        if n == 0 { fail make_err(CLS_INDEX_ERROR, "pop from empty bytearray") }
+        let mut_i: i64 = if args.len() > 1 { py_index(vm, args[1])? } else { -1 }
+        if mut_i < 0 { mut_i += n.to_i64() }
+        if mut_i < 0 || mut_i >= n.to_i64() { fail make_err(CLS_INDEX_ERROR, "pop index out of range") }
+        let picked = bs[mut_i.to_u64()]
+        let out: Vec<u8> = Vec.new()
+        for i in 0..n {
+            if i.to_i64() != mut_i { out.push_byte(bs[i]) }
+        }
+        vm.bytes_objs[bid.to_u64()] = out
+        return .Int(picked.to_i64())
+    }
+    if b is .ByteArrayRemove {
+        need_count("remove", args, 2, 2)?
+        let x = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "an integer is required")
+        let mut_found: i64 = -1
+        for i in 0..bs.len() {
+            if mut_found < 0 && bs[i].to_i64() == x { mut_found = i.to_i64() }
+        }
+        if mut_found < 0 { fail make_err(CLS_VALUE_ERROR, "value not found in bytearray") }
+        let out: Vec<u8> = Vec.new()
+        for i in 0..bs.len() {
+            if i.to_i64() != mut_found { out.push_byte(bs[i]) }
+        }
+        vm.bytes_objs[bid.to_u64()] = out
+        return .None
+    }
+    if b is .ByteArrayReverse {
+        let out: Vec<u8> = Vec.new()
+        let mut_i: i64 = bs.len().to_i64() - 1
+        while mut_i >= 0 {
+            out.push_byte(bs[mut_i.to_u64()])
+            mut_i -= 1
+        }
+        vm.bytes_objs[bid.to_u64()] = out
+        return .None
+    }
+    if b is .ByteArrayClear {
+        vm.bytes_objs[bid.to_u64()].truncate(0)
+        return .None
+    }
+    // Non-mutating methods (available on bytes and bytearray).
+    if b is .BytesUpper || b is .BytesLower || b is .BytesCapitalize || b is .BytesTitle {
+        let out: Vec<u8> = Vec.new()
+        let mut_prev_cased = false
+        for i in 0..bs.len() {
+            let c = bs[i]
+            if b is .BytesUpper {
+                out.push_byte(if c >= 'a' && c <= 'z' { c - 32 } else { c })
+            } else if b is .BytesLower {
+                out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+            } else if b is .BytesCapitalize {
+                out.push_byte(if i == 0 && c >= 'a' && c <= 'z' { c - 32 } else if i > 0 && c >= 'A' && c <= 'Z' { c + 32 } else { c })
+            } else {
+                let is_alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                if mut_prev_cased {
+                    out.push_byte(if c >= 'A' && c <= 'Z' { c + 32 } else { c })
+                } else {
+                    out.push_byte(if c >= 'a' && c <= 'z' { c - 32 } else { c })
+                }
+                mut_prev_cased = is_alpha
+            }
+        }
+        return bs_result(mut vm, is_ba, move out)
+    }
+    if b is .BytesStrip || b is .BytesLstrip || b is .BytesRstrip {
+        let left = b is .BytesStrip || b is .BytesLstrip
+        let right = b is .BytesStrip || b is .BytesRstrip
+        let chars: Vec<u8> = if args.len() > 1 { bs_arg_bytes(vm, args[1], "strip")? } else { Vec.new() }
+        let use_chars = args.len() > 1
+        let mut_start: u64 = 0
+        let mut_end = bs.len()
+        if left {
+            let going = true
+            while going && mut_start < mut_end {
+                if bs_strip_match(bs[mut_start], chars, use_chars) { mut_start += 1 } else { going = false }
+            }
+        }
+        if right {
+            let going = true
+            while going && mut_end > mut_start {
+                if bs_strip_match(bs[mut_end - 1], chars, use_chars) { mut_end -= 1 } else { going = false }
+            }
+        }
+        let out: Vec<u8> = Vec.new()
+        for i in mut_start..mut_end { out.push_byte(bs[i]) }
+        return bs_result(mut vm, is_ba, move out)
+    }
+    if b is .BytesJoin {
+        need_count("join", args, 2, 2)?
+        let items = collect_iter(prog, mut vm, args[1])?
+        let out: Vec<u8> = Vec.new()
+        for i in 0..items.len() {
+            if i > 0 { for c in bs { out.push_byte(c) } }
+            let item = bs_arg_bytes(vm, items[i], "join")?
+            for c in item { out.push_byte(c) }
+        }
+        return bs_result(mut vm, is_ba, move out)
+    }
+    if b is .BytesSplit || b is .BytesRsplit {
+        let from_right = b is .BytesRsplit
+        let sep_v: Option<Value> = if args.len() > 1 && !(args[1] is .None) { .Some(args[1]) } else { Option.None }
+        let maxsplit: i64 = if args.len() > 2 { py_index(vm, args[2])? } else { -1 }
+        let mut_sep: Vec<u8> = Vec.new()
+        let has_sep = sep_v is .Some(_)
+        if sep_v is .Some(sv) { mut_sep = bs_arg_bytes(vm, sv, "split")?; if mut_sep.len() == 0 { fail make_err(CLS_VALUE_ERROR, "empty separator") } }
+        let parts: Vec<Value> = Vec.new()
+        if !has_sep {
+            let n = bs.len()
+            let mut_i: u64 = 0
+            let splits: i64 = 0
+            if !from_right {
+                let going = true
+                while going {
+                    while mut_i < n && bs_isspace_byte(bs[mut_i]) { mut_i += 1 }
+                    if mut_i >= n { going = false }
+                    else if maxsplit >= 0 && splits >= maxsplit {
+                        parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_i, n)))
+                        going = false
+                    } else {
+                        let st = mut_i
+                        while mut_i < n && !bs_isspace_byte(bs[mut_i]) { mut_i += 1 }
+                        parts.push(bs_result(mut vm, is_ba, bs_slice(bs, st, mut_i)))
+                        splits = splits + 1
+                    }
+                }
+            } else {
+                let mut_end: i64 = n.to_i64() - 1
+                let going = true
+                while going {
+                    while mut_end >= 0 && bs_isspace_byte(bs[mut_end.to_u64()]) { mut_end -= 1 }
+                    if mut_end < 0 { going = false } else {
+                        let e = mut_end.to_u64() + 1
+                        if maxsplit >= 0 && splits >= maxsplit {
+                            let mut_st: u64 = 0
+                            while mut_st < e && bs_isspace_byte(bs[mut_st]) { mut_st += 1 }
+                            parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_st, e)))
+                            going = false
+                        } else {
+                            let mut_st = mut_end.to_u64()
+                            while mut_st > 0 && !bs_isspace_byte(bs[mut_st - 1]) && mut_end >= 0 {
+                                mut_st -= 1
+                                mut_end -= 1
+                            }
+                            parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_st, e)))
+                            splits = splits + 1
+                            mut_end = mut_st.to_i64() - 1
+                        }
+                    }
+                }
+                let rev: Vec<Value> = Vec.new()
+                let mut_k: i64 = parts.len().to_i64() - 1
+                while mut_k >= 0 {
+                    rev.push(parts[mut_k.to_u64()])
+                    mut_k -= 1
+                }
+                return new_list(mut vm, move rev)
+            }
+            return new_list(mut vm, move parts)
+        }
+        if !from_right {
+            let mut_pos: u64 = 0
+            let splits: i64 = 0
+            let going = true
+            while going {
+                if maxsplit >= 0 && splits >= maxsplit {
+                    parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_pos, bs.len())))
+                    going = false
+                } else {
+                    match bfind(bs, mut_sep, mut_pos, bs.len()) {
+                        .Some(pos) => {
+                            parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_pos, pos)))
+                            mut_pos = pos + mut_sep.len()
+                            splits = splits + 1
+                        }
+                        .None => {
+                            parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_pos, bs.len())))
+                            going = false
+                        }
+                    }
+                }
+            }
+            return new_list(mut vm, move parts)
+        }
+        // rsplit with explicit separator
+        let ends: Vec<u64> = Vec.new()
+        let mut_end = bs.len()
+        let splits: i64 = 0
+        let searching = true
+        while searching {
+            if maxsplit >= 0 && splits >= maxsplit { searching = false } else {
+                match brfind(bs, mut_sep, 0, mut_end) {
+                    .Some(pos) => {
+                        ends.push(pos)
+                        mut_end = pos
+                        splits = splits + 1
+                    }
+                    .None => searching = false
+                }
+            }
+        }
+        let mut_start: u64 = 0
+        let mut_idx: i64 = ends.len().to_i64() - 1
+        while mut_idx >= 0 {
+            let pos = ends[mut_idx.to_u64()]
+            parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_start, pos)))
+            mut_start = pos + mut_sep.len()
+            mut_idx -= 1
+        }
+        parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_start, bs.len())))
+        return new_list(mut vm, move parts)
+    }
+    if b is .BytesSplitlines {
+        let keepends = if args.len() > 1 { truthy(prog, mut vm, args[1])? } else { false }
+        let parts: Vec<Value> = Vec.new()
+        let n = bs.len()
+        let mut_i: u64 = 0
+        let mut_start: u64 = 0
+        while mut_i < n {
+            let c = bs[mut_i]
+            if c == '\n' || c == '\r' {
+                let mut_end = mut_i
+                if c == '\r' && mut_i + 1 < n && bs[mut_i + 1] == '\n' { mut_i += 1 }
+                let next_start = mut_i + 1
+                if keepends {
+                    parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_start, next_start)))
+                } else {
+                    parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_start, mut_end)))
+                }
+                mut_start = next_start
+                mut_end = mut_end
+            }
+            mut_i += 1
+        }
+        if mut_start < n {
+            parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_start, n)))
+        }
+        return new_list(mut vm, move parts)
+    }
+    if b is .BytesReplace {
+        need_count("replace", args, 3, 4)?
+        let old = bs_arg_bytes(vm, args[1], "replace")?
+        let new = bs_arg_bytes(vm, args[2], "replace")?
+        let count: i64 = if args.len() == 4 { py_index(vm, args[3])? } else { -1 }
+        if count == 0 { return bs_result(mut vm, is_ba, bs.clone()) }
+        let out: Vec<u8> = Vec.new()
+        let mut_pos: u64 = 0
+        let done: i64 = 0
+        let going = true
+        while going {
+            if count >= 0 && done >= count {
+                for i in mut_pos..bs.len() { out.push_byte(bs[i]) }
+                going = false
+            } else if old.len() == 0 {
+                // insert new between every byte
+                let mut_left = count
+                for c in new { out.push_byte(c) }
+                if mut_left > 0 { mut_left -= 1 }
+                for i in 0..bs.len() {
+                    out.push_byte(bs[i])
+                    if mut_left != 0 {
+                        for c in new { out.push_byte(c) }
+                        if mut_left > 0 { mut_left -= 1 }
+                    }
+                }
+                going = false
+            } else {
+                match bfind(bs, old, mut_pos, bs.len()) {
+                    .Some(pos) => {
+                        for i in mut_pos..pos { out.push_byte(bs[i]) }
+                        for c in new { out.push_byte(c) }
+                        mut_pos = pos + old.len()
+                        done = done + 1
+                    }
+                    .None => {
+                        for i in mut_pos..bs.len() { out.push_byte(bs[i]) }
+                        going = false
+                    }
+                }
+            }
+        }
+        return bs_result(mut vm, is_ba, move out)
+    }
+    if b is .BytesFind || b is .BytesRfind || b is .BytesIndex || b is .BytesCount {
+        need_count("find", args, 2, 4)?
+        let needle = bs_arg_bytes(vm, args[1], "find")?
+        let (st, en) = bresolve_range(vm, args, 2, bs.len())?
+        if b is .BytesCount {
+            let cnt: i64 = 0
+            if needle.len() == 0 { return .Int((en - st + 1).to_i64()) }
+            let mut_pos = st
+            let going = true
+            while going && mut_pos <= en {
+                match bfind(bs, needle, mut_pos, en) {
+                    .Some(pos) => { cnt += 1; mut_pos = pos + needle.len() }
+                    .None => going = false
+                }
+            }
+            return .Int(cnt)
+        }
+        let found: Option<u64> = if b is .BytesFind || b is .BytesIndex { bfind(bs, needle, st, en) } else { brfind(bs, needle, st, en) }
+        match found {
+            .Some(pos) => .Int(pos.to_i64()),
+            .None => {
+                if b is .BytesIndex { fail make_err(CLS_VALUE_ERROR, "subsection not found") }
+                .Int(-1)
+            }
+        }
+    } else if b is .BytesStartswith || b is .BytesEndswith {
+        need_count("startswith", args, 2, 4)?
+        let (st, en) = bresolve_range(vm, args, 2, bs.len())?
+        let piece = bs_slice(bs, st, en)
+        let mut_ok = false
+        if byteslike_id(vm, args[1]) is .Some(pid) {
+            let pre = bs_content(vm, pid)
+            mut_ok = bs_startend(piece, pre, b is .BytesStartswith)
+        } else if args[1] is .Tuple(tid) {
+            let items = vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
+            for it in items {
+                if byteslike_id(vm, it) is .Some(pid) {
+                    let pre = bs_content(vm, pid)
+                    if bs_startend(piece, pre, b is .BytesStartswith) { mut_ok = true }
+                }
+            }
+        }
+        .Bool(mut_ok)
+    } else if b is .BytesIsdigit || b is .BytesIsalpha || b is .BytesIsspace {
+        if bs.len() == 0 { return .Bool(false) }
+        for i in 0..bs.len() {
+            let c = bs[i]
+            let ok = if b is .BytesIsdigit { c >= '0' && c <= '9' }
+                else if b is .BytesIsalpha { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+                else { bs_isspace_byte(c) }
+            if !ok { return .Bool(false) }
+        }
+        .Bool(true)
+    } else if b is .BytesIslower || b is .BytesIsupper {
+        let want_upper = b is .BytesIsupper
+        let has_cased = false
+        for i in 0..bs.len() {
+            let c = bs[i]
+            let is_lo = c >= 'a' && c <= 'z'
+            let is_up = c >= 'A' && c <= 'Z'
+            if is_lo || is_up {
+                has_cased = true
+                if want_upper && is_lo { return .Bool(false) }
+                if !want_upper && is_up { return .Bool(false) }
+            }
+        }
+        .Bool(has_cased)
+    } else if b is .BytesCenter || b is .BytesLjust || b is .BytesRjust || b is .BytesZfill {
+        need_count("pad", args, 2, 3)?
+        let width = py_index(vm, args[1])?
+        if width <= bs.len().to_i64() { return bs_result(mut vm, is_ba, bs.clone()) }
+        let w = width.to_u64()
+        if b is .BytesZfill {
+            let sign: u64 = if bs.len() > 0 && (bs[0] == '+' || bs[0] == '-') { 1 } else { 0 }
+            let out: Vec<u8> = Vec.new()
+            if sign == 1 { out.push_byte(bs[0]) }
+            for _ in 0..w - bs.len() { out.push_byte('0') }
+            for i in sign..bs.len() { out.push_byte(bs[i]) }
+            return bs_result(mut vm, is_ba, move out)
+        }
+        let fill: u8 = if args.len() == 3 { bs_arg_byte(vm, args[2], "pad")? } else { ' ' }
+        let pad = w - bs.len()
+        let out: Vec<u8> = Vec.new()
+        if b is .BytesLjust {
+            for c in bs { out.push_byte(c) }
+            for _ in 0..pad { out.push_byte(fill) }
+        } else if b is .BytesRjust {
+            for _ in 0..pad { out.push_byte(fill) }
+            for c in bs { out.push_byte(c) }
+        } else {
+            let left = pad / 2 + (pad % 2) * (w % 2)
+            let right = pad - left
+            for _ in 0..left { out.push_byte(fill) }
+            for c in bs { out.push_byte(c) }
+            for _ in 0..right { out.push_byte(fill) }
+        }
+        bs_result(mut vm, is_ba, move out)
+    } else if b is .BytesPartition {
+        need_count("partition", args, 2, 2)?
+        let sep = bs_arg_bytes(vm, args[1], "partition")?
+        if sep.len() == 0 { fail make_err(CLS_VALUE_ERROR, "empty separator") }
+        match bfind(bs, sep, 0, bs.len()) {
+            .Some(pos) => {
+                let parts: Vec<Value> = [bs_result(mut vm, is_ba, bs_slice(bs, 0, pos)), bs_result(mut vm, is_ba, sep.clone()), bs_result(mut vm, is_ba, bs_slice(bs, pos + sep.len(), bs.len()))]
+                new_tuple(mut vm, move parts)
+            }
+            .None => {
+                let parts: Vec<Value> = [bs_result(mut vm, is_ba, bs.clone()), bs_result(mut vm, is_ba, Vec.new()), bs_result(mut vm, is_ba, Vec.new())]
+                new_tuple(mut vm, move parts)
+            }
+        }
+    } else if b is .BytesRemoveprefix || b is .BytesRemovesuffix {
+        need_count("removeprefix", args, 2, 2)?
+        let aff = bs_arg_bytes(vm, args[1], "removeprefix")?
+        if b is .BytesRemoveprefix {
+            if bs.len() >= aff.len() && bs_slice(bs, 0, aff.len()) == aff {
+                return bs_result(mut vm, is_ba, bs_slice(bs, aff.len(), bs.len()))
+            }
+        } else {
+            if aff.len() > 0 && bs.len() >= aff.len() && bs_slice(bs, bs.len() - aff.len(), bs.len()) == aff {
+                return bs_result(mut vm, is_ba, bs_slice(bs, 0, bs.len() - aff.len()))
+            }
+        }
+        bs_result(mut vm, is_ba, bs.clone())
+    } else if b is .BytesHex {
+        let out: str = ""
+        for i in 0..bs.len() {
+            let c = bs[i]
+            push_hex_digit(mut out, c / 16)
+            push_hex_digit(mut out, c % 16)
+        }
+        new_str(mut vm, out)
+    } else {
+        fail make_err(CLS_RUNTIME_ERROR, "bytes method not implemented")
+    }
+}
+
+fn bs_slice(bs: [u8], a: u64, b: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.new()
+    let mut_i = a
+    while mut_i < b && mut_i < bs.len() {
+        out.push_byte(bs[mut_i])
+        mut_i += 1
+    }
+    out
+}
+
+fn bs_isspace_byte(c: u8) -> bool {
+    c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 11 || c == 12
+}
+
+fn bs_strip_match(c: u8, chars: [u8], use_chars: bool) -> bool {
+    if !use_chars { return bs_isspace_byte(c) }
+    for x in chars { if x == c { return true } }
+    false
+}
+
+fn bs_startend(piece: [u8], affix: [u8], is_start: bool) -> bool {
+    if affix.len() > piece.len() { return false }
+    if is_start {
+        for i in 0..affix.len() { if piece[i] != affix[i] { return false } }
+        true
+    } else {
+        let off = piece.len() - affix.len()
+        for i in 0..affix.len() { if piece[off + i] != affix[i] { return false } }
+        true
+    }
+}
+
+/// Encodes `s` to bytes with encoding/errors support (utf-8, ascii, latin-1).
+pub fn encode_str_to_bytes(vm: Vm, s: str, encoding: str, errors: str) -> Vec<u8> fails { PyErr } {
+    let enc = lower_str_ascii(encoding)
+    let mut_e = lower_str_ascii(errors)
+    if mut_e.len() == 0 { mut_e = "strict" }
+    let out: Vec<u8> = Vec.new()
+    if enc == "utf-8" || enc == "utf8" || enc == "utf_8" || enc == "ascii" || enc == "us-ascii" {
+        let is_ascii = enc != "utf-8" && enc != "utf8" && enc != "utf_8"
+        let i: u64 = 0
+        while i < s.len() {
+            let b = s.byte(i)
+            if is_ascii && b >= 128 {
+                if mut_e == "ignore" { i += 1; continue }
+                if mut_e == "replace" { out.push_byte('?'); i += 1; continue }
+                fail make_err(CLS_UNICODE_ENCODE_ERROR, "'ascii' codec can't encode character")
+            }
+            out.push_byte(b)
+            i += 1
+        }
+        return out
+    }
+    if enc == "latin-1" || enc == "latin1" || enc == "iso-8859-1" {
+        let i: u64 = 0
+        while i < s.len() {
+            let cp = utf8_decode_at(s, i) ?? 0xFFFD
+            let w = utf8_width_of(cp)
+            if cp > 255 {
+                if mut_e == "ignore" { i += w; continue }
+                if mut_e == "replace" { out.push_byte('?'); i += w; continue }
+                fail make_err(CLS_UNICODE_ENCODE_ERROR, "'latin-1' codec can't encode character")
+            }
+            out.push_byte(cp.to_u8())
+            i += w
+        }
+        return out
+    }
+    fail make_err(CLS_LOOKUP_ERROR, "unknown encoding: ${encoding}")
+}
+
+fn lower_str_ascii(s: str) -> str {
+    let out: str = ""
+    let _ = out
+    let lower: str = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        lower.push_scalar(if c >= 'A' && c <= 'Z' { (c + 32).to_u32() } else { c.to_u32() })
+    }
+    lower
+}
+
+pub fn bytes_decode_impl(mut vm: Vm, args: Vec<Value>) -> Value fails { PyErr } {
+    let bid = bs_self_id(vm, args)?
+    let bs = bs_content(vm, bid)
+    let enc: str = if args.len() > 1 { match args[1] { .Str(sid) => lower_str_ascii(str_content(vm, sid)), _ => fail make_err(CLS_TYPE_ERROR, "decode() argument 'encoding' must be str") } } else { "utf-8" }
+    let mut_e: str = if args.len() > 2 { match args[2] { .Str(sid) => lower_str_ascii(str_content(vm, sid)), _ => fail make_err(CLS_TYPE_ERROR, "decode() argument 'errors' must be str") } } else { "strict" }
+    if mut_e.len() == 0 { mut_e = "strict" }
+    if enc == "utf-8" || enc == "utf8" || enc == "utf_8" {
+        let ok: Option<str> = try {
+            let t = std.text.from_utf8_slice(bs)?
+            Option.Some(t)
+        } catch {
+            _ => Option.None
+        }
+        match ok {
+            .Some(t) => return new_str(mut vm, t),
+            .None => {
+                if mut_e == "replace" { return new_str(mut vm, std.text.from_utf8_lossy(bs)) }
+                if mut_e == "ignore" {
+                    let lossy = std.text.from_utf8_lossy(bs)
+                    let out: str = ""
+                    let mut_i: u64 = 0
+                    while mut_i < lossy.len() {
+                        let cp = utf8_decode_at(lossy, mut_i) ?? 0xFFFD
+                        let w = utf8_width_of(cp)
+                        if cp != 0xFFFD { out.push_scalar(cp) }
+                        mut_i += w
+                    }
+                    return new_str(mut vm, out)
+                }
+                fail make_err(CLS_UNICODE_DECODE_ERROR, "'utf-8' codec can't decode bytes")
+            }
+        }
+    }
+    if enc == "ascii" || enc == "us-ascii" {
+        let out: str = ""
+        for i in 0..bs.len() {
+            let b = bs[i]
+            if b >= 128 {
+                if mut_e == "replace" { out.push_scalar(0xFFFD); continue }
+                if mut_e == "ignore" { continue }
+                fail make_err(CLS_UNICODE_DECODE_ERROR, "'ascii' codec can't decode byte")
+            }
+            out.push_scalar(b.to_u32())
+        }
+        return new_str(mut vm, out)
+    }
+    if enc == "latin-1" || enc == "latin1" || enc == "iso-8859-1" {
+        let out: str = ""
+        for i in 0..bs.len() { out.push_scalar(bs[i].to_u32()) }
+        return new_str(mut vm, out)
+    }
+    fail make_err(CLS_LOOKUP_ERROR, "unknown encoding: ${enc}")
+}

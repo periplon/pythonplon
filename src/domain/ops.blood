@@ -155,6 +155,7 @@ pub fn py_len(prog: Program, mut vm: Vm, v: Value) -> u64 fails { PyErr } {
         .Set(id) => vm.sets[id.to_u64()].len(),
         .Range(id) => range_len(vm.ranges[id.to_u64()]),
         .Instance(_) => {
+            if bytearray_id(vm, v) is .Some(bid) { return (vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()).len() }
             if frozenset_id(vm, v) is .Some(fsid) { return vm.sets[fsid.to_u64()].len() }
             if v is .Instance(iid) {
                 let vcls = vm.instances[iid.to_u64()].class
@@ -179,6 +180,7 @@ pub fn truthy(prog: Program, mut vm: Vm, v: Value) -> bool fails { PyErr } {
         .Bool(b) => b,
         .Int(n) => n != 0,
         .Big(_) => true,
+        .Range(id) => range_len(vm.ranges[id.to_u64()]) > 0,
         .Float(x) => x != 0.0,
         .Str(id) => str_content(vm, id).len() > 0,
         .Bytes(id) => (vm.bytes_objs.get_cloned(id.to_u64()) ?? Vec.new()).len() > 0,
@@ -187,6 +189,7 @@ pub fn truthy(prog: Program, mut vm: Vm, v: Value) -> bool fails { PyErr } {
         .Dict(id) => (vm.dicts.get_cloned(id.to_u64()) ?? Vec.new()).len() > 0,
         .Set(id) => (vm.sets.get_cloned(id.to_u64()) ?? Vec.new()).len() > 0,
         .Instance(_) => {
+            if bytearray_id(vm, v) is .Some(bid) { return (vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()).len() > 0 }
             if frozenset_id(vm, v) is .Some(fsid) { return vm.sets[fsid.to_u64()].len() > 0 }
             if get_dunder(mut vm, v, "__bool__") is .Some(m) {
                 let r = call_value(prog, mut vm, m, [], [])?
@@ -207,6 +210,25 @@ pub fn truthy(prog: Program, mut vm: Vm, v: Value) -> bool fails { PyErr } {
 // ---- equality and ordering -----------------------------------------------
 
 pub fn py_eq(prog: Program, mut vm: Vm, a: Value, b: Value) -> bool fails { PyErr } {
+    let bla = byteslike_id(vm, a)
+    let blb = byteslike_id(vm, b)
+    if bla is .Some(xa) && blb is .Some(xb) { return bytes_equal(vm, xa, xb) }
+    if a is .Range(ra) && b is .Range(rb) {
+        let x = vm.ranges[ra.to_u64()]
+        let y = vm.ranges[rb.to_u64()]
+        let la = range_len(x)
+        let lb = range_len(y)
+        if la != lb { return false }
+        if la == 0 { return true }
+        if x.start != y.start { return false }
+        if la == 1 { return true }
+        return x.step == y.step
+    }
+    if a is .Slice(sa) && b is .Slice(sb) {
+        let x = vm.slices[sa.to_u64()]
+        let y = vm.slices[sb.to_u64()]
+        return py_eq(prog, mut vm, x.lower, y.lower)? && py_eq(prog, mut vm, x.upper, y.upper)? && py_eq(prog, mut vm, x.step, y.step)?
+    }
     let sla = setlike_id(vm, a)
     let slb = setlike_id(vm, b)
     if sla is .Some(xa) && slb is .Some(xb) {
@@ -362,6 +384,15 @@ pub fn py_order(prog: Program, mut vm: Vm, a: Value, b: Value, opname: str) -> i
     if sla is .Some(xa) && slb is .Some(xb) {
         return set_order(prog, mut vm, xa, xb, opname)?
     }
+    let bla = byteslike_id(vm, a)
+    let blb = byteslike_id(vm, b)
+    if bla is .Some(xa) && blb is .Some(xb) { return bytes_order(vm, xa, xb) }
+    if a is .Instance(_) || b is .Instance(_) {
+        if a is .Instance(_) && b is .Instance(_) && a is .Instance(ia) && b is .Instance(ib) && ia == ib { return 0 }
+        if rich_cmp(prog, mut vm, .Lt, a, b)? { return -1 }
+        if rich_cmp(prog, mut vm, .Lt, b, a)? { return 1 }
+        return 0
+    }
     if is_numlike(a) && is_numlike(b) {
         if a is .Float(_) || b is .Float(_) || a is .Big(_) || b is .Big(_) {
             if !(a is .Float(_)) && !(b is .Float(_)) {
@@ -394,8 +425,6 @@ pub fn py_order(prog: Program, mut vm: Vm, a: Value, b: Value, opname: str) -> i
         (.List(x), .List(y)) => seq_order_lists(prog, mut vm, x, y, opname)?,
         (.Tuple(x), .Tuple(y)) => seq_order_tuples(prog, mut vm, x, y, opname)?,
         (.Set(x), .Set(y)) => set_order(prog, mut vm, x, y, opname)?,
-        (.Instance(_), _) => instance_order(prog, mut vm, a, b, opname)?,
-        (_, .Instance(_)) => instance_order(prog, mut vm, b, a, opname)?,
         _ => {
             if py_eq(prog, mut vm, a, b)? {
                 let same_kind = match (a, b) {
@@ -499,6 +528,71 @@ fn bool_order(prog: Program, mut vm: Vm, r: Value, opname: str, a: Value, b: Val
     return -1
 }
 
+fn rich_method_name(op: CmpOp) -> str {
+    match op {
+        .Lt => "__lt__"
+        .Le => "__le__"
+        .Gt => "__gt__"
+        .Ge => "__ge__"
+        .Eq => "__eq__"
+        .Ne => "__ne__"
+        _ => ""
+    }
+}
+
+fn rich_reflected_name(op: CmpOp) -> str {
+    match op {
+        .Lt => "__gt__"
+        .Le => "__ge__"
+        .Gt => "__lt__"
+        .Ge => "__le__"
+        _ => ""
+    }
+}
+
+fn rich_symbol(op: CmpOp) -> str {
+    match op {
+        .Lt => "<"
+        .Le => "<="
+        .Gt => ">"
+        .Ge => ">="
+        .Eq => "=="
+        .Ne => "!="
+        _ => ""
+    }
+}
+
+/// Rich comparison for ordering operators, honouring custom dunder methods.
+pub fn rich_cmp(prog: Program, mut vm: Vm, op: CmpOp, a: Value, b: Value) -> bool fails { PyErr } {
+    let a_is_frozen = frozenset_id(vm, a) is .Some(_)
+    let b_is_frozen = frozenset_id(vm, b) is .Some(_)
+    let a_custom = a is .Instance(_) && !a_is_frozen
+    let b_custom = b is .Instance(_) && !b_is_frozen
+    if a_custom {
+        if get_dunder(mut vm, a, rich_method_name(op)) is .Some(m) {
+            let r = call_value(prog, mut vm, m, [b], Vec.new())?
+            if !(r is .NotImplemented) { return truthy(prog, mut vm, r)? }
+        }
+    }
+    if b_custom {
+        if get_dunder(mut vm, b, rich_reflected_name(op)) is .Some(m) {
+            let r = call_value(prog, mut vm, m, [a], Vec.new())?
+            if !(r is .NotImplemented) { return truthy(prog, mut vm, r)? }
+        }
+    }
+    if a_custom || b_custom {
+        fail make_err(CLS_TYPE_ERROR, "'${rich_symbol(op)}' not supported between instances of '${type_name(vm, a)}' and '${type_name(vm, b)}'")
+    }
+    let ordv = py_order(prog, mut vm, a, b, rich_symbol(op))?
+    match op {
+        .Lt => ordv < 0
+        .Le => ordv <= 0
+        .Gt => ordv > 0
+        .Ge => ordv >= 0
+        _ => false
+    }
+}
+
 pub fn compare_op(prog: Program, mut vm: Vm, op: CmpOp, a: Value, b: Value) -> bool fails { PyErr } {
     match op {
         .Eq => py_eq(prog, mut vm, a, b)?,
@@ -507,10 +601,10 @@ pub fn compare_op(prog: Program, mut vm: Vm, op: CmpOp, a: Value, b: Value) -> b
         .IsNot => !values_identical(a, b),
         .In => py_contains(prog, mut vm, b, a)?,
         .NotIn => !py_contains(prog, mut vm, b, a)?,
-        .Lt => py_order(prog, mut vm, a, b, "<")? < 0,
-        .Le => py_order(prog, mut vm, a, b, "<=")? <= 0,
-        .Gt => py_order(prog, mut vm, a, b, ">")? > 0,
-        .Ge => py_order(prog, mut vm, a, b, ">=")? >= 0,
+        .Lt => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Lt, a, b)? } else { py_order(prog, mut vm, a, b, "<")? < 0 },
+        .Le => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Le, a, b)? } else { py_order(prog, mut vm, a, b, "<=")? <= 0 },
+        .Gt => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Gt, a, b)? } else { py_order(prog, mut vm, a, b, ">")? > 0 },
+        .Ge => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Ge, a, b)? } else { py_order(prog, mut vm, a, b, ">=")? >= 0 },
     }
 }
 
@@ -537,6 +631,7 @@ pub fn values_identical(a: Value, b: Value) -> bool {
         (.Slice(x), .Slice(y)) => x == y,
         (.Range(x), .Range(y)) => x == y,
         (.Super(x), .Super(y)) => x == y,
+        (.Unbound, .Unbound) => true,
         (.NotImplemented, .NotImplemented) => true,
         (.Ellipsis, .Ellipsis) => true,
         _ => false,
@@ -596,6 +691,18 @@ pub fn py_contains(prog: Program, mut vm: Vm, container: Value, item: Value) -> 
             fail make_err(CLS_TYPE_ERROR, "a bytes-like object is required, not '${type_name(vm, item)}'")
         }
         .Instance(_) => {
+            if bytearray_id(vm, container) is .Some(bid) {
+                let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+                if item is .Int(n) && n >= 0 && n <= 255 {
+                    for b in bs { if (b.to_i64() == n) { return true } }
+                    return false
+                }
+                if byteslike_id(vm, item) is .Some(sub) {
+                    let needle = vm.bytes_objs.get_cloned(sub.to_u64()) ?? Vec.new()
+                    return bytes_contains(bs, needle)
+                }
+                fail make_err(CLS_TYPE_ERROR, "a bytes-like object is required, not '${type_name(vm, item)}'")
+            }
             if frozenset_id(vm, container) is .Some(fsid) {
                 let items = vm.sets.get_cloned(fsid.to_u64()) ?? Vec.new()
                 for x in items { if py_eq(prog, mut vm, x, item)? { return true } }
@@ -671,7 +778,7 @@ fn num_bin_err(opname: str, a: Value, b: Value, vm: Vm) -> PyErr {
 
 pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value fails { PyErr } {
     // Instance dunders first (they may override anything); numeric fast paths after.
-    if a is .Instance(_) {
+    if a is .Instance(_) && frozenset_id(vm, a) is .None && bytearray_id(vm, a) is .None {
         let dunder = dunder_bin_name(op)
         if get_dunder(mut vm, a, dunder) is .Some(m) {
             let r = call_value(prog, mut vm, m, [b], [])?
@@ -686,7 +793,7 @@ pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value
         }
         fail num_bin_err(dunder_symbol(op), a, b, vm)
     }
-    if b is .Instance(_) {
+    if b is .Instance(_) && frozenset_id(vm, b) is .None && bytearray_id(vm, b) is .None {
         let rd = dunder_reflected_name(op)
         if get_dunder(mut vm, b, rd) is .Some(m) {
             let r = call_value(prog, mut vm, m, [a], [])?
@@ -705,10 +812,14 @@ pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value
                 s.push(t)
                 return new_str(mut vm, s)
             }
-            if a is .Bytes(x) && b is .Bytes(y) {
+            if a is .Str(_) {
+                fail make_err(CLS_TYPE_ERROR, "can only concatenate str (not \"${type_name(vm, b)}\") to str")
+            }
+            if byteslike_id(vm, a) is .Some(x) && byteslike_id(vm, b) is .Some(y) {
                 let mut_b = vm.bytes_objs.get_cloned(x.to_u64()) ?? Vec.new()
                 let bs = vm.bytes_objs.get_cloned(y.to_u64()) ?? Vec.new()
                 for c in bs { mut_b.push_byte(c) }
+                if a is .Instance(_) { return new_bytearray(mut vm, move mut_b) }
                 return new_bytes(mut vm, move mut_b)
             }
             if a is .List(x) && b is .List(y) {
@@ -731,8 +842,8 @@ pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value
             if (b is .List(_)) && is_intlike(a) { return list_repeat(mut vm, b, as_int(a) ?? 0) }
             if (a is .Tuple(_)) && is_intlike(b) { return tuple_repeat(mut vm, a, as_int(b) ?? 0) }
             if (b is .Tuple(_)) && is_intlike(a) { return tuple_repeat(mut vm, b, as_int(a) ?? 0) }
-            if (a is .Bytes(_)) && is_intlike(b) { return bytes_repeat(mut vm, a, as_int(b) ?? 0) }
-            if (b is .Bytes(_)) && is_intlike(a) { return bytes_repeat(mut vm, b, as_int(a) ?? 0) }
+            if byteslike_id(vm, a) is .Some(_) && is_intlike(b) { return bytes_repeat(mut vm, a, as_int(b) ?? 0) }
+            if byteslike_id(vm, b) is .Some(_) && is_intlike(a) { return bytes_repeat(mut vm, b, as_int(a) ?? 0) }
         }
         .Mod => {
             if a is .Str(_) {
@@ -862,13 +973,17 @@ fn tuple_repeat(mut vm: Vm, lval: Value, n: i64) -> Value {
 }
 
 fn bytes_repeat(mut vm: Vm, lval: Value, n: i64) -> Value {
-    let items = if lval is .Bytes(id) { vm.bytes_objs.get_cloned(id.to_u64()) ?? Vec.new() } else { Vec.new() }
+    let items = match byteslike_id(vm, lval) {
+        .Some(id) => vm.bytes_objs.get_cloned(id.to_u64()) ?? Vec.new(),
+        .None => Vec.new(),
+    }
     let out: Vec<u8> = Vec.new()
     if n > 0 {
         for _ in 0..n.to_u64() {
             for x in items { out.push_byte(x) }
         }
     }
+    if lval is .Instance(_) { return new_bytearray(mut vm, move out) }
     new_bytes(mut vm, move out)
 }
 
@@ -996,7 +1111,8 @@ fn float_bin(prog: Program, mut vm: Vm, op: BinOp, x: f64, y: f64) -> Value fail
         }
         .Pow => {
             if x < 0.0 && std.f64.is_finite(y) && y != std.f64.floor(y) {
-                fail make_err(CLS_VALUE_ERROR, "negative number to a fractional power is not allowed")
+                // Python returns a complex number here; pythonplon has no complex type yet.
+                return .Float(std.f64.NAN)
             }
             .Float(std.f64.pow(x, y))
         }
@@ -1174,14 +1290,17 @@ pub fn py_hash(prog: Program, mut vm: Vm, v: Value) -> i64 fails { PyErr } {
             h.to_i64()
         }
         .Instance(_) => {
+            if bytearray_id(vm, v) is .Some(_) { fail make_err(CLS_TYPE_ERROR, "unhashable type: 'bytearray'") }
             if frozenset_id(vm, v) is .Some(fsid) {
                 let items = vm.sets.get_cloned(fsid.to_u64()) ?? Vec.new()
-                let h: u64 = 0x345678
+                let h: u64 = 0
                 for x in items {
                     let hx = py_hash(prog, mut vm, x)?.to_u64()
-                    h = (h ^ hx).wrapping_mul(1000003)
+                    let mixed = (hx ^ (hx >> 32)).wrapping_mul(0x9E3779B97F4A7C15)
+                    h = h.wrapping_add(mixed)
                 }
-                return h.to_i64()
+                let hf = (h ^ (h >> 32)).wrapping_mul(0xC2B2AE3D27D4EB4F)
+                return hf.to_i64()
             }
             if get_dunder(mut vm, v, "__hash__") is .Some(m) {
                 let r = call_value(prog, mut vm, m, [], [])?
