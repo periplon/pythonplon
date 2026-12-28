@@ -148,7 +148,7 @@ Requires Blood 0.0.25 (or compatible) and Clang 16+.
 ```sh
 blood test                      # Blood unit tests (55 tests across lexer/parser/embedding/demo/language)
 blood check                     # type/ownership/failure checking
-blood lint                      # 0 errors
+blood lint                      # 0 errors, 0 warnings
 blood build pythonplon.cli.main -o ./pythonplon
 python3 tests/tools/oracle.py --bin ./pythonplon      # differential conformance vs CPython 3.9
 python3 tests/tools/cpython_tests.py --bin ./pythonplon # CPython v3.9.6 test subset

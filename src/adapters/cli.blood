@@ -24,10 +24,16 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
         while ai < raw.len() {
             let a = raw[ai]
             if accept_flags && a == "--max-steps" && ai + 1 < raw.len() {
-                max_steps = std.num.parse_u64(raw[ai + 1]) catch { _ => 0 }
+                max_steps = std.num.parse_u64(raw[ai + 1]) catch {
+                    std.Malformed { .. } => 0
+                    std.Overflow { .. } => 0
+                }
                 ai += 2
             } else if accept_flags && a == "--timeout-ms" && ai + 1 < raw.len() {
-                timeout_ms = std.num.parse_u64(raw[ai + 1]) catch { _ => 0 }
+                timeout_ms = std.num.parse_u64(raw[ai + 1]) catch {
+                    std.Malformed { .. } => 0
+                    std.Overflow { .. } => 0
+                }
                 ai += 2
             } else {
                 filtered.push(a.clone())
@@ -75,7 +81,7 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
             roots_c = module_roots("")
         }
         let cargs: Vec<str> = Vec.new()
-        cargs.push("-c".clone())
+        cargs.push("-c")
         for ci in 1..args.len() {
             if ci > 1 { cargs.push(args[ci].clone()) }
         }

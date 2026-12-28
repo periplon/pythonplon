@@ -108,7 +108,7 @@ pub fn host_net_accept_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwa
         let cfd = std.sys.Net.accept_nonblocking(lfd)?
         Option.Some(std.os.into_raw(cfd))
     } catch {
-        _ => Option.None
+        std.sys.IoError { .. } => Option.None
     }
     let _ = std.os.into_raw(lfd)
     match res {
@@ -134,15 +134,15 @@ pub fn host_net_recv_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwarg
     let raw = net_arg_int(mut vm, args, 0, "net_recv_nonblock")?.to_i32()
     let want = net_arg_int(mut vm, args, 1, "net_recv_nonblock")?.to_u64()
     let fd = std.os.from_raw(raw)
-    std.sys.Net.set_nonblocking(fd, true) catch { _ => {} }
+    std.sys.Net.set_nonblocking(fd, true) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
     let buf = std.bytes.Bytes.with_capacity(want)
     let res: Option<u64> = try {
         let got = std.sys.Net.recv_upto(fd, mut buf, want)?
         Option.Some(got)
     } catch {
-        _ => Option.None
+        std.sys.IoError { .. } => Option.None
     }
-    std.sys.Net.set_nonblocking(fd, false) catch { _ => {} }
+    std.sys.Net.set_nonblocking(fd, false) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
     let _ = std.os.into_raw(fd)
     match res {
         .None => Value.None,

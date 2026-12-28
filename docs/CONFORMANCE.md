@@ -10,9 +10,8 @@ blood test
 ```
 Covers lexer (15 tests), parser (17 tests), embedding/application API (including generator and
 contextlib programs), the embedding demo, and later language/async/complex/host-FS tests (55
-total). `blood check` passes; `blood lint` reports **0 errors** (32 warnings and 115 stylistic
-advice items, mostly `silent_catch` on defensive cleanup paths, `unmarked_copy` on plain data
-structs, and `bool_param_flag` on internal helpers).
+total). `blood check` passes; `blood lint` reports **0 errors, 0 warnings** (115 stylistic advice
+items, mostly `unmarked_copy` on plain data structs and `bool_param_flag` on internal helpers).
 
 ## 2. Differential conformance against CPython 3.9.6
 

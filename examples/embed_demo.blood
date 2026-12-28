@@ -14,6 +14,12 @@ total = price * (1 + tax_rate)
 print(f"{label}: {total:.2f}")
 last_total = total
 """
+    // String convenience entry points for hosts that keep Python source in memory:
+    // unlimited, step/time-limited and wall-clock-seeded execution.
+    let quick = pythonplon.app.run_string("answer = 40 + 2\n")
+    let limited = pythonplon.app.run_string_with_limits("sum(range(100))\n", 10000, 1000)
+    let clocked = pythonplon.app.run_string_with_wall_clock("now = 0\n", 1700000000000000000)
+    if !(quick.exit_code == 0 && limited.exit_code == 0 && clocked.exit_code == 0) { return 1 }
     let r = pythonplon.app.run_embedded(source, bindings)
     if r.outcome.stdout.len() > 0 { std.sys.Stdio.write_out(r.outcome.stdout)? }
     if r.outcome.stderr.len() > 0 { std.sys.Stdio.write_out(r.outcome.stderr)? }

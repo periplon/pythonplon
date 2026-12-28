@@ -28,7 +28,7 @@ fn python_thread_entry(move job: HostThreadJob) -> u64 needs {std.sys.Fs, std.sy
             let v = call_value(job.prog, mut vm, target, move call_args, Vec.new())?
             Option.Some(v)
         } catch {
-            _ => Option.None
+            PyErr { .. } => Option.None
         }
         let _ = r
     }

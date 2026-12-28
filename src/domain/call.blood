@@ -102,7 +102,7 @@ pub fn call_function_fast(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Va
     let env: u32 = 0
     let can_recycle = vm.funcs[fid.to_u64()].frame_safe
     if can_recycle && vm.free_envs.len() > 0 {
-        env = vm.free_envs.pop() catch { _ => vm.envs.len().to_u32() }
+        env = vm.free_envs.pop() catch { std.NotFound { .. } => vm.envs.len().to_u32() }
         vm.envs[env.to_u64()].vars.clear()
     } else {
         env = vm.envs.len().to_u32()

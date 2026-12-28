@@ -103,7 +103,7 @@ pub fn load_module_tree(mut prog: pythonplon.domain.Program, roots: Vec<str>) ne
             let sh_body_opt: Option<pythonplon.domain.Block> = try {
                 .Some(pythonplon.domain.parse_into(mut prog, shinfo.1, "<shim:${name}>")?)
             } catch {
-                _ => .None
+                pythonplon.domain.PyErr { .. } => .None
             }
             if sh_body_opt is .Some(sh_body) {
                 let _ = pythonplon.domain.program_add_module(mut prog, name.clone(), "<shim:${name}>", shinfo.0, sh_body)
@@ -127,11 +127,14 @@ pub fn load_module_tree(mut prog: pythonplon.domain.Program, roots: Vec<str>) ne
         let .Some(f) = found else { continue }
         let path = f.0
         let is_pkg = f.1
-        let src = std.sys.Fs.read_text(path) catch { _ => continue }
+        let src = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { .. } => continue
+            std.Malformed { .. } => continue
+        }
         let parsed: Option<pythonplon.domain.Block> = try {
             .Some(pythonplon.domain.parse_into(mut prog, src, path)?)
         } catch {
-            _ => .None
+            pythonplon.domain.PyErr { .. } => .None
         }
         let .Some(body) = parsed else { continue }
         let _ = pythonplon.domain.program_add_module(mut prog, name.clone(), path, is_pkg, body)

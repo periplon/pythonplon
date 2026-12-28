@@ -260,7 +260,7 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs {std.s
                     for pair in pairs { env_define(mut vm, env, pair.0, pair.1) }
                 } else {
                     let sym = vm_intern(mut vm, nm.clone())
-                    let v = from_import_attr(prog, mut vm, m, modname.clone(), nm, level, pkg.clone())?
+                    let v = from_import_attr(prog, mut vm, m, modname, nm, level, pkg)?
                     let bind_sym = if alias.asname != NO_ID { alias.asname } else { sym }
                     env_define(mut vm, env, bind_sym, v)
                 }
@@ -635,7 +635,7 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
             mut_resolved.push(bid)
         } else if bv is .Instance(_) && get_dunder(mut vm, bv, "__mro_entries__") is .Some(m) {
             mut_used_mro = true
-            let entries_v = call_value(prog, mut vm, m, [raw_bases_tuple.clone()], Vec.new())?
+            let entries_v = call_value(prog, mut vm, m, [raw_bases_tuple], Vec.new())?
             let entries = collect_iter(prog, mut vm, entries_v)?
             for ev in entries {
                 if ev is .Class(eid) { mut_resolved.push(eid) }
@@ -2520,7 +2520,7 @@ fn fast_call1(prog: Program, mut vm: Vm, callee: Value, a0: Value) -> Option<Val
                 let parsed: Option<f64> = try {
                     .Some(std.num.parse_f64(vm.strings[sid.to_u64()])?)
                 } catch {
-                    _ => .None
+                    std.Malformed { .. } => .None
                 }
                 if parsed is .Some(x) { return .Some(.Float(x)) }
             }

@@ -67,7 +67,7 @@ pub fn host_fs_exists(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     let ok: bool = try {
         std.sys.Fs.exists(path)?
     } catch {
-        _ => false
+        std.sys.IoError { .. } => false
     }
     .Bool(ok)
 }

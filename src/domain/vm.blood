@@ -533,7 +533,7 @@ pub fn vm_dispose(move vm: Vm) {
     let going = true
     while going {
         let maybe_h = std.sync.Shared.with_mutex(vm.thread_registry, |mut list| {
-            if list.len() > 0 { try { Option.Some(list.pop()?) } catch { _ => Option<std.sys.Thread<u64>>.None } } else { Option<std.sys.Thread<u64>>.None }
+            if list.len() > 0 { try { Option.Some(list.pop()?) } catch { std.NotFound { .. } => Option<std.sys.Thread<u64>>.None } } else { Option<std.sys.Thread<u64>>.None }
         })
         match maybe_h {
             .Some(h) => { let _ = std.sys.Thread.join(move h) }

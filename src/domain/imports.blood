@@ -120,7 +120,7 @@ pub fn register_shim_modules(mut prog: Program) {
         let parsed: Option<Block> = try {
             .Some(parse_into(mut prog, sh.2, "<shim:${sh.0}>")?)
         } catch {
-            _ => .None
+            PyErr { .. } => .None
         }
         if parsed is .Some(body) {
             let _ = program_add_module(mut prog, sh.0, "<shim:${sh.0}>", sh.1, body)
@@ -223,7 +223,7 @@ pub fn register_shim_module(mut prog: Program, name: str) {
             let parsed: Option<Block> = try {
                 .Some(parse_into(mut prog, sh.2, "<shim:${sh.0}>")?)
             } catch {
-                _ => .None
+                PyErr { .. } => .None
             }
             if parsed is .Some(body) {
                 let _ = program_add_module(mut prog, sh.0, "<shim:${sh.0}>", sh.1, body)

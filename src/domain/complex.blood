@@ -248,7 +248,7 @@ fn parse_cfloat(s: str) -> Option<f64> {
     let parsed: Option<f64> = try {
         .Some(std.num.parse_f64(t0)?)
     } catch {
-        _ => .None
+        std.Malformed { .. } => .None
     }
     parsed
 }

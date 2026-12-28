@@ -140,29 +140,21 @@ pub fn await_value_sync(prog: Program, mut vm: Vm, v: Value) -> Value needs {std
         }
         return Value.None
     }
-    if v is .Instance(iid) {
-        let dunder: Option<Value> = try {
-            .Some(lookup_class_attr(vm, inst_class(vm, iid.to_u64()), "__await__") ?? fail make_err(CLS_ATTRIBUTE_ERROR, "missing __await__"))
-        } catch {
-            _ => .None
-        }
-        if dunder is .Some(raw) {
-            // Look up through get_dunder for proper binding.
-            if get_dunder(mut vm, v, "__await__") is .Some(m) {
-                let itres = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
-                if itres is .Gen(gid2) {
-                    return drive_gen_sync(prog, mut vm, gid2)?
-                }
-                let it = py_iter(prog, mut vm, itres)?
-                let going = true
-                while going {
-                    match py_next(prog, mut vm, it)? {
-                        .Some(_) => {}
-                        .None => going = false
-                    }
-                }
-                return vm.last_stop_value
+    if v is .Instance(_) {
+        if get_dunder(mut vm, v, "__await__") is .Some(m) {
+            let itres = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+            if itres is .Gen(gid2) {
+                return drive_gen_sync(prog, mut vm, gid2)?
             }
+            let it = py_iter(prog, mut vm, itres)?
+            let going = true
+            while going {
+                match py_next(prog, mut vm, it)? {
+                    .Some(_) => {}
+                    .None => going = false
+                }
+            }
+            return vm.last_stop_value
         }
     }
     fail make_err(CLS_TYPE_ERROR, "object ${type_name(vm, v)} can't be used in 'await' expression")

@@ -49,18 +49,20 @@ fn find_loaded_module(vm: Vm, name: str) -> Option<Value> {
     .None
 }
 
-fn register_loaded(prog: Program, mut vm: Vm, name: str, v: Value)  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
+fn register_loaded(prog: Program, mut vm: Vm, name: str, v: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
     if vm.sys_modules is .Dict(did) {
         let k = new_str(mut vm, name)
-        let _ = dict_set(prog, mut vm, did, k, v) catch { _ => () }
+        dict_set(prog, mut vm, did, k, v) catch { PyErr { .. } => return false }
     }
+    true
 }
 
-fn unregister_loaded(prog: Program, mut vm: Vm, name: str)  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
+fn unregister_loaded(prog: Program, mut vm: Vm, name: str) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
     if vm.sys_modules is .Dict(did) {
         let k = new_str(mut vm, name)
-        let _ = dict_delete(prog, mut vm, did, k) catch { _ => false }
+        return dict_delete(prog, mut vm, did, k) catch { PyErr { .. } => false }
     }
+    true
 }
 
 fn path_parent(path: str) -> str {
@@ -112,7 +114,7 @@ pub fn import_module_scoped(prog: Program, mut vm: Vm, name: str, level: u32, pa
 }
 
 fn finish_builtin(prog: Program, mut vm: Vm, name: str, v: Value) -> Value  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
-    register_loaded(prog, mut vm, name, v)
+    let _ = register_loaded(prog, mut vm, name, v)
     v
 }
 
@@ -145,14 +147,14 @@ fn load_program_module(prog: Program, mut vm: Vm, idx: u32) -> Value needs {std.
     let modid = vm.modules.len().to_u32()
     vm.modules.push(ModuleObj { name: name.clone(), attrs: Vec.new(), env, path: path.clone(), ok: true })
     let mod_val: Value = .Module(modid)
-    register_loaded(prog, mut vm, name.clone(), mod_val)
+    let _ = register_loaded(prog, mut vm, name.clone(), mod_val)
     let prev_ce = vm.cur_env
     vm.cur_env = env
     let res = exec_block(prog, mut vm, env, body) catch { e => {
         vm.cur_env = prev_ce
         let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
         vm.modules[modid.to_u64()].ok = false
-        unregister_loaded(prog, mut vm, name.clone())
+        let _ = unregister_loaded(prog, mut vm, name.clone())
         fail owned
     }}
     vm.cur_env = prev_ce
@@ -266,7 +268,7 @@ pub fn register_main_module(prog: Program, mut vm: Vm, filename: str)  needs {st
     let mid = vm.modules.len().to_u32()
     vm.modules.push(ModuleObj { name: "__main__", attrs: Vec.new(), env: 0, path: filename.clone(), ok: true })
     let v = Value.Module(mid)
-    register_loaded(prog, mut vm, "__main__", v)
+    let _ = register_loaded(prog, mut vm, "__main__", v)
 }
 
 pub fn do_import_builtin(prog: Program, mut vm: Vm, name: str, fromlist: Vec<str>, level: u32, package: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
@@ -275,7 +277,11 @@ pub fn do_import_builtin(prog: Program, mut vm: Vm, name: str, fromlist: Vec<str
         let base = if level > 0 { resolve_relative_name(name.clone(), level, package) } else { name.clone() }
         for sub in fromlist {
             let cand = "${base}.${sub}"
-            let _ = import_module_scoped(prog, mut vm, cand, 0, "") catch { _ => Value.None }
+            let _ = import_module_scoped(prog, mut vm, cand, 0, "") catch {
+                e => {
+                    if is_subclass(vm, e.cls, CLS_MODULE_NOT_FOUND_ERROR)? { Value.None } else { fail e }
+                }
+            }
         }
         full
     } else if level > 0 {
@@ -313,8 +319,8 @@ fn build_builtins_module(prog: Program, mut vm: Vm) -> Value needs {std.sys.Fs, 
     attrs.push((psym, new_str(mut vm, "")))
     let id = vm.modules.len().to_u32()
     vm.modules.push(ModuleObj { name: "builtins", attrs, env: NO_ENV, path: "", ok: true })
-    let v = .Module(id)
-    register_loaded(prog, mut vm, "builtins", v)
+    let v: Value = .Module(id)
+    let _ = register_loaded(prog, mut vm, "builtins", v)
     v
 }
 

@@ -229,11 +229,14 @@ pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value
                 for pair in attrs {
                     let nm = sym_name(vm, pair.0)
                     let mut_found = false
-                    for en in es.clone() {
+                    let en_i: u64 = 0
+                    while en_i < es.len() {
+                        let en = es[en_i]
                         if en.0 is .Str(sid) && str_content(vm, sid) == nm {
                             mut_found = true
                             if !(rich_cmp(prog, mut vm, .Eq, pair.1, en.1)?) { mut_eq = false }
                         }
+                        en_i += 1
                     }
                     if !mut_found { mut_eq = false }
                 }
