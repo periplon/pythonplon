@@ -1,0 +1,98 @@
+/// Built-in `contextlib` module support: `contextmanager` decorator (backed by
+/// generator instances) and `suppress`.
+namespace pythonplon.domain
+
+pub fn builtin_contextmanager(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    need_count("contextmanager", args, 1, 1)?
+    let inst = new_instance(mut vm, CLS_CM_WRAPPER)
+    desc_set(mut vm, inst, "func", args[0])
+    inst
+}
+
+pub fn builtin_suppress_ctor(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    let inst = new_instance(mut vm, CLS_SUPPRESS)
+    let tup = new_tuple(mut vm, args.clone())
+    desc_set(mut vm, inst, "excs", tup)
+    inst
+}
+
+pub fn builtin_suppress_exit(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    if args.len() < 2 { return .Bool(false) }
+    if args[1] is .None { return .Bool(false) }
+    let selfv = args[0]
+    let exc_type = args[1]
+    let actual_cls: u32 = if args.len() > 2 && args[2] is .Instance(_) {
+        class_of(vm, args[2])
+    } else if exc_type is .Class(c) {
+        c
+    } else {
+        return .Bool(false)
+    }
+    let excs = desc_get(vm, selfv, "excs") ?? Value.None
+    if excs is .Tuple(tid) {
+        let items = vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
+        for t in items {
+            if t is .Class(tc) {
+                if is_subclass(vm, actual_cls, tc)? { return .Bool(true) }
+            }
+            if t is .Tuple(tid2) {
+                let inner = vm.tuples.get_cloned(tid2.to_u64()) ?? Vec.new()
+                for t2 in inner {
+                    if t2 is .Class(tc2) {
+                        if is_subclass(vm, actual_cls, tc2)? { return .Bool(true) }
+                    }
+                }
+            }
+        }
+    }
+    .Bool(false)
+}
+
+fn cm_get_gen(vm: Vm, selfv: Value) -> u32 fails { PyErr } {
+    match desc_get(vm, selfv, "gen") {
+        .Some(g) => {
+            if g is .Gen(gid) { gid } else { fail make_err(CLS_TYPE_ERROR, "context manager has no generator") }
+        }
+        .None => fail make_err(CLS_TYPE_ERROR, "context manager has no generator"),
+    }
+}
+
+pub fn builtin_cm_enter(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "__enter__() requires a context manager") }
+    let gid = cm_get_gen(vm, args[0])?
+    match gen_resume(prog, mut vm, gid, .Next, .None, PyErr {})? {
+        .Yielded(v) => v,
+        .Returned(_) => fail make_err(CLS_RUNTIME_ERROR, "generator didn't yield"),
+    }
+}
+
+pub fn builtin_cm_exit(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "__exit__() requires a context manager") }
+    let gid = cm_get_gen(vm, args[0])?
+    let exc_type: Value = if args.len() > 1 { args[1] } else { .None }
+    if exc_type is .None {
+        match gen_resume(prog, mut vm, gid, .Next, .None, PyErr {})? {
+            .Yielded(_) => fail make_err(CLS_RUNTIME_ERROR, "generator didn't stop"),
+            .Returned(_) => return .Bool(false),
+        }
+    }
+    let exc_val: Value = if args.len() > 2 { args[2] } else { .None }
+    let thrown: PyErr = if exc_val is .Instance(_) {
+        err_from_instance(mut vm, exc_val)
+    } else if exc_type is .Class(cid) {
+        let noargs: Vec<Value> = Vec.new()
+        let inst = make_exc_instance(mut vm, cid, move noargs)
+        err_from_instance(mut vm, inst)
+    } else {
+        make_err(CLS_RUNTIME_ERROR, "exception instance required")
+    }
+    match gen_resume(prog, mut vm, gid, .Throw, .None, move thrown)? {
+        .Yielded(_) => fail make_err(CLS_RUNTIME_ERROR, "generator didn't stop after throw()"),
+        .Returned(_) => .Bool(true),
+    }
+}

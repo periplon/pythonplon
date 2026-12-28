@@ -18,6 +18,7 @@ fn is_iterator_value(v: Value) -> bool {
 pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value fails { PyErr } {
     match v {
         .Iter(_) => v,
+        .Gen(gid) => new_iter(mut vm, .GenIter(gid)),
         .List(id) => new_iter(mut vm, .List(id)),
         .Tuple(id) => new_iter(mut vm, .Tuple(id)),
         .Str(id) => new_iter(mut vm, .Str(id)),
@@ -74,7 +75,20 @@ pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value fails { PyErr } {
     }
 }
 
+fn gen_next_step(prog: Program, mut vm: Vm, gid: u32) -> Option<Value> fails { PyErr } {
+    let res: GenOutcome = gen_resume(prog, mut vm, gid, .Next, .None, PyErr {})?
+    if res is .Yielded(v) { return .Some(v) }
+    if res is .Returned(rv) {
+        vm.last_stop_value = rv
+        return .None
+    }
+    .None
+}
+
 pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> fails { PyErr } {
+    if iter_val is .Gen(gid) {
+        return gen_next_step(prog, mut vm, gid)?
+    }
     if !(iter_val is .Iter(_)) {
         fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, iter_val)}' object is not an iterator")
     }
@@ -320,6 +334,7 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> fail
             }
             found
         }
+        .GenIter(gid) => return gen_next_step(prog, mut vm, gid)?,
         .CallSentinel { func, sentinel } => {
             let r = call_value(prog, mut vm, func, [], [])?
             if py_eq(prog, mut vm, r, sentinel)? {

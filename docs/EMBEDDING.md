@@ -103,8 +103,9 @@ In particular:
 - Python syntax errors: `exit_code == 1`, `stderr` contains `SyntaxError: ...` with a line number.
 - Uncaught Python exceptions: `exit_code == 1`, `stderr` contains `ExceptionType: message`.
 - `sys.exit(n)`: `exit_code == n & 0xFF`, no traceback.
-- `raise` of custom `Exception` subclasses, `try/except/finally`, chaining via `raise ... from`
-  all work as in CPython 3.9 for the supported subset.
+- `raise` of custom `Exception` subclasses, `try/except/finally`, chaining via `raise ... from`,
+  generators (`yield`, `send`, `throw`, `close`, `yield from`) and `import contextlib`
+  (`contextmanager`, `suppress`) all work as in CPython 3.9 for the supported subset.
 
 ## Advanced embedding (lower level)
 

@@ -21,6 +21,9 @@ pub fn import_module(prog: Program, mut vm: Vm, name: str) -> Value fails { PyEr
     if name == "sys" {
         return build_sys_module(mut vm)
     }
+    if name == "contextlib" {
+        return build_contextlib_module(mut vm)
+    }
     fail make_err(CLS_MODULE_NOT_FOUND_ERROR, "No module named '${name}'")
 }
 
@@ -73,6 +76,15 @@ fn build_math_module(mut vm: Vm) -> Value {
     mod_fn(mut attrs, mut vm, "remainder", .MathRemainder)
     let id = vm.modules.len().to_u32()
     vm.modules.push(ModuleObj { name: "math", attrs })
+    .Module(id)
+}
+
+fn build_contextlib_module(mut vm: Vm) -> Value {
+    let attrs: Vec<(u32, Value)> = Vec.new()
+    mod_fn(mut attrs, mut vm, "contextmanager", .ContextManagerDeco)
+    mod_fn(mut attrs, mut vm, "suppress", .SuppressCtor)
+    let id = vm.modules.len().to_u32()
+    vm.modules.push(ModuleObj { name: "contextlib", attrs })
     .Module(id)
 }
 

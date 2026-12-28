@@ -1,0 +1,1678 @@
+/// Generators: bytecode compiler (AST -> stack machine) and resumable
+/// execution for `yield`, `yield from`, `send`, `throw`, `close`, plus lazy
+/// generator expressions. Ordinary functions keep using the tree-walking
+/// evaluator; generator functions are compiled on first call and executed by
+/// `gen_resume`, which can suspend at `YieldOp` while preserving the operand
+/// stack, instruction pointer, environment and pending try/finally state.
+namespace pythonplon.domain
+
+@derive(Copy, std.Eq)
+pub enum Op {
+    PushConst(u32)
+    PushNone
+    PushTrue
+    PushSymName(u32)
+    LoadName(u32)
+    StoreName(u32)
+    Pop
+    Dup
+    Bin(BinOp)
+    Unary(UnaryOp)
+    CompareJumpFalse(CmpOp, u32)
+    Jump(u32)
+    JumpIfFalse(u32)
+    JumpIfTrue(u32)
+    NewList
+    ListAppend
+    ListExtend
+    NewTupleFromList
+    ConvertListToSet
+    NewSet
+    SetAdd
+    SetUpdate
+    NewDict
+    DictSet
+    DictMerge
+    PairMake
+    ExtendKwList
+    GetAttr(u32)
+    SetAttr(u32)
+    SubscriptGet
+    SubscriptSet
+    SliceMake
+    IterMake
+    ForNext(u32)
+    CallOp
+    AssignPattern(u32)
+    DeleteTarget(u32)
+    ExecStmt(u32)
+    EvalExpr(u32)
+    YieldOp
+    YieldFromOp
+    ReturnOp
+    SetLeave(u8, u32)
+    SetLeaveReturn
+    FinallyExit(u32)
+    RethrowPending
+    RethrowActive
+    RaiseValue
+    ExcMatch
+    ExcBind(u32)
+    ClearPending
+    AssertFail
+    MarkTry(u32)
+}
+
+@derive(Copy, std.Eq)
+pub enum TryKind {
+    Except
+    Finally
+}
+
+@derive(Copy)
+pub struct TryInfo {
+    start: u32
+    end: u32
+    handler_ip: u32
+    mark_idx: u32
+    kind: TryKind
+}
+
+pub struct GenCode {
+    ops: Vec<Op>
+    tries: Vec<TryInfo>
+    owner_class: u32
+    name: str
+}
+
+@derive(Copy, std.Eq)
+pub enum GenState {
+    New
+    Suspended
+    Running
+    Finished
+}
+
+pub struct GenObj {
+    code_id: u32
+    env: u32
+    ip: u64
+    stack: Vec<Value>
+    deleg: Value
+    state: GenState
+    yield_ip: u32
+    leave_kind: u8
+    leave_value: Value
+    leave_ip: u32
+    pend_cls: u32
+    pend_inst: Value
+    has_pending: bool
+    active_cls: u32
+    active_inst: Value
+    has_active: bool
+    ret_val: Value
+    owner_class: u32
+    func_name: str
+    marks: Vec<u32>
+}
+
+@derive(Copy, std.Eq)
+pub enum GenAction {
+    Next
+    Send
+    Throw
+    Close
+}
+
+@derive(Copy)
+pub enum GenOutcome {
+    Yielded(Value)
+    Returned(Value)
+}
+
+@derive(Copy)
+pub enum StepOut {
+    Normal
+    Yield(Value)
+    Ret(Value)
+}
+
+// ---- generator detection -------------------------------------------------
+
+fn expr_has_yield(prog: Program, eid: u32) -> bool {
+    match prog.exprs[eid.to_u64()].kind {
+        .Yield(_) | .YieldFrom(_) => true,
+        .Const(_) | .Name(_) | .Ellipsis => false,
+        .Bin { left, right, .. } => expr_has_yield(prog, left) || expr_has_yield(prog, right),
+        .Unary { operand, .. } => expr_has_yield(prog, operand),
+        .Bool { left, right, .. } => expr_has_yield(prog, left) || expr_has_yield(prog, right),
+        .Compare { left, comparators, .. } => {
+            if expr_has_yield(prog, left) { return true }
+            for c in comparators { if expr_has_yield(prog, c) { return true } }
+            false
+        }
+        .IfExp { cond, body, orelse } => expr_has_yield(prog, cond) || expr_has_yield(prog, body) || expr_has_yield(prog, orelse),
+        .Call { func, args } => {
+            if expr_has_yield(prog, func) { return true }
+            for a in args {
+                let e = match a {
+                    .Pos(x) => x
+                    .Kw(_, x) => x
+                    .Star(x) => x
+                    .KwStar(x) => x
+                }
+                if expr_has_yield(prog, e) { return true }
+            }
+            false
+        }
+        .Attr { obj, .. } => expr_has_yield(prog, obj),
+        .Subscript { obj, index } => expr_has_yield(prog, obj) || expr_has_yield(prog, index),
+        .Slice { lower, upper, step } => {
+            if lower != NO_ID && expr_has_yield(prog, lower) { return true }
+            if upper != NO_ID && expr_has_yield(prog, upper) { return true }
+            if step != NO_ID && expr_has_yield(prog, step) { return true }
+            false
+        }
+        .List(items) | .Tuple(items) | .Set(items) => {
+            for it in items { if expr_has_yield(prog, it) { return true } }
+            false
+        }
+        .Dict(entries) => {
+            for pair in entries {
+                if pair.0 != NO_ID && expr_has_yield(prog, pair.0) { return true }
+                if expr_has_yield(prog, pair.1) { return true }
+            }
+            false
+        }
+        .ListComp { .. } | .SetComp { .. } | .DictComp { .. } | .GenExp { .. } => false,
+        .NamedExpr { value, .. } => expr_has_yield(prog, value),
+        .Starred(inner) => expr_has_yield(prog, inner),
+        .FStr(parts) => {
+            for part in parts {
+                match part {
+                    .Lit(_) => {}
+                    .Expr { expr, .. } => if expr_has_yield(prog, expr) { return true }
+                }
+            }
+            false
+        }
+        .Lambda { .. } => false,
+        .Await(inner) => expr_has_yield(prog, inner),
+    }
+}
+
+fn block_has_yield(prog: Program, block: Block) -> bool {
+    for i in 0..block.len.to_u64() {
+        let sid = prog.blocks[block.start.to_u64() + i]
+        if stmt_has_yield(prog, sid) { return true }
+    }
+    false
+}
+
+fn stmt_has_yield(prog: Program, sid: u32) -> bool {
+    match prog.stmts[sid.to_u64()].kind {
+        .Expr(e) => expr_has_yield(prog, e),
+        .Assign { targets, value } => {
+            if expr_has_yield(prog, value) { return true }
+            for t in targets { if expr_has_yield(prog, t) { return true } }
+            false
+        }
+        .AugAssign { target, value, .. } => expr_has_yield(prog, target) || expr_has_yield(prog, value),
+        .AnnAssign { target, value } => expr_has_yield(prog, target) || (value != NO_ID && expr_has_yield(prog, value)),
+        .Pass | .Break | .Continue | .Global(_) | .Nonlocal(_) | .Import { .. } | .ImportFrom { .. } => false,
+        .Return(e) => e != NO_ID && expr_has_yield(prog, e),
+        .Raise { exc, cause } => (exc != NO_ID && expr_has_yield(prog, exc)) || (cause != NO_ID && expr_has_yield(prog, cause)),
+        .Assert { cond, msg } => expr_has_yield(prog, cond) || (msg != NO_ID && expr_has_yield(prog, msg)),
+        .Delete(targets) => {
+            for t in targets { if expr_has_yield(prog, t) { return true } }
+            false
+        }
+        .If { cond, body, orelse } => expr_has_yield(prog, cond) || block_has_yield(prog, body) || block_has_yield(prog, orelse),
+        .While { cond, body, orelse } => expr_has_yield(prog, cond) || block_has_yield(prog, body) || block_has_yield(prog, orelse),
+        .For { target, iter, body, orelse } => expr_has_yield(prog, target) || expr_has_yield(prog, iter) || block_has_yield(prog, body) || block_has_yield(prog, orelse),
+        .Try { body, handler_blocks, orelse, finalbody, .. } => {
+            if block_has_yield(prog, body) { return true }
+            for hb in handler_blocks { if block_has_yield(prog, hb) { return true } }
+            block_has_yield(prog, orelse) || block_has_yield(prog, finalbody)
+        }
+        .With { items, body } => {
+            for item in items {
+                if expr_has_yield(prog, item.context) { return true }
+                if item.target != NO_ID && expr_has_yield(prog, item.target) { return true }
+            }
+            block_has_yield(prog, body)
+        }
+        .FuncDef { .. } | .ClassDef { .. } => false,
+    }
+}
+
+// ---- compiler ------------------------------------------------------------
+
+@derive(Copy)
+pub struct Fixup {
+    op_idx: u32
+    label: u32
+}
+
+@derive(Copy)
+pub struct LoopCtx {
+    break_label: u32
+    continue_label: u32
+    finally_depth: u32
+}
+
+pub struct Compiler {
+    ops: Vec<Op>
+    tries: Vec<TryInfo>
+    labels: Vec<i64>
+    fixups: Vec<Fixup>
+    finally_stack: Vec<u32>
+    loop_stack: Vec<LoopCtx>
+    marks: u32
+    tmp_counter: u32
+    owner_class: u32
+    name: str
+}
+
+fn new_compiler(owner_class: u32, name: str) -> Compiler {
+    Compiler {
+        ops: Vec.new(),
+        tries: Vec.new(),
+        labels: Vec.new(),
+        fixups: Vec.new(),
+        finally_stack: Vec.new(),
+        loop_stack: Vec.new(),
+        marks: 0,
+        tmp_counter: 0,
+        owner_class,
+        name: name.clone(),
+    }
+}
+
+fn emit(mut c: Compiler, op: Op) {
+    c.ops.push(op)
+}
+
+fn new_label(mut c: Compiler) -> u32 {
+    c.labels.push(-1)
+    (c.labels.len() - 1).to_u32()
+}
+
+fn place_label(mut c: Compiler, label: u32) {
+    c.labels[label.to_u64()] = c.ops.len().to_i64()
+}
+
+fn emit_jump(mut c: Compiler, op: Op, label: u32) {
+    let idx = c.ops.len().to_u32()
+    c.ops.push(op)
+    c.fixups.push(Fixup { op_idx: idx, label })
+}
+
+fn temp_sym(mut vm: Vm, mut c: Compiler) -> u32 {
+    c.tmp_counter += 1
+    let name = " gen_t${c.tmp_counter}"
+    vm_intern(mut vm, name)
+}
+
+fn patch_label(mut ops: Vec<Op>, idx: u32, target: u32) {
+    let op = ops[idx.to_u64()]
+    ops[idx.to_u64()] = match op {
+        .Jump(_) => .Jump(target)
+        .JumpIfFalse(_) => .JumpIfFalse(target)
+        .JumpIfTrue(_) => .JumpIfTrue(target)
+        .CompareJumpFalse(cmp, _) => .CompareJumpFalse(cmp, target)
+        .ForNext(_) => .ForNext(target)
+        .FinallyExit(_) => .FinallyExit(target)
+        .SetLeave(k, _) => .SetLeave(k, target)
+        _ => op,
+    }
+}
+
+fn finalize_code(move c: Compiler) -> GenCode {
+    for f in c.fixups {
+        let pos = c.labels[f.label.to_u64()]
+        if pos >= 0 {
+            patch_label(mut c.ops, f.op_idx, pos.to_u32())
+        }
+    }
+    GenCode { ops: c.ops, tries: c.tries, owner_class: c.owner_class, name: c.name }
+}
+
+pub fn ensure_func_code(prog: Program, mut vm: Vm, fid: u32) -> u32 fails { PyErr } {
+    let existing = vm.funcs[fid.to_u64()].code_id
+    if existing != NO_ID { return existing }
+    let body = vm.funcs[fid.to_u64()].body
+    let name = vm.funcs[fid.to_u64()].name.clone()
+    let owner = vm.funcs[fid.to_u64()].owner_class
+    let c = new_compiler(owner, name)
+    compile_block(prog, mut vm, mut c, body)?
+    emit(mut c, .PushNone)
+    emit(mut c, .ReturnOp)
+    let code = finalize_code(move c)
+    let cid = vm.codes.len().to_u32()
+    vm.codes.push(code)
+    vm.funcs[fid.to_u64()].code_id = cid
+    cid
+}
+
+pub fn ensure_genexp_code(prog: Program, mut vm: Vm, eid: u32) -> u32 fails { PyErr } {
+    if vm.genexp_codes.get_cloned(eid) is .Some(cid) { return cid }
+    let elt: u32 = 0
+    let mut_elt = elt
+    let mut_gens: Option<Vec<CompFor>> = .None
+    match prog.exprs[eid.to_u64()].kind {
+        .GenExp { elt: e, gens } => {
+            mut_elt = e
+            mut_gens = .Some(gens.clone())
+        }
+        _ => {}
+    }
+    let owner = vm.cur_owner
+    let c = new_compiler(owner, "<genexpr>")
+    match mut_gens {
+        .Some(gens) => compile_comp_gens(prog, mut vm, mut c, gens, 0, mut_elt)?,
+        .None => {
+            compile_expr(prog, mut vm, mut c, mut_elt)?
+            emit(mut c, .YieldOp)
+            emit(mut c, .Pop)
+        }
+    }
+    emit(mut c, .PushNone)
+    emit(mut c, .ReturnOp)
+    let code = finalize_code(move c)
+    let cid = vm.codes.len().to_u32()
+    vm.codes.push(code)
+    vm.genexp_codes.insert(eid, cid)
+    cid
+}
+
+fn compile_comp_gens(prog: Program, mut vm: Vm, mut c: Compiler, gens: Vec<CompFor>, idx: u64, elt: u32) -> () fails { PyErr } {
+    if idx >= gens.len() {
+        compile_expr(prog, mut vm, mut c, elt)?
+        emit(mut c, .YieldOp)
+        emit(mut c, .Pop)
+        return ()
+    }
+    let g = gens[idx]
+    compile_expr(prog, mut vm, mut c, g.iter)?
+    emit(mut c, .IterMake)
+    let l_start = new_label(mut c)
+    let l_end = new_label(mut c)
+    place_label(mut c, l_start)
+    emit_jump(mut c, .ForNext(0), l_end)
+    compile_store_target(prog, mut vm, mut c, g.target)?
+    for cond in g.ifs {
+        compile_expr(prog, mut vm, mut c, cond)?
+        emit_jump(mut c, .JumpIfFalse(0), l_start)
+    }
+    compile_comp_gens(prog, mut vm, mut c, gens, idx + 1, elt)?
+    emit_jump(mut c, .Jump(0), l_start)
+    place_label(mut c, l_end)
+}
+
+fn compile_store_target(prog: Program, mut vm: Vm, mut c: Compiler, tid: u32) -> () fails { PyErr } {
+    match prog.exprs[tid.to_u64()].kind {
+        .Name(sym) => emit(mut c, .StoreName(sym)),
+        .Starred(inner) => compile_store_target(prog, mut vm, mut c, inner)?,
+        _ => emit(mut c, .AssignPattern(tid)),
+    }
+}
+
+fn compile_block(prog: Program, mut vm: Vm, mut c: Compiler, block: Block) -> () fails { PyErr } {
+    for i in 0..block.len.to_u64() {
+        let sid = prog.blocks[block.start.to_u64() + i]
+        compile_stmt(prog, mut vm, mut c, sid)?
+    }
+}
+
+fn compile_stmt(prog: Program, mut vm: Vm, mut c: Compiler, sid: u32) -> () fails { PyErr } {
+    match prog.stmts[sid.to_u64()].kind {
+        .Expr(e) => {
+            compile_expr(prog, mut vm, mut c, e)?
+            emit(mut c, .Pop)
+        }
+        .Assign { targets, value } => {
+            compile_expr(prog, mut vm, mut c, value)?
+            if targets.len() == 1 {
+                compile_store_target(prog, mut vm, mut c, targets[0])?
+            } else {
+                let t = temp_sym(mut vm, mut c)
+                emit(mut c, .StoreName(t))
+                for tid in targets {
+                    emit(mut c, .LoadName(t))
+                    compile_store_target(prog, mut vm, mut c, tid)?
+                }
+            }
+        }
+        .AugAssign { target, op, value } => {
+            match prog.exprs[target.to_u64()].kind {
+                .Name(sym) => {
+                    emit(mut c, .LoadName(sym))
+                    compile_expr(prog, mut vm, mut c, value)?
+                    emit(mut c, .Bin(op))
+                    emit(mut c, .StoreName(sym))
+                }
+                .Attr { obj, name } => {
+                    compile_expr(prog, mut vm, mut c, obj)?
+                    let t_obj = temp_sym(mut vm, mut c)
+                    emit(mut c, .StoreName(t_obj))
+                    emit(mut c, .LoadName(t_obj))
+                    emit(mut c, .GetAttr(name))
+                    let t_cur = temp_sym(mut vm, mut c)
+                    emit(mut c, .StoreName(t_cur))
+                    emit(mut c, .LoadName(t_cur))
+                    compile_expr(prog, mut vm, mut c, value)?
+                    emit(mut c, .Bin(op))
+                    let t_val = temp_sym(mut vm, mut c)
+                    emit(mut c, .StoreName(t_val))
+                    emit(mut c, .LoadName(t_obj))
+                    emit(mut c, .LoadName(t_val))
+                    emit(mut c, .SetAttr(name))
+                }
+                .Subscript { obj, index } => {
+                    compile_expr(prog, mut vm, mut c, obj)?
+                    let t_obj = temp_sym(mut vm, mut c)
+                    emit(mut c, .StoreName(t_obj))
+                    compile_expr(prog, mut vm, mut c, index)?
+                    let t_key = temp_sym(mut vm, mut c)
+                    emit(mut c, .StoreName(t_key))
+                    emit(mut c, .LoadName(t_obj))
+                    emit(mut c, .LoadName(t_key))
+                    emit(mut c, .SubscriptGet)
+                    let t_cur = temp_sym(mut vm, mut c)
+                    emit(mut c, .StoreName(t_cur))
+                    emit(mut c, .LoadName(t_cur))
+                    compile_expr(prog, mut vm, mut c, value)?
+                    emit(mut c, .Bin(op))
+                    let t_val = temp_sym(mut vm, mut c)
+                    emit(mut c, .StoreName(t_val))
+                    emit(mut c, .LoadName(t_obj))
+                    emit(mut c, .LoadName(t_key))
+                    emit(mut c, .LoadName(t_val))
+                    emit(mut c, .SubscriptSet)
+                }
+                _ => fail syntax("illegal expression for augmented assignment", prog.stmts[sid.to_u64()].line),
+            }
+        }
+        .AnnAssign { target, value } => {
+            if value != NO_ID {
+                compile_expr(prog, mut vm, mut c, value)?
+                compile_store_target(prog, mut vm, mut c, target)?
+            }
+        }
+        .Pass => {}
+        .Global(_) | .Nonlocal(_) => {}
+        .Break => {
+            let ctx = c.loop_stack[c.loop_stack.len() - 1]
+            if c.finally_stack.len().to_u32() == ctx.finally_depth {
+                emit_jump(mut c, .Jump(0), ctx.break_label)
+            } else {
+                emit_jump(mut c, .SetLeave(2, 0), ctx.break_label)
+                let fin = c.finally_stack[c.finally_stack.len() - 1]
+                emit_jump(mut c, .Jump(0), fin)
+            }
+        }
+        .Continue => {
+            let ctx = c.loop_stack[c.loop_stack.len() - 1]
+            if c.finally_stack.len().to_u32() == ctx.finally_depth {
+                emit_jump(mut c, .Jump(0), ctx.continue_label)
+            } else {
+                emit_jump(mut c, .SetLeave(3, 0), ctx.continue_label)
+                let fin = c.finally_stack[c.finally_stack.len() - 1]
+                emit_jump(mut c, .Jump(0), fin)
+            }
+        }
+        .Return(e) => {
+            if e == NO_ID { emit(mut c, .PushNone) } else { compile_expr(prog, mut vm, mut c, e)? }
+            if c.finally_stack.len() == 0 {
+                emit(mut c, .ReturnOp)
+            } else {
+                emit(mut c, .SetLeaveReturn)
+                let fin = c.finally_stack[c.finally_stack.len() - 1]
+                emit_jump(mut c, .Jump(0), fin)
+            }
+        }
+        .Raise { exc, cause } => {
+            let _ = cause
+            if exc == NO_ID {
+                emit(mut c, .RethrowActive)
+            } else {
+                compile_expr(prog, mut vm, mut c, exc)?
+                emit(mut c, .RaiseValue)
+            }
+        }
+        .Assert { cond, msg } => {
+            compile_expr(prog, mut vm, mut c, cond)?
+            let l_ok = new_label(mut c)
+            emit_jump(mut c, .JumpIfTrue(0), l_ok)
+            if msg == NO_ID { emit(mut c, .PushNone) } else { compile_expr(prog, mut vm, mut c, msg)? }
+            emit(mut c, .AssertFail)
+            place_label(mut c, l_ok)
+        }
+        .If { cond, body, orelse } => {
+            compile_expr(prog, mut vm, mut c, cond)?
+            let l_else = new_label(mut c)
+            let l_end = new_label(mut c)
+            emit_jump(mut c, .JumpIfFalse(0), l_else)
+            compile_block(prog, mut vm, mut c, body)?
+            if orelse.len > 0 {
+                emit_jump(mut c, .Jump(0), l_end)
+                place_label(mut c, l_else)
+                compile_block(prog, mut vm, mut c, orelse)?
+                place_label(mut c, l_end)
+            } else {
+                place_label(mut c, l_else)
+            }
+        }
+        .While { cond, body, orelse } => {
+            let l_start = new_label(mut c)
+            let l_else = new_label(mut c)
+            let l_end = new_label(mut c)
+            place_label(mut c, l_start)
+            compile_expr(prog, mut vm, mut c, cond)?
+            emit_jump(mut c, .JumpIfFalse(0), l_else)
+            c.loop_stack.push(LoopCtx { break_label: l_end, continue_label: l_start, finally_depth: c.finally_stack.len().to_u32() })
+            compile_block(prog, mut vm, mut c, body)?
+            c.loop_stack.truncate(c.loop_stack.len() - 1)
+            emit_jump(mut c, .Jump(0), l_start)
+            place_label(mut c, l_else)
+            compile_block(prog, mut vm, mut c, orelse)?
+            place_label(mut c, l_end)
+        }
+        .For { target, iter, body, orelse } => {
+            compile_expr(prog, mut vm, mut c, iter)?
+            emit(mut c, .IterMake)
+            let l_start = new_label(mut c)
+            let l_else = new_label(mut c)
+            let l_break = new_label(mut c)
+            let l_after = new_label(mut c)
+            place_label(mut c, l_start)
+            emit_jump(mut c, .ForNext(0), l_else)
+            compile_store_target(prog, mut vm, mut c, target)?
+            c.loop_stack.push(LoopCtx { break_label: l_break, continue_label: l_start, finally_depth: c.finally_stack.len().to_u32() })
+            compile_block(prog, mut vm, mut c, body)?
+            c.loop_stack.truncate(c.loop_stack.len() - 1)
+            emit_jump(mut c, .Jump(0), l_start)
+            place_label(mut c, l_break)
+            emit(mut c, .Pop)
+            emit_jump(mut c, .Jump(0), l_after)
+            place_label(mut c, l_else)
+            compile_block(prog, mut vm, mut c, orelse)?
+            place_label(mut c, l_after)
+        }
+        .Try { body, handlers, handler_blocks, orelse, finalbody } => {
+            compile_try(prog, mut vm, mut c, body, handlers, handler_blocks, orelse, finalbody)?
+        }
+        .With { .. } | .FuncDef { .. } | .ClassDef { .. } | .Import { .. } | .ImportFrom { .. } | .Delete(_) => {
+            emit(mut c, .ExecStmt(sid))
+        }
+    }
+}
+
+fn compile_try(prog: Program, mut vm: Vm, mut c: Compiler, body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block, finalbody: Block) -> () fails { PyErr } {
+    let has_handlers = handlers.len() > 0
+    let has_finally = finalbody.len > 0
+    let mark_idx = c.marks
+    c.marks += 1
+    let l_else = new_label(mut c)
+    let l_finally = new_label(mut c)
+    let l_after = new_label(mut c)
+    let l_nomatch = new_label(mut c)
+    let mut_except_idx: i64 = -1
+    let mut_finally_idx: i64 = -1
+    if has_handlers {
+        mut_except_idx = c.tries.len().to_i64()
+        c.tries.push(TryInfo { start: 0, end: 0, handler_ip: 0, mark_idx, kind: .Except })
+    }
+    if has_finally {
+        mut_finally_idx = c.tries.len().to_i64()
+        c.tries.push(TryInfo { start: 0, end: 0, handler_ip: 0, mark_idx, kind: .Finally })
+    }
+    let mut_outer: i64 = -1
+    if c.finally_stack.len() > 0 {
+        mut_outer = c.finally_stack[c.finally_stack.len() - 1].to_i64()
+    }
+    if has_finally { c.finally_stack.push(l_finally) }
+    let try_start = c.ops.len().to_u32()
+    emit(mut c, .MarkTry(mark_idx))
+    compile_block(prog, mut vm, mut c, body)?
+    let body_end = c.ops.len().to_u32()
+    let mut_dispatch_ip: u32 = 0
+    if has_handlers {
+        emit_jump(mut c, .Jump(0), l_else)
+        mut_dispatch_ip = c.ops.len().to_u32()
+        for i in 0..handlers.len() {
+            let h = handlers[i]
+            let next_check = if i + 1 < handlers.len() { new_label(mut c) } else { l_nomatch }
+            if h.typ != NO_ID {
+                compile_expr(prog, mut vm, mut c, h.typ)?
+                emit(mut c, .ExcMatch)
+                emit_jump(mut c, .JumpIfFalse(0), next_check)
+            }
+            if h.name != NO_ID { emit(mut c, .ExcBind(h.name)) }
+            compile_block(prog, mut vm, mut c, handler_blocks[i])?
+            emit(mut c, .ClearPending)
+            if has_finally {
+                emit_jump(mut c, .Jump(0), l_finally)
+            } else {
+                emit_jump(mut c, .Jump(0), l_after)
+            }
+            if i + 1 < handlers.len() { place_label(mut c, next_check) }
+        }
+        place_label(mut c, l_nomatch)
+        emit(mut c, .RethrowPending)
+    }
+    place_label(mut c, l_else)
+    compile_block(prog, mut vm, mut c, orelse)?
+    if has_finally { c.finally_stack.truncate(c.finally_stack.len() - 1) }
+    let mut_finally_ip: u32 = 0
+    if has_finally {
+        place_label(mut c, l_finally)
+        mut_finally_ip = c.ops.len().to_u32()
+        compile_block(prog, mut vm, mut c, finalbody)?
+        if mut_outer >= 0 {
+            emit_jump(mut c, .FinallyExit(0), mut_outer.to_u32())
+        } else {
+            emit(mut c, .FinallyExit(std.u32.MAX))
+        }
+    }
+    place_label(mut c, l_after)
+    if has_handlers {
+        let t = c.tries[mut_except_idx.to_u64()]
+        let nt = TryInfo { start: try_start, end: body_end, handler_ip: mut_dispatch_ip, mark_idx, kind: .Except }
+        let _ = t
+        c.tries[mut_except_idx.to_u64()] = nt
+    }
+    if has_finally {
+        let nt = TryInfo { start: try_start, end: mut_finally_ip, handler_ip: mut_finally_ip, mark_idx, kind: .Finally }
+        c.tries[mut_finally_idx.to_u64()] = nt
+    }
+}
+
+fn compile_expr(prog: Program, mut vm: Vm, mut c: Compiler, eid: u32) -> () fails { PyErr } {
+    match prog.exprs[eid.to_u64()].kind {
+        .Const(cid) => emit(mut c, .PushConst(cid)),
+        .Name(sym) => emit(mut c, .LoadName(sym)),
+        .Ellipsis => emit(mut c, .EvalExpr(eid)),
+        .Bin { op, left, right } => {
+            compile_expr(prog, mut vm, mut c, left)?
+            compile_expr(prog, mut vm, mut c, right)?
+            emit(mut c, .Bin(op))
+        }
+        .Unary { op, operand } => {
+            compile_expr(prog, mut vm, mut c, operand)?
+            emit(mut c, .Unary(op))
+        }
+        .Bool { op, left, right } => {
+            compile_expr(prog, mut vm, mut c, left)?
+            emit(mut c, .Dup)
+            let l_end = new_label(mut c)
+            if op is .And {
+                emit_jump(mut c, .JumpIfFalse(0), l_end)
+            } else {
+                emit_jump(mut c, .JumpIfTrue(0), l_end)
+            }
+            emit(mut c, .Pop)
+            compile_expr(prog, mut vm, mut c, right)?
+            place_label(mut c, l_end)
+        }
+        .Compare { left, ops, comparators } => {
+            compile_expr(prog, mut vm, mut c, left)?
+            let l_end = new_label(mut c)
+            for i in 0..ops.len() {
+                compile_expr(prog, mut vm, mut c, comparators[i])?
+                emit_jump(mut c, .CompareJumpFalse(ops[i], 0), l_end)
+            }
+            emit(mut c, .Pop)
+            emit(mut c, .PushTrue)
+            place_label(mut c, l_end)
+        }
+        .IfExp { cond, body, orelse } => {
+            compile_expr(prog, mut vm, mut c, cond)?
+            let l_else = new_label(mut c)
+            let l_end = new_label(mut c)
+            emit_jump(mut c, .JumpIfFalse(0), l_else)
+            compile_expr(prog, mut vm, mut c, body)?
+            emit_jump(mut c, .Jump(0), l_end)
+            place_label(mut c, l_else)
+            compile_expr(prog, mut vm, mut c, orelse)?
+            place_label(mut c, l_end)
+        }
+        .Call { func, args } => compile_call(prog, mut vm, mut c, func, args)?,
+        .Attr { obj, name } => {
+            compile_expr(prog, mut vm, mut c, obj)?
+            emit(mut c, .GetAttr(name))
+        }
+        .Subscript { obj, index } => {
+            compile_expr(prog, mut vm, mut c, obj)?
+            compile_expr(prog, mut vm, mut c, index)?
+            emit(mut c, .SubscriptGet)
+        }
+        .Slice { lower, upper, step } => {
+            if lower == NO_ID { emit(mut c, .PushNone) } else { compile_expr(prog, mut vm, mut c, lower)? }
+            if upper == NO_ID { emit(mut c, .PushNone) } else { compile_expr(prog, mut vm, mut c, upper)? }
+            if step == NO_ID { emit(mut c, .PushNone) } else { compile_expr(prog, mut vm, mut c, step)? }
+            emit(mut c, .SliceMake)
+        }
+        .List(items) => {
+            emit(mut c, .NewList)
+            for it in items {
+                if prog.exprs[it.to_u64()].kind is .Starred(inner) {
+                    compile_expr(prog, mut vm, mut c, inner)?
+                    emit(mut c, .ListExtend)
+                } else {
+                    compile_expr(prog, mut vm, mut c, it)?
+                    emit(mut c, .ListAppend)
+                }
+            }
+        }
+        .Tuple(items) => {
+            emit(mut c, .NewList)
+            for it in items {
+                if prog.exprs[it.to_u64()].kind is .Starred(inner) {
+                    compile_expr(prog, mut vm, mut c, inner)?
+                    emit(mut c, .ListExtend)
+                } else {
+                    compile_expr(prog, mut vm, mut c, it)?
+                    emit(mut c, .ListAppend)
+                }
+            }
+            emit(mut c, .NewTupleFromList)
+        }
+        .Set(items) => {
+            emit(mut c, .NewSet)
+            for it in items {
+                if prog.exprs[it.to_u64()].kind is .Starred(inner) {
+                    compile_expr(prog, mut vm, mut c, inner)?
+                    emit(mut c, .SetUpdate)
+                } else {
+                    compile_expr(prog, mut vm, mut c, it)?
+                    emit(mut c, .SetAdd)
+                }
+            }
+        }
+        .Dict(entries) => {
+            emit(mut c, .NewDict)
+            for pair in entries {
+                if pair.0 == NO_ID {
+                    compile_expr(prog, mut vm, mut c, pair.1)?
+                    emit(mut c, .DictMerge)
+                } else {
+                    compile_expr(prog, mut vm, mut c, pair.0)?
+                    compile_expr(prog, mut vm, mut c, pair.1)?
+                    emit(mut c, .DictSet)
+                }
+            }
+        }
+        .NamedExpr { target, value } => {
+            compile_expr(prog, mut vm, mut c, value)?
+            emit(mut c, .Dup)
+            match prog.exprs[target.to_u64()].kind {
+                .Name(sym) => emit(mut c, .StoreName(sym)),
+                _ => fail syntax("invalid walrus target", prog.exprs[eid.to_u64()].line),
+            }
+        }
+        .Starred(_) => fail syntax("can't use starred expression here", prog.exprs[eid.to_u64()].line),
+        .Yield(inner) => {
+            if inner == NO_ID { emit(mut c, .PushNone) } else { compile_expr(prog, mut vm, mut c, inner)? }
+            emit(mut c, .YieldOp)
+        }
+        .YieldFrom(inner) => {
+            compile_expr(prog, mut vm, mut c, inner)?
+            emit(mut c, .YieldFromOp)
+        }
+        .FStr(_) | .Lambda { .. } | .ListComp { .. } | .SetComp { .. } | .DictComp { .. } | .GenExp { .. } => {
+            emit(mut c, .EvalExpr(eid))
+        }
+        .Await(_) => fail syntax("'await' outside async function", prog.exprs[eid.to_u64()].line),
+    }
+}
+
+fn compile_call(prog: Program, mut vm: Vm, mut c: Compiler, func_e: u32, args: Vec<CallArg>) -> () fails { PyErr } {
+    compile_expr(prog, mut vm, mut c, func_e)?
+    let t_cal = temp_sym(mut vm, mut c)
+    emit(mut c, .StoreName(t_cal))
+    emit(mut c, .NewList)
+    let t_pos = temp_sym(mut vm, mut c)
+    emit(mut c, .StoreName(t_pos))
+    emit(mut c, .NewList)
+    let t_kw = temp_sym(mut vm, mut c)
+    emit(mut c, .StoreName(t_kw))
+    for a in args {
+        match a {
+            .Pos(e) => {
+                emit(mut c, .LoadName(t_pos))
+                compile_expr(prog, mut vm, mut c, e)?
+                emit(mut c, .ListAppend)
+                emit(mut c, .Pop)
+            }
+            .Star(e) => {
+                emit(mut c, .LoadName(t_pos))
+                compile_expr(prog, mut vm, mut c, e)?
+                emit(mut c, .ListExtend)
+                emit(mut c, .Pop)
+            }
+            .Kw(sym, e) => {
+                emit(mut c, .LoadName(t_kw))
+                emit(mut c, .PushSymName(sym))
+                compile_expr(prog, mut vm, mut c, e)?
+                emit(mut c, .PairMake)
+                emit(mut c, .ListAppend)
+                emit(mut c, .Pop)
+            }
+            .KwStar(e) => {
+                emit(mut c, .LoadName(t_kw))
+                compile_expr(prog, mut vm, mut c, e)?
+                emit(mut c, .ExtendKwList)
+                emit(mut c, .Pop)
+            }
+        }
+    }
+    emit(mut c, .LoadName(t_cal))
+    emit(mut c, .LoadName(t_pos))
+    emit(mut c, .LoadName(t_kw))
+    emit(mut c, .CallOp)
+}
+
+// ---- runtime -------------------------------------------------------------
+
+fn st_pop(mut vm: Vm, gid: u32) -> Value {
+    let n = vm.gens[gid.to_u64()].stack.len()
+    if n == 0 { return .None }
+    let v = vm.gens[gid.to_u64()].stack[n - 1]
+    vm.gens[gid.to_u64()].stack.truncate(n - 1)
+    v
+}
+
+fn st_push(mut vm: Vm, gid: u32, v: Value) {
+    vm.gens[gid.to_u64()].stack.push(v)
+}
+
+fn st_peek(vm: Vm, gid: u32) -> Value {
+    let n = vm.gens[gid.to_u64()].stack.len()
+    if n == 0 { .None } else { vm.gens[gid.to_u64()].stack[n - 1] }
+}
+
+fn generator_exit_error(mut vm: Vm) -> PyErr {
+    let noargs: Vec<Value> = Vec.new()
+    let inst = make_exc_instance(mut vm, CLS_GENERATOR_EXIT, move noargs)
+    err_from_instance(mut vm, inst)
+}
+
+fn gen_route_exception(prog: Program, mut vm: Vm, gid: u32, ip_for_lookup: u32, e: PyErr) -> () fails { PyErr } {
+    let _ = prog
+    let code_id = vm.gens[gid.to_u64()].code_id
+    let tries = vm.codes[code_id.to_u64()].tries.clone()
+    let mut_best: i64 = -1
+    let mut_best_start: u32 = 0
+    for i in 0..tries.len() {
+        let t = tries[i]
+        if ip_for_lookup >= t.start && ip_for_lookup < t.end {
+            let better = if mut_best < 0 { true }
+                else if t.start > mut_best_start { true }
+                else if t.start == mut_best_start && i.to_i64() < mut_best { true }
+                else { false }
+            if better {
+                mut_best = i.to_i64()
+                mut_best_start = t.start
+            }
+        }
+    }
+    if mut_best < 0 {
+        vm.gens[gid.to_u64()].state = .Finished
+        let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj }
+        fail owned
+    }
+    let t = tries[mut_best.to_u64()]
+    let cls = e.cls
+    let inst = materialize_err(mut vm, e)
+    let mlen = vm.codes[code_id.to_u64()].tries[t.mark_idx.to_u64()].mark_idx
+    let _ = mlen
+    let cur_marks = vm.gens[gid.to_u64()].marks.len()
+    if t.mark_idx.to_u64() >= cur_marks {
+        let k = cur_marks
+        let fill = k
+        let _ = fill
+        while vm.gens[gid.to_u64()].marks.len() <= t.mark_idx.to_u64() {
+            vm.gens[gid.to_u64()].marks.push(0)
+        }
+    }
+    let depth = vm.gens[gid.to_u64()].marks[t.mark_idx.to_u64()]
+    vm.gens[gid.to_u64()].stack.truncate(depth.to_u64())
+    vm.gens[gid.to_u64()].pend_cls = cls
+    vm.gens[gid.to_u64()].pend_inst = inst
+    vm.gens[gid.to_u64()].has_pending = true
+    vm.gens[gid.to_u64()].ip = t.handler_ip.to_u64()
+}
+
+fn gen_raise_value(prog: Program, mut vm: Vm, gid: u32, v: Value) -> () fails { PyErr } {
+    let _ = gid
+    if v is .Class(cid) {
+        if !is_subclass(vm, cid, CLS_BASE_EXCEPTION)? {
+            fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+        }
+        let inst = call_class(prog, mut vm, cid, Vec.new(), Vec.new())?
+        fail err_from_instance(mut vm, inst)
+    }
+    if v is .Instance(_) {
+        let cls = class_of(vm, v)
+        if !is_subclass(vm, cls, CLS_BASE_EXCEPTION)? {
+            fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+        }
+        fail err_from_instance(mut vm, v)
+    }
+    fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+}
+
+fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepOut fails { PyErr } {
+    let env = vm.gens[gid.to_u64()].env
+    match op {
+        .PushConst(cid) => {
+            let v = eval_const(prog, mut vm, cid)?
+            st_push(mut vm, gid, v)
+            .Normal
+        }
+        .PushNone => {
+            st_push(mut vm, gid, .None)
+            .Normal
+        }
+        .PushTrue => {
+            st_push(mut vm, gid, .Bool(true))
+            .Normal
+        }
+        .PushSymName(sym) => {
+            let nm = sym_name(vm, sym)
+            let v = new_str(mut vm, nm)
+            st_push(mut vm, gid, v)
+            .Normal
+        }
+        .LoadName(sym) => {
+            match env_get(vm, env, sym) {
+                .Some(v) => {
+                    if v is .Unbound {
+                        let nm = sym_name(vm, sym)
+                        fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${nm}' referenced before assignment")
+                    }
+                    st_push(mut vm, gid, v)
+                    .Normal
+                }
+                .None => {
+                    let nm = sym_name(vm, sym)
+                    fail make_err(CLS_NAME_ERROR, "name '${nm}' is not defined")
+                }
+            }
+        }
+        .StoreName(sym) => {
+            let v = st_pop(mut vm, gid)
+            env_set(mut vm, env, sym, v)?
+            .Normal
+        }
+        .Pop => {
+            let _ = st_pop(mut vm, gid)
+            .Normal
+        }
+        .Dup => {
+            let v = st_peek(vm, gid)
+            st_push(mut vm, gid, v)
+            .Normal
+        }
+        .Bin(bop) => {
+            let b = st_pop(mut vm, gid)
+            let a = st_pop(mut vm, gid)
+            let r = bin_op(prog, mut vm, bop, a, b)?
+            st_push(mut vm, gid, r)
+            .Normal
+        }
+        .Unary(uop) => {
+            let v = st_pop(mut vm, gid)
+            let r = match uop {
+                .UAdd => py_pos(prog, mut vm, v)?,
+                .USub => py_neg(prog, mut vm, v)?,
+                .Invert => py_invert(prog, mut vm, v)?,
+                .Not => Value.Bool(!truthy(prog, mut vm, v)?),
+            }
+            st_push(mut vm, gid, r)
+            .Normal
+        }
+        .CompareJumpFalse(cop, target) => {
+            let b = st_pop(mut vm, gid)
+            let a = st_pop(mut vm, gid)
+            let ok = compare_op(prog, mut vm, cop, a, b)?
+            if ok {
+                st_push(mut vm, gid, b)
+            } else {
+                st_push(mut vm, gid, .Bool(false))
+                vm.gens[gid.to_u64()].ip = target.to_u64()
+            }
+            .Normal
+        }
+        .Jump(t) => {
+            vm.gens[gid.to_u64()].ip = t.to_u64()
+            .Normal
+        }
+        .JumpIfFalse(t) => {
+            let v = st_pop(mut vm, gid)
+            if !truthy(prog, mut vm, v)? {
+                vm.gens[gid.to_u64()].ip = t.to_u64()
+            }
+            .Normal
+        }
+        .JumpIfTrue(t) => {
+            let v = st_pop(mut vm, gid)
+            if truthy(prog, mut vm, v)? {
+                vm.gens[gid.to_u64()].ip = t.to_u64()
+            }
+            .Normal
+        }
+        .NewList => {
+            let v = new_list(mut vm, Vec.new())
+            st_push(mut vm, gid, v)
+            .Normal
+        }
+        .ListAppend => {
+            let val = st_pop(mut vm, gid)
+            let lst = st_pop(mut vm, gid)
+            if lst is .List(lid) {
+                vm.lists[lid.to_u64()].push(val)
+            }
+            st_push(mut vm, gid, lst)
+            .Normal
+        }
+        .ListExtend => {
+            let it = st_pop(mut vm, gid)
+            let lst = st_pop(mut vm, gid)
+            if lst is .List(lid) {
+                let items = collect_iter(prog, mut vm, it)?
+                for x in items { vm.lists[lid.to_u64()].push(x) }
+            }
+            st_push(mut vm, gid, lst)
+            .Normal
+        }
+        .NewTupleFromList => {
+            let lst = st_pop(mut vm, gid)
+            let items = if lst is .List(lid) { vm.lists.get_cloned(lid.to_u64()) ?? Vec.new() } else { Vec.new() }
+            let t = new_tuple(mut vm, move items)
+            st_push(mut vm, gid, t)
+            .Normal
+        }
+        .NewSet => {
+            let s = new_set_empty(mut vm)
+            st_push(mut vm, gid, s)
+            .Normal
+        }
+        .SetAdd => {
+            let val = st_pop(mut vm, gid)
+            let s = st_pop(mut vm, gid)
+            if s is .Set(sid) {
+                let _ = set_add(prog, mut vm, sid, val)?
+            }
+            st_push(mut vm, gid, s)
+            .Normal
+        }
+        .SetUpdate => {
+            let it = st_pop(mut vm, gid)
+            let s = st_pop(mut vm, gid)
+            if s is .Set(sid) {
+                let items = collect_iter(prog, mut vm, it)?
+                for x in items { let _ = set_add(prog, mut vm, sid, x)? }
+            }
+            st_push(mut vm, gid, s)
+            .Normal
+        }
+        .ConvertListToSet => {
+            let lst = st_pop(mut vm, gid)
+            let s = new_set_empty(mut vm)
+            if s is .Set(sid) {
+                let items = if lst is .List(lid) { vm.lists.get_cloned(lid.to_u64()) ?? Vec.new() } else { Vec.new() }
+                for x in items { let _ = set_add(prog, mut vm, sid, x)? }
+            }
+            st_push(mut vm, gid, s)
+            .Normal
+        }
+        .NewDict => {
+            let d = new_dict_empty(mut vm)
+            st_push(mut vm, gid, d)
+            .Normal
+        }
+        .DictSet => {
+            let val = st_pop(mut vm, gid)
+            let key = st_pop(mut vm, gid)
+            let d = st_pop(mut vm, gid)
+            if d is .Dict(did) {
+                dict_set(prog, mut vm, did, key, val)?
+            }
+            st_push(mut vm, gid, d)
+            .Normal
+        }
+        .DictMerge => {
+            let src = st_pop(mut vm, gid)
+            let d = st_pop(mut vm, gid)
+            if d is .Dict(did) {
+                if src is .Dict(sid) {
+                    let es = vm.dicts.get_cloned(sid.to_u64()) ?? Vec.new()
+                    for en in es { dict_set(prog, mut vm, did, en.0, en.1)? }
+                } else if src is .Instance(_) && lookup_class_attr(vm, class_of(vm, src), "keys") is .Some(_) {
+                    let ksym = vm_intern(mut vm, "keys")
+                    let keysv = get_attr(prog, mut vm, src, ksym)?
+                    let keys = call_value(prog, mut vm, keysv, Vec.new(), Vec.new())?
+                    let ks = collect_iter(prog, mut vm, keys)?
+                    for k in ks {
+                        let v = subscript_get(prog, mut vm, src, k)?
+                        dict_set(prog, mut vm, did, k, v)?
+                    }
+                } else {
+                    fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, src)}' object is not a mapping")
+                }
+            }
+            st_push(mut vm, gid, d)
+            .Normal
+        }
+        .PairMake => {
+            let val = st_pop(mut vm, gid)
+            let key = st_pop(mut vm, gid)
+            let pair: Vec<Value> = [key, val]
+            let t = new_tuple(mut vm, move pair)
+            st_push(mut vm, gid, t)
+            .Normal
+        }
+        .ExtendKwList => {
+            let mapping = st_pop(mut vm, gid)
+            let kwlist = st_pop(mut vm, gid)
+            if mapping is .Dict(sid) {
+                let es = vm.dicts.get_cloned(sid.to_u64()) ?? Vec.new()
+                for en in es {
+                    if en.0 is .Str(_) {
+                        let pair: Vec<Value> = [en.0, en.1]
+                        let t = new_tuple(mut vm, move pair)
+                        if kwlist is .List(lid) { vm.lists[lid.to_u64()].push(t) }
+                    } else {
+                        fail make_err(CLS_TYPE_ERROR, "keywords must be strings")
+                    }
+                }
+            } else if mapping is .Instance(_) && lookup_class_attr(vm, class_of(vm, mapping), "keys") is .Some(_) {
+                let ksym = vm_intern(mut vm, "keys")
+                let keysv = get_attr(prog, mut vm, mapping, ksym)?
+                let keys = call_value(prog, mut vm, keysv, Vec.new(), Vec.new())?
+                let ks = collect_iter(prog, mut vm, keys)?
+                for k in ks {
+                    if k is .Str(_) {
+                        let v = subscript_get(prog, mut vm, mapping, k)?
+                        let pair: Vec<Value> = [k, v]
+                        let t = new_tuple(mut vm, move pair)
+                        if kwlist is .List(lid) { vm.lists[lid.to_u64()].push(t) }
+                    } else {
+                        fail make_err(CLS_TYPE_ERROR, "keywords must be strings")
+                    }
+                }
+            } else {
+                fail make_err(CLS_TYPE_ERROR, "argument after ** must be a mapping, not ${type_name(vm, mapping)}")
+            }
+            st_push(mut vm, gid, kwlist)
+            .Normal
+        }
+        .GetAttr(sym) => {
+            let o = st_pop(mut vm, gid)
+            let v = get_attr(prog, mut vm, o, sym)?
+            st_push(mut vm, gid, v)
+            .Normal
+        }
+        .SetAttr(sym) => {
+            let val = st_pop(mut vm, gid)
+            let o = st_pop(mut vm, gid)
+            set_attr(prog, mut vm, o, sym, val)?
+            .Normal
+        }
+        .SubscriptGet => {
+            let key = st_pop(mut vm, gid)
+            let o = st_pop(mut vm, gid)
+            let v = subscript_get(prog, mut vm, o, key)?
+            st_push(mut vm, gid, v)
+            .Normal
+        }
+        .SubscriptSet => {
+            let val = st_pop(mut vm, gid)
+            let key = st_pop(mut vm, gid)
+            let o = st_pop(mut vm, gid)
+            subscript_set(prog, mut vm, o, key, val)?
+            .Normal
+        }
+        .SliceMake => {
+            let step = st_pop(mut vm, gid)
+            let upper = st_pop(mut vm, gid)
+            let lower = st_pop(mut vm, gid)
+            let sl = new_slice(mut vm, lower, upper, step)
+            st_push(mut vm, gid, sl)
+            .Normal
+        }
+        .IterMake => {
+            let it = st_pop(mut vm, gid)
+            let itv = py_iter(prog, mut vm, it)?
+            st_push(mut vm, gid, itv)
+            .Normal
+        }
+        .ForNext(target) => {
+            let it = st_peek(vm, gid)
+            match py_next(prog, mut vm, it)? {
+                .Some(v) => {
+                    st_push(mut vm, gid, v)
+                    .Normal
+                }
+                .None => {
+                    let _ = st_pop(mut vm, gid)
+                    vm.gens[gid.to_u64()].ip = target.to_u64()
+                    .Normal
+                }
+            }
+        }
+        .CallOp => {
+            let kwlist = st_pop(mut vm, gid)
+            let poslist = st_pop(mut vm, gid)
+            let callee = st_pop(mut vm, gid)
+            let pos: Vec<Value> = Vec.new()
+            if poslist is .List(lid) {
+                let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
+                for x in items { pos.push(x) }
+            }
+            let kwargs: Vec<(u32, Value)> = Vec.new()
+            if kwlist is .List(lid) {
+                let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
+                for it in items {
+                    if it is .Tuple(tid) {
+                        let pair = vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
+                        if pair.len() == 2 && pair[0] is .Str(ks) {
+                            let kname = str_content(vm, ks)
+                            let sym = vm_intern(mut vm, kname)
+                            kwargs.push((sym, pair[1]))
+                        } else {
+                            fail make_err(CLS_TYPE_ERROR, "keywords must be strings")
+                        }
+                    }
+                }
+            }
+            let result = call_value(prog, mut vm, callee, move pos, move kwargs)?
+            st_push(mut vm, gid, result)
+            .Normal
+        }
+        .AssignPattern(tid) => {
+            let v = st_pop(mut vm, gid)
+            assign_target(prog, mut vm, env, tid, v)?
+            .Normal
+        }
+        .DeleteTarget(tid) => {
+            del_target(prog, mut vm, env, tid)?
+            .Normal
+        }
+        .ExecStmt(sid) => {
+            let _flow = exec_stmt(prog, mut vm, env, sid)?
+            .Normal
+        }
+        .EvalExpr(eid) => {
+            let v = eval_expr(prog, mut vm, env, eid)?
+            st_push(mut vm, gid, v)
+            .Normal
+        }
+        .YieldOp => {
+            let v = st_pop(mut vm, gid)
+            vm.gens[gid.to_u64()].yield_ip = op_ip
+            .Yield(v)
+        }
+        .YieldFromOp => {
+            let inner = st_pop(mut vm, gid)
+            let itv = if inner is .Gen(_) { inner } else { py_iter(prog, mut vm, inner)? }
+            vm.gens[gid.to_u64()].deleg = itv
+            vm.gens[gid.to_u64()].yield_ip = op_ip
+            .Normal
+        }
+        .ReturnOp => {
+            let v = st_pop(mut vm, gid)
+            .Ret(v)
+        }
+        .SetLeave(kind, target) => {
+            vm.gens[gid.to_u64()].leave_kind = kind
+            vm.gens[gid.to_u64()].leave_ip = target
+            .Normal
+        }
+        .SetLeaveReturn => {
+            let v = st_pop(mut vm, gid)
+            vm.gens[gid.to_u64()].leave_value = v
+            vm.gens[gid.to_u64()].leave_kind = 1
+            .Normal
+        }
+        .FinallyExit(outer_ip) => {
+            if vm.gens[gid.to_u64()].has_pending {
+                if outer_ip != std.u32.MAX {
+                    vm.gens[gid.to_u64()].ip = outer_ip.to_u64()
+                    return .Normal
+                }
+                let inst = vm.gens[gid.to_u64()].pend_inst
+                vm.gens[gid.to_u64()].has_pending = false
+                fail err_from_instance(mut vm, inst)
+            }
+            if vm.gens[gid.to_u64()].leave_kind != 0 {
+                if outer_ip != std.u32.MAX {
+                    vm.gens[gid.to_u64()].ip = outer_ip.to_u64()
+                    return .Normal
+                }
+                let kind = vm.gens[gid.to_u64()].leave_kind
+                vm.gens[gid.to_u64()].leave_kind = 0
+                if kind == 1 {
+                    let rv = vm.gens[gid.to_u64()].leave_value
+                    return .Ret(rv)
+                }
+                vm.gens[gid.to_u64()].ip = vm.gens[gid.to_u64()].leave_ip.to_u64()
+                return .Normal
+            }
+            .Normal
+        }
+        .RethrowPending => {
+            if vm.gens[gid.to_u64()].has_pending {
+                let inst = vm.gens[gid.to_u64()].pend_inst
+                fail err_from_instance(mut vm, inst)
+            }
+            fail make_err(CLS_RUNTIME_ERROR, "No active exception to reraise")
+        }
+        .RethrowActive => {
+            if vm.gens[gid.to_u64()].has_active {
+                let inst = vm.gens[gid.to_u64()].active_inst
+                fail err_from_instance(mut vm, inst)
+            }
+            fail make_err(CLS_RUNTIME_ERROR, "No active exception to reraise")
+        }
+        .RaiseValue => {
+            let v = st_pop(mut vm, gid)
+            gen_raise_value(prog, mut vm, gid, v)?
+            .Normal
+        }
+        .ExcMatch => {
+            let typ = st_pop(mut vm, gid)
+            let pcls = vm.gens[gid.to_u64()].pend_cls
+            let ok = exc_match(mut vm, pcls, typ)?
+            st_push(mut vm, gid, .Bool(ok))
+            .Normal
+        }
+        .ExcBind(sym) => {
+            let inst = vm.gens[gid.to_u64()].pend_inst
+            env_set(mut vm, env, sym, inst)?
+            vm.gens[gid.to_u64()].active_cls = vm.gens[gid.to_u64()].pend_cls
+            vm.gens[gid.to_u64()].active_inst = inst
+            vm.gens[gid.to_u64()].has_active = true
+            .Normal
+        }
+        .ClearPending => {
+            vm.gens[gid.to_u64()].has_pending = false
+            vm.gens[gid.to_u64()].pend_inst = .None
+            vm.gens[gid.to_u64()].has_active = false
+            vm.gens[gid.to_u64()].active_inst = .None
+            .Normal
+        }
+        .AssertFail => {
+            let msg = st_pop(mut vm, gid)
+            let args: Vec<Value> = Vec.new()
+            if !(msg is .None) { args.push(msg) }
+            let inst = make_exc_instance(mut vm, CLS_ASSERTION_ERROR, move args)
+            fail err_from_instance(mut vm, inst)
+        }
+        .MarkTry(mark_idx) => {
+            while vm.gens[gid.to_u64()].marks.len() <= mark_idx.to_u64() {
+                vm.gens[gid.to_u64()].marks.push(0)
+            }
+            let d = vm.gens[gid.to_u64()].stack.len().to_u32()
+            vm.gens[gid.to_u64()].marks[mark_idx.to_u64()] = d
+            .Normal
+        }
+    }
+}
+
+pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome fails { PyErr } {
+    let state = vm.gens[gid.to_u64()].state
+    if state is .Finished {
+        if act is .Throw { fail err }
+        return .Returned(.None)
+    }
+    let prev_env = vm.cur_env
+    let prev_func = vm.cur_func
+    let prev_owner = vm.cur_owner
+    vm.cur_env = vm.gens[gid.to_u64()].env
+    vm.cur_func = std.u32.MAX
+    vm.cur_owner = vm.gens[gid.to_u64()].owner_class
+    let outcome = gen_run(prog, mut vm, gid, act, send_val, move err) catch {
+        e => {
+            vm.gens[gid.to_u64()].state = .Finished
+            vm.cur_env = prev_env
+            vm.cur_func = prev_func
+            vm.cur_owner = prev_owner
+            if act is .Close {
+                let is_ge: bool = try { is_subclass(vm, e.cls, CLS_GENERATOR_EXIT)? } catch { PyErr { .. } => false }
+                if is_ge { return .Returned(.None) }
+            }
+            let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj }
+            fail owned
+        }
+    }
+    vm.cur_env = prev_env
+    vm.cur_func = prev_func
+    vm.cur_owner = prev_owner
+    if act is .Close && outcome is .Yielded(_) {
+        vm.gens[gid.to_u64()].state = .Finished
+        fail make_err(CLS_RUNTIME_ERROR, "generator ignored GeneratorExit")
+    }
+    outcome
+}
+
+fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome fails { PyErr } {
+    let mut_send = send_val
+    let state = vm.gens[gid.to_u64()].state
+    if state is .New {
+        if act is .Send && !(mut_send is .None) {
+            fail make_err(CLS_TYPE_ERROR, "can't send non-None value to a just-started generator")
+        }
+        if act is .Throw {
+            vm.gens[gid.to_u64()].state = .Finished
+            fail err
+        }
+        if act is .Close {
+            vm.gens[gid.to_u64()].state = .Finished
+            return .Returned(.None)
+        }
+        vm.gens[gid.to_u64()].state = .Running
+    } else {
+        // Suspended: deliver the resume action to the suspension point.
+        let delegating = !(vm.gens[gid.to_u64()].deleg is .None)
+        if delegating {
+            if act is .Throw {
+                let d = vm.gens[gid.to_u64()].deleg
+                if d is .Gen(dgid) {
+                    let sub: Option<GenOutcome> = try {
+                        let r = gen_resume(prog, mut vm, dgid, .Throw, .None, move err)?
+                        Option.Some(r)
+                    } catch {
+                        e => {
+                            vm.gens[gid.to_u64()].deleg = .None
+                            let yip = vm.gens[gid.to_u64()].yield_ip
+                            gen_route_exception(prog, mut vm, gid, yip, e)?
+                            Option.None
+                        }
+                    }
+                    match sub {
+                        .Some(.Yielded(v)) => {
+                            vm.gens[gid.to_u64()].state = .Suspended
+                            return .Yielded(v)
+                        }
+                        .Some(.Returned(rv)) => {
+                            vm.gens[gid.to_u64()].deleg = .None
+                            st_push(mut vm, gid, rv)
+                        }
+                        .None => {}
+                    }
+                } else {
+                    let yip = vm.gens[gid.to_u64()].yield_ip
+                    vm.gens[gid.to_u64()].deleg = .None
+                    gen_route_exception(prog, mut vm, gid, yip, err)?
+                }
+                mut_send = .None
+                vm.gens[gid.to_u64()].state = .Running
+            } else if act is .Close {
+                let d = vm.gens[gid.to_u64()].deleg
+                if d is .Gen(dgid) {
+                    let _ = gen_resume(prog, mut vm, dgid, .Close, .None, PyErr {}) catch { PyErr { .. } => GenOutcome.Returned(Value.None) }
+                }
+                vm.gens[gid.to_u64()].deleg = .None
+                let ge = generator_exit_error(mut vm)
+                let yip = vm.gens[gid.to_u64()].yield_ip
+                vm.gens[gid.to_u64()].state = .Running
+                gen_route_exception(prog, mut vm, gid, yip, ge)?
+                mut_send = .None
+            } else {
+                vm.gens[gid.to_u64()].state = .Running
+            }
+        } else {
+            let yip = vm.gens[gid.to_u64()].yield_ip
+            if act is .Throw {
+                vm.gens[gid.to_u64()].state = .Running
+                gen_route_exception(prog, mut vm, gid, yip, err)?
+            } else if act is .Close {
+                let ge = generator_exit_error(mut vm)
+                vm.gens[gid.to_u64()].state = .Running
+                gen_route_exception(prog, mut vm, gid, yip, ge)?
+            } else {
+                st_push(mut vm, gid, mut_send)
+                mut_send = .None
+                vm.gens[gid.to_u64()].state = .Running
+            }
+        }
+    }
+    // Main execution loop.
+    let running = true
+    while running {
+        // Delegated iteration (`yield from`).
+        if !(vm.gens[gid.to_u64()].deleg is .None) {
+            let d = vm.gens[gid.to_u64()].deleg
+            let sv = mut_send
+            mut_send = .None
+            if d is .Gen(dgid) {
+                let sub: Option<GenOutcome> = try {
+                    let dummy = PyErr {}
+                    let r = gen_resume(prog, mut vm, dgid, .Send, sv, move dummy)?
+                    Option.Some(r)
+                } catch {
+                    e => {
+                        vm.gens[gid.to_u64()].deleg = .None
+                        let yip = vm.gens[gid.to_u64()].yield_ip
+                        gen_route_exception(prog, mut vm, gid, yip, e)?
+                        Option.None
+                    }
+                }
+                match sub {
+                    .Some(.Yielded(v)) => {
+                        vm.gens[gid.to_u64()].state = .Suspended
+                        return .Yielded(v)
+                    }
+                    .Some(.Returned(rv)) => {
+                        vm.gens[gid.to_u64()].deleg = .None
+                        st_push(mut vm, gid, rv)
+                    }
+                    .None => {}
+                }
+            } else {
+                if !(sv is .None) {
+                    fail make_err(CLS_TYPE_ERROR, "can't send non-None value to a non-generator iterator")
+                }
+                match py_next(prog, mut vm, d)? {
+                    .Some(v) => {
+                        vm.gens[gid.to_u64()].state = .Suspended
+                        return .Yielded(v)
+                    }
+                    .None => {
+                        vm.gens[gid.to_u64()].deleg = .None
+                        st_push(mut vm, gid, .None)
+                    }
+                }
+            }
+            // Delegate produced something or finished: continue executing.
+        }
+        let code_id = vm.gens[gid.to_u64()].code_id
+        let ip = vm.gens[gid.to_u64()].ip.to_u32()
+        if ip.to_u64() >= vm.codes[code_id.to_u64()].ops.len() {
+            vm.gens[gid.to_u64()].state = .Finished
+            return .Returned(.None)
+        }
+        let op = vm.codes[code_id.to_u64()].ops[ip.to_u64()]
+        vm.gens[gid.to_u64()].ip = ip.to_u64() + 1
+        let step: StepOut = gen_exec_op(prog, mut vm, gid, op, ip) catch {
+            e => {
+                gen_route_exception(prog, mut vm, gid, ip, e)?
+                StepOut.Normal
+            }
+        }
+        match step {
+            .Normal => {}
+            .Yield(v) => {
+                vm.gens[gid.to_u64()].state = .Suspended
+                return .Yielded(v)
+            }
+            .Ret(v) => {
+                vm.gens[gid.to_u64()].state = .Finished
+                vm.gens[gid.to_u64()].ret_val = v
+                return .Returned(v)
+            }
+        }
+    }
+    .Returned(.None)
+}
+
+pub fn gen_method(prog: Program, mut vm: Vm, b: BuiltinId, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    if args.len() == 0 || !(args[0] is .Gen(_)) {
+        fail make_err(CLS_TYPE_ERROR, "descriptor requires a generator")
+    }
+    let gid = match args[0] {
+        .Gen(x) => x,
+        _ => 0,
+    }
+    if b is .GenClose {
+        let _ = gen_resume(prog, mut vm, gid, .Close, .None, PyErr {}) catch {
+            e => {
+                if is_subclass(vm, e.cls, CLS_GENERATOR_EXIT)? { return Value.None }
+                fail e
+            }
+        }
+        return Value.None
+    }
+    if b is .GenSend {
+        if args.len() != 2 { fail make_err(CLS_TYPE_ERROR, "send() takes exactly one argument") }
+        if vm.gens[gid.to_u64()].state is .New && !(args[1] is .None) {
+            fail make_err(CLS_TYPE_ERROR, "can't send non-None value to a just-started generator")
+        }
+        match gen_resume(prog, mut vm, gid, .Send, args[1], PyErr {})? {
+            .Yielded(v) => v,
+            .Returned(rv) => fail stop_iteration_error(mut vm, rv),
+        }
+    } else if b is .GenThrow {
+        if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "throw() takes at least one argument") }
+        let exc = args[1]
+        let mut_err: PyErr = PyErr {}
+        if exc is .Instance(_) {
+            let cls = class_of(vm, exc)
+            if !is_subclass(vm, cls, CLS_BASE_EXCEPTION)? {
+                fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+            }
+            mut_err = err_from_instance(mut vm, exc)
+        } else if exc is .Class(cid) {
+            if !is_subclass(vm, cid, CLS_BASE_EXCEPTION)? {
+                fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+            }
+            let inst_args: Vec<Value> = Vec.new()
+            if args.len() >= 3 && !(args[2] is .None) { inst_args.push(args[2]) }
+            let inst = call_class(prog, mut vm, cid, move inst_args, Vec.new())?
+            mut_err = err_from_instance(mut vm, inst)
+        } else {
+            fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+        }
+        match gen_resume(prog, mut vm, gid, .Throw, .None, move mut_err)? {
+            .Yielded(v) => v,
+            .Returned(rv) => fail stop_iteration_error(mut vm, rv),
+        }
+    } else {
+        fail make_err(CLS_RUNTIME_ERROR, "unknown generator method")
+    }
+}

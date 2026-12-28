@@ -59,7 +59,9 @@ Dependencies point **inward** only:
 | `domain/builtins.blood` | builtin functions, class constructors, math builtins, exception hierarchy registration |
 | `domain/methods*.blood` | builtin methods per receiver type (`str`, `list`/`tuple`/`dict`/`set`/`int`/`float`, `bytes`/`bytearray`) and method tables |
 | `domain/iter.blood` | iteration protocol: `iter`/`next`, ranges, dict views, lazy `map`/`filter`/`zip`/`enumerate`, iterators |
-| `domain/modules.blood` | pure built-in modules exposed as Python modules (`math`, `sys`) |
+| `domain/generators.blood` | generator AST compiler (`GenCode`/`Op`), resumable stack machine (`GenObj`, `gen_resume`), `send`/`throw`/`close`, `yield from`, lazy genexprs |
+| `domain/contextlib.blood` | `contextlib.contextmanager` decorator and `suppress` built-ins |
+| `domain/modules.blood` | pure built-in modules exposed as Python modules (`math`, `sys`, `contextlib`) |
 
 ## Key design decisions
 
@@ -68,7 +70,9 @@ Dependencies point **inward** only:
   fall out naturally, and passing values is a register copy.
 - **Arena AST + tree-walking evaluator** (`ADR 0003`): the parser fills an `Expr`/`Stmt` arena;
   `eval` borrows the `Program` immutably and mutates `Vm` separately, which satisfies Blood's
-  ownership rules without cloning the tree.
+  ownership rules without cloning the tree. Generator functions are compiled on first call to a
+  small stack-machine bytecode (`generators.blood`) so they can suspend/resume while preserving
+  locals, operand stack, try/finally state and delegation; normal functions stay tree-walked.
 - **Errors as failure values**: every evaluator step returns `fails { PyErr }`; Python
   `try/except` maps to Blood `catch`. No panics on valid or invalid user programs.
 - **Pure core**: output is captured; tests assert on the captured transcript, adapters print it.

@@ -20,11 +20,15 @@ $ ./pythonplon script.py arg1 arg2
   classes, inheritance with **C3 MRO**, `super()`, `@property`/`@classmethod`/`@staticmethod`,
   descriptors with `__get__`/`__set__`/`__delete__`/`__set_name__`, `__init_subclass__`,
   metaclasses (including `__new__`, `__call__`, `__prepare__`-free), dunder operators, comparisons,
-  comprehensions, generators expressions (eager), `try/except/else/finally`, `raise ... from`,
+  comprehensions, generator expressions (lazy), `try/except/else/finally`, `raise ... from`,
   `with` protocol, `global`/`nonlocal`, unpacking, slicing, walrus `:=`, `del`, `assert`.
 - **Object model**: `bool`/`int` (arbitrary precision via exact BigInt)/`float`/`str`/`bytes`/
   `bytearray`/`list`/`tuple`/`dict` (insertion ordered, hash-indexed)/`set`/`frozenset`/`range`/
   `slice`/iterators/classes/instances/functions/bound methods/modules.
+- **Generators and context managers**: true resumable generators compiled to an internal stack-machine
+  (`yield` as expression, `send`, `throw`, `close`, `return` value in `StopIteration`, `yield from`
+  delegation, `try/except/finally` across suspension points, lazy generator expressions);
+  `with` protocol; built-in `contextlib` module with `contextmanager` and `suppress`.
 - **Builtins and methods**: `print`, `len`, `range`, `int`, `float`, `str`, `bool`, `list`, `tuple`,
   `dict`, `set`, `frozenset`, `bytes`, `bytearray`, `abs`, `min`, `max`, `sum`, `sorted`, `reversed`,
   `enumerate`, `zip`, `map`, `filter`, `any`, `all`, `isinstance`, `issubclass`, `type`, `repr`,
@@ -35,7 +39,7 @@ $ ./pythonplon script.py arg1 arg2
   methods, numeric methods (`bit_length`, `bit_count`, `is_integer`, `hex`, `as_integer_ratio`).
 - **Modules**: `math` (60+ functions including `isqrt`, `lcm`, `gcd`, `comb`, `perm`, `dist`,
   `fsum` with Shewchuk exact partials, `modf`, `remainder`, `ldexp`, `isclose`), `sys` (`argv`,
-  `version`, `version_info`, `maxsize`, `exit`).
+  `version`, `version_info`, `maxsize`, `exit`), `contextlib` (`contextmanager`, `suppress`).
 - **Embedding API**: `pythonplon.app.run_source`, `run_string`, `run_embedded`,
   `run_with_bindings` — pure functions with no host services, returning captured stdout/stderr and
   exit code. See [docs/EMBEDDING.md](docs/EMBEDDING.md).
@@ -59,7 +63,9 @@ src/
     eval.blood call.blood     Evaluator (Flow), calling, classes, closures, exceptions
     builtins.blood            Builtin functions, class constructors, math builtins
     methods*.blood            Builtin methods for str, list/tuple/dict/set/int/float, bytes
-    modules.blood             Built-in `math` and `sys` modules
+    generators.blood          Generator bytecode compiler + resumable execution (yield/send/throw/close/yield from)
+    contextlib.blood          Built-in contextlib support (contextmanager, suppress)
+    modules.blood             Built-in `math`, `sys` and `contextlib` modules
   application/
     interpreter.blood         Use cases: run_source / run_string / run_embedded / run_with_bindings
     interpreter_tests.blood   Embedding tests
@@ -91,7 +97,7 @@ rules and key decisions.
 Requires Blood 0.0.25 (or compatible) and Clang 16+.
 
 ```sh
-blood test                      # Blood unit tests (41 tests across lexer/parser/embedding/demo)
+blood test                      # Blood unit tests (43 tests across lexer/parser/embedding/demo)
 blood check                     # type/ownership/failure checking
 blood lint                      # 0 errors, 0 warnings
 blood build pythonplon.cli.main -o ./pythonplon
@@ -103,16 +109,16 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
 
 ## Status and known limitations
 
-- Differential conformance: **33 / 35** corpus files pass (~2230 of ~2282 individual checks); all
-  tier-1 and tier-2 files pass, 6 of 8 tier-3 files pass. The remaining two (`t3_generators.py`,
-  `t3_context_managers.py`) require true resumable generator/coroutine support: `yield` inside a
-  function currently reports `RuntimeError: generators are not supported yet`, and the
-  `contextlib` module (which includes generator-based `contextmanager`) is not implemented.
+- Differential conformance: **35 / 35** corpus files pass (~2282 individual checks): all tier-1
+  (15/15), tier-2 (12/12) and tier-3 (8/8) files, including generators (`yield`, `send`, `throw`,
+  `close`, `yield from`, lazy generator expressions) and `contextlib` (`contextmanager`, `suppress`).
 - Not implemented: complex numbers (`(-1.0) ** 0.5` evaluates to NaN instead of a complex value),
-  `yield`/`yield from`/`async`, `exec`/`eval`, file I/O builtins (`open`), `datetime`/`json` etc.
-  stdlib modules beyond `math` and `sys`, garbage collection (execution is bounded by process
-  lifetime; arenas are append-only), full Unicode case-fold/character category tables (ASCII +
-  common ranges are implemented), recursion limit beyond ~900 frames.
+  `async`/`await`, `exec`/`eval`, file I/O builtins (`open`), stdlib modules beyond `math`, `sys`
+  and `contextlib`, garbage collection (execution is bounded by process lifetime; arenas are
+  append-only), full Unicode case-fold/category tables (ASCII + common ranges implemented),
+  recursion limit around ~900 Python frames, and a handful of minor edge semantics listed at the
+  end of `docs/CONFORMANCE.md` (augmented-assignment target re-evaluation, positional-only `/`
+  parameters, `round` on BigInt with `ndigits`, f-string sub-expression error line offsets).
 - See `docs/CONFORMANCE.md` for exact numbers and `docs/formal/PROOFS.md` for formally stated
   invariants and proof sketches.
 

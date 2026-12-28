@@ -205,6 +205,15 @@ pub enum BuiltinId {
     RangeCount
     SliceIndices
     ExcInit
+    GenSend
+    GenThrow
+    GenClose
+    ContextManagerDeco
+    SuppressCtor
+    SuppressEnter
+    SuppressExit
+    CMEnter
+    CMExit
     ObjectInit
     ObjectNew
     ObjectSetattr
@@ -273,6 +282,7 @@ pub enum Value {
     Instance(u32)
     Bound(u32)
     Iter(u32)
+    Gen(u32)
     Module(u32)
     Slice(u32)
     Range(u32)

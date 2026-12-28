@@ -46,6 +46,13 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .BytesCtor => call_builtin_class(prog, mut vm, CLS_BYTES, move args, move kwargs)?,
         .SliceCtor => call_builtin_class(prog, mut vm, CLS_SLICE, move args, move kwargs)?,
         .ObjectCtor => call_builtin_class(prog, mut vm, CLS_OBJECT, move args, move kwargs)?,
+        .GenSend | .GenThrow | .GenClose => gen_method(prog, mut vm, b, args, kwargs)?,
+        .ContextManagerDeco => builtin_contextmanager(mut vm, args, kwargs)?,
+        .SuppressCtor => builtin_suppress_ctor(mut vm, args, kwargs)?,
+        .SuppressEnter => .None,
+        .SuppressExit => builtin_suppress_exit(mut vm, args, kwargs)?,
+        .CMEnter => builtin_cm_enter(prog, mut vm, args, kwargs)?,
+        .CMExit => builtin_cm_exit(prog, mut vm, args, kwargs)?,
         .TypeNew => builtin_type_new(prog, mut vm, args, kwargs)?,
         .TypeCall => builtin_type_call(prog, mut vm, args, kwargs)?,
         .Abs => builtin_abs(prog, mut vm, args, kwargs)?,
@@ -632,6 +639,7 @@ fn value_identity(v: Value) -> i64 {
         .Range(id) => 0xF000000000i64 + id.to_i64(),
         .Super(id) => 0x11000000000i64 + id.to_i64(),
         .Unbound => 0x13000000000i64,
+        .Gen(id) => 0x14000000000i64 + id.to_i64(),
         .NotImplemented => 11,
         .Ellipsis => 12,
     }
@@ -834,16 +842,23 @@ fn builtin_iter(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, V
     it
 }
 
+fn stop_iteration_error(mut vm: Vm, rv: Value) -> PyErr {
+    let args_e: Vec<Value> = Vec.new()
+    if !(rv is .None) { args_e.push(rv) }
+    let inst = make_exc_instance(mut vm, CLS_STOP_ITERATION, move args_e)
+    err_from_instance(mut vm, inst)
+}
+
 fn builtin_next(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     no_kwargs("next", kwargs)?
     need_count("next", args, 1, 2)?
+    vm.last_stop_value = .None
     match py_next(prog, mut vm, args[0])? {
         .Some(v) => v,
         .None => {
             if args.len() == 2 { return args[1] }
-            let args_e: Vec<Value> = Vec.new()
-            let inst = make_exc_instance(mut vm, CLS_STOP_ITERATION, move args_e)
-            fail err_from_instance(mut vm, inst)
+            let rv = vm.last_stop_value
+            fail stop_iteration_error(mut vm, rv)
         }
     }
 }

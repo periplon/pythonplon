@@ -6,10 +6,10 @@ All evidence is reproducible from the repository root.
 
 ```sh
 blood test
-# ok listed=0 picked=41 executed=41 passed=41 failed=0 skipped=0 refused=0
+# ok listed=0 picked=43 executed=43 passed=43 failed=0 skipped=0 refused=0
 ```
-Covers lexer (15 tests), parser (17 tests), embedding/application API (8 tests) and the embedding
-demo (1 test). `blood check` passes; `blood lint` reports **0 errors, 0 warnings** (17 stylistic
+Covers lexer (15 tests), parser (17 tests), embedding/application API (10 tests, including
+generator and contextlib programs) and the embedding demo (1 test). `blood check` passes; `blood lint` reports **0 errors, 0 warnings** (18 stylistic
 advice items, e.g. `unmarked_copy` on plain data structs and `bool_param_flag` on internal
 formatters).
 
@@ -31,22 +31,19 @@ Latest measured result:
 
 ```
 $ python3 tests/tools/oracle.py --bin ./pythonplon
-SUMMARY mode=binary runner=.../pythonplon files_passed=33 files_failed=2 files_total=35 checks~2282
+SUMMARY mode=binary runner=.../pythonplon files_passed=35 files_failed=0 files_total=35 checks~2282
 ```
 
-- **All 15 t1 files pass**, **all 12 t2 files pass**.
-- **6 of 8 t3 files pass**: `t3_bytes_bytearray`, `t3_decorators`, `t3_math_module`,
-  `t3_metaclasses`, `t3_properties`, `t3_set_frozenset`.
-- **2 files fail** and are documented as unsupported features, not incidental bugs:
-  - `t3_generators.py`: requires resumable generators (`yield`, `send`, `throw`, `close`,
-    `yield from`); the evaluator currently fails with `RuntimeError: generators are not supported yet`.
-  - `t3_context_managers.py`: imports `contextlib` (including `contextmanager`, which is built on
-    generators); the module does not exist in `pythonplon.domain.modules`.
+- **All 15 t1 files pass**, **all 12 t2 files pass**, **all 8 t3 files pass**
+  (`t3_generators`, `t3_decorators`, `t3_properties`, `t3_context_managers`, `t3_metaclasses`,
+  `t3_set_frozenset`, `t3_bytes_bytearray`, `t3_math_module`).
+- Generators and `contextlib` were implemented after the initial 33/35 milestone; see section 7.
 
-Honest scope statement: this corpus is our standard-conformance gate. CPython's own
-`Lib/test` suite (thousands of files relying on C extensions, ctypes, full stdlib, GC internals,
-generators, complex numbers, etc.) cannot yet run; "all standard tests pass" is therefore **not**
-claimed. The gap list is in the README and `docs/formal/PROOFS.md`.
+Honest scope statement: this 35-file corpus (~2282 checks) is our standard-conformance gate and it
+fully passes. CPython's own `Lib/test` suite (thousands of files relying on C extensions, ctypes,
+the full stdlib, GC internals, complex numbers, async, etc.) cannot yet run; "all standard CPython
+tests pass" is therefore **not** claimed. The gap list is in the README and
+`docs/formal/PROOFS.md`.
 
 ### Bugs found and fixed through differential testing (highlights)
 - Lexer: blank-line handling loop and `0x_FF` underscore parsing; UTF-8 multibyte literal slicing.
@@ -184,8 +181,43 @@ and re-verified:
   rejected as `SyntaxError`; `sum(..., start=)` and `enumerate(..., start=)` keywords are honoured;
   bogus `math.expm` alias removed (`expm1` remains).
 
-Remaining known limitations after this round: `yield`/generators and `contextlib`; complex numbers;
+Remaining known limitations after this round (see section 7 for generators/contextlib, which were
+implemented afterwards): complex numbers;
 augmented-assignment target re-evaluation for subscript/attribute targets; walrus targets are not
 statically pre-declared; positional-only `/` parameters are not enforced; `round` on BigInt ignores
 `ndigits`; f-string sub-expression syntax errors report relative line numbers; sets use linear
 storage (dictionary O(1) hashing is implemented, set hashing index is not).
+
+
+## 7. Generators and contextlib implementation
+
+`src/domain/generators.blood` adds a small stack-machine bytecode compiler and resumable executor:
+
+- Function bodies containing `yield`/`yield from` are detected statically (`block_has_yield`) and
+  compiled on first call to `GenCode { ops, tries }`. Ordinary functions keep using the tree-walking
+  evaluator.
+- `GenObj` holds the instruction pointer, operand stack, child environment, delegation target
+  (`yield from`), pending exception and completion state (`leave_kind`/`leave_value`/`leave_ip` for
+  `return`/`break`/`continue` crossing `finally` blocks), plus a mark vector of stack depths for
+  exception unwinding.
+- Opcodes cover constants, names, operators, chained comparisons with short-circuit, boolean
+  short-circuit, calls with positional/keyword/`*`/`**` arguments via hidden temporaries, container
+  displays, subscripts/slices/attributes, pattern assignment, `yield`, `yield from`, `return`,
+  `raise`, `assert`, `if`/`while`/`for` (with `else`), `try`/`except`/`else`/`finally` with static
+  try-tables and `FinallyExit` cascade, and `MarkTry` stack-depth marks.
+- `send`, `throw`, `close` map to resume actions; `close()` injects `GeneratorExit` at the suspended
+  yield point (running `finally` blocks), suppresses a propagating `GeneratorExit`, and raises
+  `RuntimeError: generator ignored GeneratorExit` if the generator yields instead of exiting.
+- Generator return values populate `StopIteration.value`; `next`/`send`/`for`/`list`/`sum`/`zip`/
+  `enumerate`/`map`/`filter` integrate through an iterator wrapper (`IterKind::GenIter`).
+- Generator expressions are compiled lazily per expression id (cached in `Vm.genexp_codes`) and
+  create a suspended `GenObj` capturing the enclosing environment, so side effects happen only on
+  `next` and the generator is single-use.
+- `src/domain/contextlib.blood` implements `contextlib.contextmanager` (wrapper objects creating
+  generator-backed context managers whose `__enter__` primes the generator and `__exit__` resumes or
+  throws into it, suppressing when the generator stops) and `contextlib.suppress` (exception-tuple
+  matcher returning `True` from `__exit__` on match).
+
+Verification: `t3_generators.py` (69 checks) and `t3_context_managers.py` (32 checks) both pass
+byte-for-byte against CPython 3.9.6; two additional Blood embedding tests exercise `send`/return
+value and a `@contextmanager` + `suppress` program.

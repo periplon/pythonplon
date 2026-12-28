@@ -267,6 +267,14 @@ pub fn get_dunder(mut vm: Vm, v: Value, name: str) -> Option<Value> {
         if lookup_class_attr(vm, cls, name) is .Some(f) {
             return .Some(bind_if_method(mut vm, f, v))
         }
+        if cls == CLS_SUPPRESS {
+            if name == "__enter__" { return .Some(new_bound(mut vm, .Builtin(.SuppressEnter), v)) }
+            if name == "__exit__" { return .Some(new_bound(mut vm, .Builtin(.SuppressExit), v)) }
+        }
+        if cls == CLS_CM_INSTANCE {
+            if name == "__enter__" { return .Some(new_bound(mut vm, .Builtin(.CMEnter), v)) }
+            if name == "__exit__" { return .Some(new_bound(mut vm, .Builtin(.CMExit), v)) }
+        }
     }
     .None
 }
@@ -378,6 +386,11 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
             if is_subclass(vm, cls, CLS_BASE_EXCEPTION)? {
                 if name == "__cause__" || name == "__context__" { return Value.None }
                 if name == "__suppress_context__" { return .Bool(false) }
+                if name == "value" && is_subclass(vm, cls, CLS_STOP_ITERATION)? {
+                    let vargs = get_exc_args(vm, obj)
+                    if vargs.len() > 0 { return vargs[0] }
+                    return Value.None
+                }
                 if name == "code" && is_subclass(vm, cls, CLS_SYSTEM_EXIT)? {
                     let eargs = get_exc_args(vm, obj)
                     if eargs.len() > 0 { return eargs[0] }
@@ -545,6 +558,13 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
                 return new_bound(mut vm, .Builtin(b), obj)
             }
             fail make_err(CLS_ATTRIBUTE_ERROR, "'${type_name(vm, obj)}' object has no attribute '${name}'")
+        }
+        .Gen(_) => {
+            if name == "send" { return new_bound(mut vm, .Builtin(.GenSend), obj) }
+            if name == "throw" { return new_bound(mut vm, .Builtin(.GenThrow), obj) }
+            if name == "close" { return new_bound(mut vm, .Builtin(.GenClose), obj) }
+            if name == "__iter__" { return new_bound(mut vm, .Builtin(.Iter), obj) }
+            fail make_err(CLS_ATTRIBUTE_ERROR, "'generator' object has no attribute '${name}'")
         }
         .Super(sid) => {
             let s = vm.supers[sid.to_u64()]

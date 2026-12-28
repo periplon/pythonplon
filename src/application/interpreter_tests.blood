@@ -87,3 +87,53 @@ test "embed floats and bools round-trip through bindings" {
     let _ = found
     assert false
 }
+
+test "embed generators and send/throw/close work end to end" {
+    let src = """
+def counter(n):
+    i = 0
+    while i < n:
+        got = yield i
+        if got is not None:
+            i = got
+        else:
+            i += 1
+    return "done"
+
+g = counter(3)
+print(next(g))
+print(g.send(None))
+print(g.send(2))
+try:
+    next(g)
+except StopIteration as e:
+    print(e.value)
+"""
+    let o = run_string(src)
+    assert o.exit_code == 0
+    assert o.stdout == "0\n1\n2\ndone\n"
+}
+
+test "embed contextlib contextmanager and suppress work" {
+    let src = """
+import contextlib
+
+@contextlib.contextmanager
+def tag(name):
+    print("enter", name)
+    try:
+        yield name.upper()
+    finally:
+        print("exit", name)
+
+with tag("job") as t:
+    print("body", t)
+
+with contextlib.suppress(ZeroDivisionError):
+    _ = 1 / 0
+print("after")
+"""
+    let o = run_string(src)
+    assert o.exit_code == 0
+    assert o.stdout == "enter job\nbody JOB\nexit job\nafter\n"
+}

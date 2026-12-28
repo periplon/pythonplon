@@ -328,3 +328,45 @@ Additional targeted repro programs were run under both `python3` and `./pythonpl
 ---
 
 *End of document. Code citations reference `src/domain/` and `src/application/` as read during this audit.*
+
+
+---
+
+## Addendum: generators, yield from, and contextlib (implemented after the audit)
+
+The scope section above listed generators/contextlib as out of scope at the time of the original
+review. They have since been implemented, and the differential corpus is now 35/35 files passing:
+
+- **I10 — Generator frame preservation.** A suspended `GenObj` stores exactly the state needed to
+  resume a computation: `ip` (next instruction), `stack` (operand stack at the suspended `YieldOp`),
+  `env` (frame environment with locals/parameters), `yield_ip` (for routing `throw`/`close` through
+  the try-tables that covered the yield instruction), `deleg` (active `yield from` delegate) and
+  completion/exception state (`leave_kind`/`leave_value`/`leave_ip`, pending and active exception).
+  Resuming executes from `ip` with the saved stack; `YieldOp` pushes the sent value on resume, so
+  `value = yield x` continues as an expression. Because compiled bytecode keeps all control flow in
+  `ops` and all dynamic state in `GenObj`, suspension never depends on the native call stack.
+- **I11 — Try/finally and exception routing across suspension.** Each `GenCode` carries static
+  `TryInfo` entries with instruction ranges and stack-depth mark slots (`MarkTry`). On any error
+  (including `throw()`/`close()` injected at a suspended yield), `gen_route_exception` selects the
+  innermost covering entry by greatest start (ties broken by table order, `Except` before
+  `Finally`), restores the operand stack to the marked depth and jumps to the dispatch or finally
+  handler. `FinallyExit` cascades pending exceptions and `return`/`break`/`continue` completions
+  through nested finalizers; `ClearPending` prevents normal handler completion from re-raising.
+  Case analysis mirrors CPython's `SETUP_FINALLY` semantics for the tested statement shapes.
+- **I12 — Delegation (`yield from`).** `YieldFromOp` stores the sub-iterator in `deleg`;
+  `GenObj` forwards `send`, `throw` and `close` to delegated generators and forwards uncaught
+  exceptions at the yield-from site so enclosing `try` blocks catch them; completion values of
+  delegated generators become the expression result; non-generator iterators are advanced with
+  `py_next` and receive no non-None sends.
+- **I13 — `contextlib` contract.** `contextmanager(f)` wraps calls in a generator-backed context
+  manager: `__enter__` advances once and fails `RuntimeError("generator didn't yield")` if the
+  generator stops; `__exit__` with no exception advances and fails `RuntimeError("generator didn't
+  stop")` if it yields; with an exception it throws the exception at the yield point, returns true
+  when the generator stops (suppressing), and propagates errors raised out of the generator.
+  `suppress(*excs).__exit__` returns true exactly when the active exception class is a subclass of
+  one of the stored classes. Verified by `t3_context_managers.py` (32 checks) and embedding tests.
+
+These invariants are stated and argued on paper at the same level as I1–I9; the exhaustive
+executable evidence remains the differential corpus (69 generator checks + 32 context-manager
+checks) and the Blood unit tests. A machine-checked (Lean/Coq) treatment of the generator VM
+remains future work.

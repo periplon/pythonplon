@@ -322,6 +322,7 @@ pub fn py_eq(prog: Program, mut vm: Vm, a: Value, b: Value) -> bool fails { PyEr
         (.Class(x), .Class(y)) => x == y,
         (.Bound(x), .Bound(y)) => x == y,
         (.Iter(x), .Iter(y)) => x == y,
+        (.Gen(x), .Gen(y)) => x == y,
         (.Module(x), .Module(y)) => x == y,
         (.Slice(x), .Slice(y)) => x == y,
         _ => false,
@@ -702,6 +703,7 @@ pub fn values_identical(a: Value, b: Value) -> bool {
         (.Instance(x), .Instance(y)) => x == y,
         (.Bound(x), .Bound(y)) => x == y,
         (.Iter(x), .Iter(y)) => x == y,
+        (.Gen(x), .Gen(y)) => x == y,
         (.Module(x), .Module(y)) => x == y,
         (.Slice(x), .Slice(y)) => x == y,
         (.Range(x), .Range(y)) => x == y,
@@ -1396,6 +1398,7 @@ pub fn py_hash(prog: Program, mut vm: Vm, v: Value) -> i64 fails { PyErr } {
             class_of(vm, v).to_i64()
         }
         .List(_) | .Dict(_) | .Set(_) => fail make_err(CLS_TYPE_ERROR, "unhashable type: '${type_name(vm, v)}'"),
+        .Gen(id) => 0x14000000000i64 + id.to_i64(),
         _ => class_of(vm, v).to_i64(),
     }
 }

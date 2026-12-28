@@ -205,7 +205,11 @@ fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Ve
     let gdecls: Vec<u32> = Vec.new()
     let ndecls: Vec<u32> = Vec.new()
     scan_decls(prog, body, mut gdecls, mut ndecls)
-    make_function(mut vm, fname, params.clone(), defaults, body, mut_cenv, doc, local_syms, gdecls, ndecls)
+    let fval = make_function(mut vm, fname, params.clone(), defaults, body, mut_cenv, doc, local_syms, gdecls, ndecls)
+    if fval is .Func(fid) {
+        vm.funcs[fid.to_u64()].is_gen = block_has_yield(prog, body)
+    }
+    fval
 }
 
 fn add_target_names(prog: Program, tid: u32, mut out: Vec<u32>) {
@@ -626,7 +630,7 @@ fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64
     let ctxv = eval_expr(prog, mut vm, env, item.context)?
     let enter = match special_method(mut vm, ctxv, "__enter__") {
         .Some(m) => m
-        .None => fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, ctxv)}' object does not support the context manager protocol")
+        .None => fail make_err(CLS_ATTRIBUTE_ERROR, "__enter__")
     }
     let entered = call_value(prog, mut vm, enter, Vec.new(), Vec.new())?
     if item.target != NO_ID {
@@ -651,7 +655,7 @@ fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64
     }
     let exitm = match special_method(mut vm, ctxv, "__exit__") {
         .Some(m) => m
-        .None => fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, ctxv)}' object does not support the context manager protocol")
+        .None => fail make_err(CLS_ATTRIBUTE_ERROR, "__exit__")
     }
     let args3: Vec<Value> = [.None, .None, .None]
     let _ = call_value(prog, mut vm, exitm, move args3, Vec.new())?
@@ -1205,10 +1209,33 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails
             d
         }
         .GenExp { elt, gens } => {
-            let cenv = new_comp_env(mut vm, env)
-            let out: Vec<Value> = Vec.new()
-            comp_collect(prog, mut vm, cenv, gens, 0, elt, mut out)?
-            new_seq_iter(mut vm, move out)
+            let _ = gens
+            let code_id = ensure_genexp_code(prog, mut vm, eid)?
+            let gen_env = new_env(mut vm, env, .Function)
+            let gid = vm.gens.len().to_u32()
+            vm.gens.push(GenObj {
+                code_id,
+                env: gen_env,
+                ip: 0,
+                stack: Vec.new(),
+                deleg: .None,
+                state: .New,
+                yield_ip: 0,
+                leave_kind: 0,
+                leave_value: .None,
+                leave_ip: 0,
+                pend_cls: CLS_RUNTIME_ERROR,
+                pend_inst: .None,
+                has_pending: false,
+                active_cls: CLS_RUNTIME_ERROR,
+                active_inst: .None,
+                has_active: false,
+                ret_val: .None,
+                owner_class: vm.cur_owner,
+                func_name: "<genexpr>",
+                marks: Vec.new(),
+            })
+            .Gen(gid)
         }
         .NamedExpr { target, value } => {
             let v = eval_expr(prog, mut vm, env, value)?

@@ -31,6 +31,15 @@ fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>
         }
         .Class(cid) => call_class(prog, mut vm, cid, move args, move kwargs)?,
         .Instance(_) => {
+            let icls = class_of(vm, callee)
+            if icls == CLS_CM_WRAPPER {
+                let f = desc_get(vm, callee, "func") ?? fail make_err(CLS_TYPE_ERROR, "contextmanager wrapper has no func")
+                let g = call_value(prog, mut vm, f, move args, move kwargs)?
+                if !(g is .Gen(_)) { fail make_err(CLS_TYPE_ERROR, "generator function required") }
+                let inst = new_instance(mut vm, CLS_CM_INSTANCE)
+                desc_set(mut vm, inst, "gen", g)
+                return inst
+            }
             if get_dunder(mut vm, callee, "__call__") is .Some(m) {
                 return call_value(prog, mut vm, m, move args, move kwargs)?
             }
@@ -43,13 +52,13 @@ fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>
 /// Creates a function value from a `def` / `lambda` in the current environment.
 pub fn make_function(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, body: Block, closure_env: u32, doc: Option<str>, locals: Vec<u32>, globals_decl: Vec<u32>, nonlocals_decl: Vec<u32>) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, locals: locals.clone(), globals_decl: globals_decl.clone(), nonlocals_decl: nonlocals_decl.clone(), attrs: Vec.new() })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: locals.clone(), globals_decl: globals_decl.clone(), nonlocals_decl: nonlocals_decl.clone(), attrs: Vec.new() })
     .Func(fid)
 }
 
 pub fn make_lambda(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, expr_body: u32, closure_env: u32) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, locals: Vec.new(), globals_decl: Vec.new(), nonlocals_decl: Vec.new(), attrs: Vec.new() })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: Vec.new(), globals_decl: Vec.new(), nonlocals_decl: Vec.new(), attrs: Vec.new() })
     .Func(fid)
 }
 
@@ -159,6 +168,38 @@ pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>,
                 fail make_err(CLS_TYPE_ERROR, "${name}() missing required positional argument: '${sym_name(vm, p.name)}'")
             }
         }
+    }
+    if vm.funcs[fid.to_u64()].is_gen {
+        let code_id = ensure_func_code(prog, mut vm, fid)?
+        let gid = vm.gens.len().to_u32()
+        let owner = vm.cur_owner
+        let fname = name.clone()
+        vm.gens.push(GenObj {
+            code_id,
+            env,
+            ip: 0,
+            stack: Vec.new(),
+            deleg: .None,
+            state: .New,
+            yield_ip: 0,
+            leave_kind: 0,
+            leave_value: .None,
+            leave_ip: 0,
+            pend_cls: CLS_RUNTIME_ERROR,
+            pend_inst: .None,
+            has_pending: false,
+            active_cls: CLS_RUNTIME_ERROR,
+            active_inst: .None,
+            has_active: false,
+            ret_val: .None,
+            owner_class: owner,
+            func_name: fname,
+            marks: Vec.new(),
+        })
+        vm.cur_env = prev_env
+        vm.cur_func = prev_func
+        vm.cur_owner = prev_owner
+        return .Gen(gid)
     }
     let result = run_function_body(prog, mut vm, env, body, expr_body) catch {
         e => {

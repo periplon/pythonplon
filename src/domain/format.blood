@@ -165,6 +165,7 @@ pub fn py_repr(prog: Program, mut vm: Vm, v: Value) -> str fails { PyErr } {
         .Instance(_) => instance_repr(prog, mut vm, v)?,
         .Bound(_) => "<bound method>",
         .Iter(_) => "<iterator object>",
+        .Gen(_) => "<generator object>",
         .Module(id) => "<module '${vm.modules[id.to_u64()].name}'>",
         .Slice(id) => slice_repr(prog, mut vm, id)?,
         .Range(id) => range_repr(vm, id),

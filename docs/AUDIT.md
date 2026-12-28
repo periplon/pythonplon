@@ -351,3 +351,30 @@ Embedding tests (`interpreter_tests.blood`, 8 tests) omit: runtime error filenam
 11. Define a narrow embedding facade in `application/` (or a new `pythonplon.api` module) exposing `Session`/`Limit`/`Binding` and keep `Vm` internals private; move port default-adapter binding out of `ports/` into the composition root; consider removing/implementing `Reporter` in the architecture diagram; extend hooks for host builtins/import/print later.
 12. Performance: hash-index sets (reuse dict-style `Map`/chains), add borrow-based string accessors for iteration/indexing/hot lookups, reduce per-call param/env clones, reserve in bigint hot loops; extend `bench/` with set, string-index, bigint and exception kernels.
 13. Documentation hygiene: update lint count (17), README wording ("implemented methods" not "full set"), ARCHITECTURE diagram (no REPL/Reporter unless implemented), EMBEDDING limitations (traps fixed → then state guarantees precisely; dependency workspace; globals semantics; demo stderr), PROOFS line anchors + resolution table for §3.10 items + link invariant I10–I12 for safety (no traps, depth bounds, data-model invariants).
+
+
+---
+
+## Addendum: status after remediation and generator/contextlib work
+
+This audit reflects the tree at commit `932a5f4` plus the concurrent review fixes. Since then:
+
+- The audit-driven fixes from both remediation rounds were applied (`f837498` and follow-ups):
+  generator/contextlib support, resource-safety guards (range/slice/format/pow/parser/eval-depth/
+  cyclic repr/iteration mutation), NaN identity and numeric hash consistency, embedding contract
+  corrections (entry point, error lines/filename, SystemExit stderr, newline trimming, bindings),
+  module-level control-flow rejection, `sum`/`enumerate` keywords, and `math.expm` alias removal.
+- Generators (`yield`, `send`, `throw`, `close`, `yield from`, lazy generator expressions) are now
+  implemented via a stack-machine bytecode compiler and resumable executor in
+  `src/domain/generators.blood`, and `contextlib` (`contextmanager`, `suppress`) in
+  `src/domain/contextlib.blood`.
+- Current gates: `blood test` 43/43, `blood check` ok, `blood lint` 0 errors / 0 warnings,
+  differential oracle **35/35 files pass (~2282 checks)**, benchmark outputs match CPython.
+
+Remaining open items from the findings above (not blocking the 35/35 conformance gate): complex
+numbers (no complex type), `async`/`await`, `exec`/`eval`, file I/O builtins and the wider stdlib,
+garbage collection, sets still use linear storage (dicts are hash-indexed), augmented-assignment
+target re-evaluation for subscript/attribute targets, positional-only `/` parameters not enforced,
+`round` on BigInt ignores `ndigits`, f-string sub-expression syntax errors report relative line
+numbers, and there is still no true host-isolation sandbox (arbitrary Python code runs with the
+process's resources; embedding limits are advisory rather than a capability sandbox).
