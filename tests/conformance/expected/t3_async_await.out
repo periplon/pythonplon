@@ -1,0 +1,19 @@
+PASS coro_type 'coroutine'
+PASS coro_send 5
+PASS await_chain 13
+PASS coro_exc 'boom'
+PASS agen_type 'async_generator'
+PASS agen_stop 'StopAsyncIteration'
+PASS agen_manual (1, 2, 15)
+PASS async_for [0, 2, 4]
+PASS async_comps ([10, 20, 30], {2: 3, 3: 4})
+PASS async_with ['entered', 'before', 'after']
+PASS custom_awaitable 42
+PASS async_method 15
+PASS asyncio_run (4, 6, [8, 10])
+PASS is_coro_func True
+PASS is_coro_obj True
+PASS bad_await 'SyntaxError'
+PASS bad_yieldfrom 'SyntaxError'
+PASS bad_return 'SyntaxError'
+SUMMARY passed=18 failed=0

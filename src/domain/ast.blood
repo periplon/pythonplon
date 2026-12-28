@@ -80,6 +80,7 @@ pub struct CompFor {
     target: u32
     iter: u32
     ifs: Vec<u32>
+    is_async: bool
 }
 
 /// One piece of an f-string: literal text (pool id) or an expression with an
@@ -163,8 +164,10 @@ pub enum StmtKind {
     If { cond: u32, body: Block, orelse: Block }
     While { cond: u32, body: Block, orelse: Block }
     For { target: u32, iter: u32, body: Block, orelse: Block }
+    AsyncFor { target: u32, iter: u32, body: Block, orelse: Block }
     Try { body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block, finalbody: Block }
     With { items: Vec<WithItem>, body: Block }
+    AsyncWith { items: Vec<WithItem>, body: Block }
     FuncDef { name: u32, params: Vec<Param>, body: Block, decorators: Vec<u32>, is_async: bool }
     ClassDef { name: u32, bases: Vec<u32>, keywords: Vec<CallArg>, body: Block, decorators: Vec<u32> }
     Import { names: Vec<ImportAlias> }

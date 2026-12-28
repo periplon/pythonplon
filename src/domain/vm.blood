@@ -38,6 +38,7 @@ pub struct FuncObj {
     attrs: Vec<(u32, Value)>
     dict_obj: u32
     dyn_prog: i64
+    async_kind: u8
 }
 
 pub struct ClassObj {
@@ -132,6 +133,7 @@ pub struct Vm {
     sets: Vec<Vec<Value>>
     funcs: Vec<FuncObj>
     bigs: Vec<BigInt>
+    complexes: Vec<ComplexObj>
     classes: Vec<ClassObj>
     instances: Vec<InstObj>
     bounds: Vec<BoundObj>
@@ -190,6 +192,7 @@ pub fn vm_init(prog: Program) -> Vm {
         sets: Vec.new(),
         funcs: Vec.new(),
         bigs: Vec.new(),
+        complexes: Vec.new(),
         classes: Vec.new(),
         instances: Vec.new(),
         bounds: Vec.new(),
@@ -366,6 +369,9 @@ fn init_classes(mut vm: Vm) {
     add_class(mut vm, "GenericAlias", [CLS_OBJECT])
     add_class(mut vm, "memoryview", [CLS_OBJECT])
     add_class(mut vm, "complex", [CLS_OBJECT])
+    add_class(mut vm, "coroutine", [CLS_OBJECT])
+    add_class(mut vm, "async_generator", [CLS_OBJECT])
+    add_class(mut vm, "async_generator_asend", [CLS_OBJECT])
 }
 
 fn register_builtin(mut vm: Vm, name: str, f: BuiltinId) {
@@ -808,6 +814,7 @@ pub fn class_of(vm: Vm, v: Value) -> u32 {
         .Int(_) => CLS_INT
         .Big(_) => CLS_INT
         .Float(_) => CLS_FLOAT
+        .Complex(_) => CLS_COMPLEX
         .Str(_) => CLS_STR
         .Bytes(_) => CLS_BYTES
         .List(_) => CLS_LIST
@@ -842,7 +849,11 @@ pub fn class_of(vm: Vm, v: Value) -> u32 {
             .GenIter(_) => CLS_ITERATOR
         }
         .Module(_) => CLS_MODULE
-        .Gen(_) => CLS_GENERATOR
+        .Gen(id) => match vm.gens[id.to_u64()].kind {
+            .Generator => CLS_GENERATOR
+            .Coroutine => CLS_COROUTINE
+            .AsyncGen => CLS_ASYNC_GENERATOR
+        }
         .Slice(_) => CLS_SLICE
         .Range(_) => CLS_RANGE
         .Super(_) => CLS_OBJECT

@@ -326,6 +326,7 @@ fn unbound_builtin_method(cid: u32, name: str) -> Option<BuiltinId> {
     if cid == CLS_FROZENSET { return frozenset_method(name) }
     if cid == CLS_INT || cid == CLS_BOOL { return int_method_id(name) }
     if cid == CLS_FLOAT { return float_method_id(name) }
+    if cid == CLS_COMPLEX { return complex_method_id(name) }
     Option.None
 }
 
@@ -404,6 +405,10 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
     }
     match obj {
         .Instance(id) => {
+            if vm.instances[id.to_u64()].class == CLS_ASYNC_OP {
+                if name == "__await__" { return new_bound(mut vm, .Builtin(.AsyncOpAwait), obj) }
+                fail make_err(CLS_ATTRIBUTE_ERROR, "'async_generator_asend' object has no attribute '${name}'")
+            }
             if func_dict_fid(vm, obj) is .Some(fid0) {
                 match func_dict_attr(prog, mut vm, obj, fid0, name)? {
                     .Some(v) => return v,
@@ -483,6 +488,14 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
                     if eargs.len() > 0 { return eargs[0] }
                     return Value.None
                 }
+            }
+            if cls == CLS_SUPPRESS {
+                if name == "__enter__" { return new_bound(mut vm, .Builtin(.SuppressEnter), obj) }
+                if name == "__exit__" { return new_bound(mut vm, .Builtin(.SuppressExit), obj) }
+            }
+            if cls == CLS_CM_INSTANCE {
+                if name == "__enter__" { return new_bound(mut vm, .Builtin(.CMEnter), obj) }
+                if name == "__exit__" { return new_bound(mut vm, .Builtin(.CMExit), obj) }
             }
             if cls == CLS_STDOUT || cls == CLS_STDERR {
                 if name == "write" { return .Builtin(if cls == CLS_STDOUT { .StdoutWrite } else { .StderrWrite }) }
@@ -687,6 +700,9 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
             }
             if name == "__name__" { return new_str(mut vm, vm.funcs[id.to_u64()].name.clone()) }
             if name == "__qualname__" { return new_str(mut vm, vm.funcs[id.to_u64()].name.clone()) }
+            if name == "__iscoroutinefunction__" { return .Bool(vm.funcs[id.to_u64()].async_kind == 1) }
+            if name == "__isasyncgenfunction__" { return .Bool(vm.funcs[id.to_u64()].async_kind == 2) }
+            if name == "__isgeneratorfunction__" { return .Bool(vm.funcs[id.to_u64()].is_gen && vm.funcs[id.to_u64()].async_kind == 0) }
             if name == "__get__" { return new_bound(mut vm, .Builtin(.FunctionGet), obj) }
             if name == "__module__" {
                 let menv = func_module_env(vm, id)
@@ -762,7 +778,14 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
             if name == "indices" { return new_bound(mut vm, .Builtin(.SliceIndices), obj) }
             fail make_err(CLS_ATTRIBUTE_ERROR, "'slice' object has no attribute '${name}'")
         }
-        .Str(_) | .Bytes(_) | .List(_) | .Tuple(_) | .Dict(_) | .Set(_) | .Int(_) | .Bool(_) | .Big(_) | .Float(_) => {
+        .Str(_) | .Bytes(_) | .List(_) | .Tuple(_) | .Dict(_) | .Set(_) | .Int(_) | .Bool(_) | .Big(_) | .Float(_) | .Complex(_) => {
+            if obj is .Complex(cid0) {
+                let z0 = complex_value(vm, cid0)
+                if name == "real" { return .Float(z0.re) }
+                if name == "imag" { return .Float(z0.im) }
+                if name == "conjugate" { return new_bound(mut vm, .Builtin(.ComplexConjugate), obj) }
+                if name == "__abs__" { return new_bound(mut vm, .Builtin(.Abs), obj) }
+            }
             if name == "real" || name == "imag" || name == "numerator" || name == "denominator" {
                 if obj is .Int(_) || obj is .Bool(_) || obj is .Big(_) {
                     if name == "real" || name == "numerator" { return if obj is .Big(_) { obj } else { .Int(as_int(obj) ?? 0) } }
@@ -788,11 +811,56 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
             }
             fail make_err(CLS_ATTRIBUTE_ERROR, "'${type_name(vm, obj)}' object has no attribute '${name}'")
         }
-        .Gen(_) => {
+        .Gen(gid) => {
+            let gkind = vm.gens[gid.to_u64()].kind
+            let gname = vm.gens[gid.to_u64()].func_name.clone()
+            if gkind is .Coroutine {
+                if name == "send" { return new_bound(mut vm, .Builtin(.GenSend), obj) }
+                if name == "throw" { return new_bound(mut vm, .Builtin(.GenThrow), obj) }
+                if name == "close" { return new_bound(mut vm, .Builtin(.GenClose), obj) }
+                if name == "__await__" { return new_bound(mut vm, .Builtin(.CoroutineAwait), obj) }
+                if name == "__name__" { return new_str(mut vm, gname) }
+                if name == "cr_running" { return .Bool(vm.gens[gid.to_u64()].state is .Running) }
+                if name == "cr_await" { return .None }
+                if name == "cr_frame" { return .None }
+                if name == "cr_code" { return new_instance(mut vm, CLS_OBJECT) }
+                if name == "cr_state" {
+                    let st = vm.gens[gid.to_u64()].state
+                    return new_str(mut vm, if st is .New { "CORO_CREATED" } else if st is .Suspended { "CORO_SUSPENDED" } else if st is .Running { "CORO_RUNNING" } else { "CORO_CLOSED" })
+                }
+                fail make_err(CLS_ATTRIBUTE_ERROR, "'coroutine' object has no attribute '${name}'")
+            }
+            if gkind is .AsyncGen {
+                if name == "__aiter__" { return new_bound(mut vm, .Builtin(.AsyncGenAiter), obj) }
+                if name == "__anext__" { return new_bound(mut vm, .Builtin(.AsyncGenANext), obj) }
+                if name == "asend" { return new_bound(mut vm, .Builtin(.AsyncGenAsend), obj) }
+                if name == "athrow" { return new_bound(mut vm, .Builtin(.AsyncGenAthrow), obj) }
+                if name == "aclose" { return new_bound(mut vm, .Builtin(.AsyncGenAclose), obj) }
+                if name == "__name__" { return new_str(mut vm, gname) }
+                if name == "ag_running" { return .Bool(vm.gens[gid.to_u64()].state is .Running) }
+                if name == "ag_await" { return .None }
+                if name == "ag_frame" { return .None }
+                if name == "ag_code" { return new_instance(mut vm, CLS_OBJECT) }
+                if name == "ag_state" {
+                    let st2 = vm.gens[gid.to_u64()].state
+                    return new_str(mut vm, if st2 is .New { "AG_CREATED" } else if st2 is .Suspended { "AG_SUSPENDED" } else if st2 is .Running { "AG_RUNNING" } else { "AG_CLOSED" })
+                }
+                fail make_err(CLS_ATTRIBUTE_ERROR, "'async_generator' object has no attribute '${name}'")
+            }
             if name == "send" { return new_bound(mut vm, .Builtin(.GenSend), obj) }
             if name == "throw" { return new_bound(mut vm, .Builtin(.GenThrow), obj) }
             if name == "close" { return new_bound(mut vm, .Builtin(.GenClose), obj) }
             if name == "__iter__" { return new_bound(mut vm, .Builtin(.Iter), obj) }
+            if name == "__next__" { return new_bound(mut vm, .Builtin(.Next), obj) }
+            if name == "__name__" { return new_str(mut vm, gname) }
+            if name == "gi_running" { return .Bool(vm.gens[gid.to_u64()].state is .Running) }
+            if name == "gi_yieldfrom" { return vm.gens[gid.to_u64()].deleg }
+            if name == "gi_frame" { return .None }
+            if name == "gi_code" { return new_instance(mut vm, CLS_OBJECT) }
+            if name == "gi_state" {
+                let st3 = vm.gens[gid.to_u64()].state
+                return new_str(mut vm, if st3 is .New { "GEN_CREATED" } else if st3 is .Suspended { "GEN_SUSPENDED" } else if st3 is .Running { "GEN_RUNNING" } else { "GEN_CLOSED" })
+            }
             fail make_err(CLS_ATTRIBUTE_ERROR, "'generator' object has no attribute '${name}'")
         }
         .Super(sid) => {

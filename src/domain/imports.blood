@@ -51,6 +51,10 @@ fn collect_stmt(prog: Program, sid: u32, mut out: Vec<ImportRef>) {
             collect_block(prog, body, mut out)
             collect_block(prog, orelse, mut out)
         }
+        .AsyncFor { body, orelse, .. } => {
+            collect_block(prog, body, mut out)
+            collect_block(prog, orelse, mut out)
+        }
         .Try { body, handler_blocks, orelse, finalbody, .. } => {
             collect_block(prog, body, mut out)
             for hb in handler_blocks { collect_block(prog, hb, mut out) }
@@ -58,6 +62,7 @@ fn collect_stmt(prog: Program, sid: u32, mut out: Vec<ImportRef>) {
             collect_block(prog, finalbody, mut out)
         }
         .With { body, .. } => collect_block(prog, body, mut out),
+        .AsyncWith { body, .. } => collect_block(prog, body, mut out),
         .FuncDef { body, .. } => collect_block(prog, body, mut out),
         .ClassDef { body, .. } => collect_block(prog, body, mut out),
         _ => {}

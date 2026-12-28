@@ -150,6 +150,7 @@ pub fn py_repr(prog: Program, mut vm: Vm, v: Value) -> str fails { PyErr } {
             big_to_str(b)
         },
         .Float(x) => float_repr(x),
+        .Complex(id) => complex_repr(vm, id),
         .Str(id) => str_repr(str_content(vm, id)),
         .Bytes(id) => bytes_repr(vm, id),
         .List(id) => list_repr(prog, mut vm, id)?,
@@ -165,7 +166,15 @@ pub fn py_repr(prog: Program, mut vm: Vm, v: Value) -> str fails { PyErr } {
         .Instance(_) => instance_repr(prog, mut vm, v)?,
         .Bound(_) => "<bound method>",
         .Iter(_) => "<iterator object>",
-        .Gen(_) => "<generator object>",
+        .Gen(id) => {
+            let g = vm.gens[id.to_u64()]
+            let fname = g.func_name.clone()
+            match g.kind {
+                .Coroutine => "<coroutine object ${fname}>"
+                .AsyncGen => "<async_generator object ${fname}>"
+                .Generator => "<generator object ${fname}>"
+            }
+        },
         .Module(id) => {
             let mn = vm.modules[id.to_u64()].name.clone()
             let mp = vm.modules[id.to_u64()].path.clone()
@@ -515,6 +524,22 @@ pub fn format_value(prog: Program, mut vm: Vm, v: Value, spec: str) -> str fails
         let n = as_int(v) ?? 0
         return format_int(prog, mut vm, v, n, width, fill, align, sign, group_char, precision, ftype, alt, zero_pad)?
     }
+    if v is .Complex(cid) {
+        if ftype == 0 || ftype == 's' {
+            let s0 = py_str(prog, mut vm, v)?
+            return align_text(s0, width, fill, align)
+        }
+        let z = complex_value(vm, cid)
+        let neg_imag = std.f64.to_bits(z.im) >> 63 != 0
+        let ai = if neg_imag { - z.im } else { z.im }
+        let rs = format_float(prog, mut vm, z.re, 0, ' ', align, sign, group_char, precision, ftype, alt)?
+        let ims = format_float(prog, mut vm, ai, 0, ' ', align, 0, group_char, precision, ftype, alt)?
+        let body: str = rs
+        if neg_imag { body.push("-") } else { body.push("+") }
+        body.push(ims)
+        body.push("j")
+        return align_text(body, width, fill, align)
+    }
     fail make_err(CLS_VALUE_ERROR, "Unknown format code '${std.text.from_scalar(ftype.to_u32())}' for object of type '${type_name(vm, v)}'")
 }
 
@@ -522,7 +547,7 @@ fn is_digit_byte(c: u8) -> bool { c >= '0' && c <= '9' }
 
 fn is_numeric_format(v: Value) -> bool {
     match v {
-        .Int(_) | .Bool(_) | .Big(_) | .Float(_) => true
+        .Int(_) | .Bool(_) | .Big(_) | .Float(_) | .Complex(_) => true
         _ => false,
     }
 }

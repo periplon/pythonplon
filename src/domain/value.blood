@@ -154,6 +154,14 @@ pub enum BuiltinId {
     PropertyGet
     FunctionGet
     TypeMro
+    ComplexConjugate
+    AsyncGenAiter
+    AsyncGenANext
+    AsyncGenAsend
+    AsyncGenAthrow
+    AsyncGenAclose
+    CoroutineAwait
+    AsyncOpAwait
     ListAppend
     ListExtend
     ListInsert
@@ -324,6 +332,7 @@ pub enum Value {
     Int(i64)
     Big(u32)
     Float(f64)
+    Complex(u32)
     Str(u32)
     Bytes(u32)
     List(u32)
@@ -355,6 +364,7 @@ pub enum Const {
     Int(i64)
     BigInt(u32)
     Float(f64)
+    Complex(f64, f64)
     Str(u32)
     Bytes(u32)
     Ellipsis

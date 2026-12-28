@@ -57,13 +57,15 @@ src/
     error.blood               PyErr + built-in exception class ids
     ops.blood                 Python operators, truthiness, comparisons, hashing
     bigint.blood              Arbitrary-precision integer arithmetic
+    complex.blood             Complex numbers (arena objects, arithmetic, parsing, repr)
     attr.blood                Attribute/descriptor/subscript protocol, dict/set storage
     iter.blood                Iterator protocol and iterator kinds
     format.blood              repr/str, float shortest round-trip, format spec, str.format, %
     eval.blood call.blood     Evaluator (Flow), calling, classes, closures, exceptions
     builtins.blood            Builtin functions, class constructors, math builtins
     methods*.blood            Builtin methods for str, list/tuple/dict/set/int/float, bytes
-    generators.blood          Generator bytecode compiler + resumable execution (yield/send/throw/close/yield from)
+    generators.blood          Generator bytecode compiler + resumable execution (yield/send/throw/close/yield from/await/async for/async with)
+    async_runtime.blood       Coroutine driving, awaitables, async generators, async iteration helpers
     contextlib.blood          Built-in contextlib support (contextmanager, suppress)
     modules.blood             Built-in `math`, `sys`, `builtins`, module importer and `sys.modules`
     imports.blood             Pure AST import collector + shim-module registry
@@ -103,7 +105,7 @@ rules and key decisions.
 Requires Blood 0.0.25 (or compatible) and Clang 16+.
 
 ```sh
-blood test                      # Blood unit tests (46 tests across lexer/parser/embedding/demo)
+blood test                      # Blood unit tests (49 tests across lexer/parser/embedding/demo)
 blood check                     # type/ownership/failure checking
 blood lint                      # 0 errors
 blood build pythonplon.cli.main -o ./pythonplon
@@ -116,9 +118,12 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
 
 ## Status and known limitations
 
-- Differential conformance: **35 / 35** corpus files pass (~2282 individual checks): all tier-1
-  (15/15), tier-2 (12/12) and tier-3 (8/8) files, including generators (`yield`, `send`, `throw`,
-  `close`, `yield from`, lazy generator expressions) and `contextlib` (`contextmanager`, `suppress`).
+- Differential conformance: **37 / 37** corpus files pass (~2364 individual checks): all tier-1
+  (15/15), tier-2 (12/12) and tier-3 (10/10) files, including generators (`yield`, `send`, `throw`,
+  `close`, `yield from`, lazy generator expressions), `contextlib` (`contextmanager`, `suppress`),
+  complex numbers (`1j` literals, arithmetic, constructor/string parsing, repr/format, `cmath`) and
+  async/await (coroutines, awaitables, async generators `asend`/`athrow`/`aclose`, `async for`,
+  `async with`, async comprehensions, `asyncio` basics).
 - Standard library: the CLI discovers the host Python 3.9 `Lib/` tree (or `PYTHONPLON_PATH` /
   `PYTHONPLON_STDLIB`), recursively parses imported `.py` files into the shared arena, and runs
   real stdlib modules such as `functools`, `copy`, `types`, `abc`, `weakref`, `reprlib`, `heapq`,
@@ -128,13 +133,21 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   and a small `test.support`). `eval`/`exec`/`compile`, relative/package imports, `sys.path`,
   `sys.modules`, `__import__`, star imports and `__main__` module registration are implemented.
 - CPython tests: **15 / 15** vendored CPython v3.9.6 test files pass (88 test methods).
-- Not implemented: full complex numbers (a `complex` class exists, but `1j` literals evaluate as
-  floats and arithmetic is not complex), full `async`/`await` semantics (async defs parse and
-  behave as generators), file I/O builtins (`open`), C extensions and modules needing them
-  (`_io`, `_sre`/`re`, `_struct`/`struct`, `os`, `array`, `zlib`, ...), garbage collection
-  (arenas are append-only), full Unicode case-fold/category tables (ASCII + common ranges
-  implemented), recursion limit around ~900 Python frames, and a handful of minor edge semantics
-  listed at the end of `docs/CONFORMANCE.md`.
+- Complex numbers are IEEE-double based (`complex.blood`) with CPython-compatible literals,
+  arithmetic, `complex()`/string conversion, repr/format, hashing, `abs`/`conjugate` and a `cmath`
+  shim; no exact arbitrary-precision complex arithmetic.
+- Async/await is implemented on the generator VM: `async def` returns real coroutine objects,
+  `await` drives coroutines/`__await__` awaitables (synchronously, with no scheduler suspension),
+  `async for` compiles to `AsyncForNext`/`AsyncIterMake`, `async with`/`with` compile to resumable
+  try/finally bytecode so `yield` and `await` can suspend inside them, async generators expose
+  `asend`/`athrow`/`aclose`, and `asyncio`/`inspect` compatibility shims cover common usage
+  (`run`, `sleep`, `gather`, `Future`, `Task`, `create_task`, `iscoroutine*`). There is no
+  concurrent event loop or task scheduling.
+- Not implemented: file I/O builtins (`open`), C extensions and modules needing them (`_io`,
+  `_sre`/`re`, `_struct`/`struct`, `os`, `array`, `zlib`, ...), garbage collection (arenas are
+  append-only), full Unicode case-fold/category tables (ASCII + common ranges implemented),
+  recursion limit around ~900 Python frames, and a handful of minor edge semantics listed at the
+  end of `docs/CONFORMANCE.md`.
 - See `docs/CONFORMANCE.md` for exact numbers and `docs/formal/PROOFS.md` for formally stated
   invariants and proof sketches.
 

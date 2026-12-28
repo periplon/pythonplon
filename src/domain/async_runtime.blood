@@ -1,0 +1,198 @@
+/// Coroutine, async generator and async-for helper runtime.
+namespace pythonplon.domain
+
+pub fn async_op_make(mut vm: Vm, gid: u32, action: i64, value: Value) -> Value {
+    let attrs: Vec<(u32, Value)> = Vec.new()
+    let gs = vm_intern(mut vm, "__gen")
+    attrs.push((gs, .Int(gid.to_i64())))
+    let asy = vm_intern(mut vm, "__action")
+    attrs.push((asy, .Int(action)))
+    let vs = vm_intern(mut vm, "__value")
+    attrs.push((vs, value))
+    new_instance_attrs_pub(mut vm, CLS_ASYNC_OP, move attrs)
+}
+
+pub fn async_op_attr(vm: Vm, obj: Value, name: str) -> Option<Value> {
+    if obj is .Instance(iid) && vm.instances[iid.to_u64()].class == CLS_ASYNC_OP {
+        for pair in vm.instances[iid.to_u64()].attrs {
+            if sym_name(vm, pair.0) == name { return .Some(pair.1) }
+        }
+    }
+    .None
+}
+
+pub fn stop_async_iteration_error(mut vm: Vm) -> PyErr {
+    let args: Vec<Value> = Vec.new()
+    let inst = make_exc_instance(mut vm, CLS_STOP_ASYNC_ITERATION, move args)
+    err_from_instance(mut vm, inst)
+}
+
+fn drive_gen_sync(prog: Program, mut vm: Vm, gid: u32) -> Value fails { PyErr } {
+    let going = true
+    while going {
+        match gen_resume(prog, mut vm, gid, .Send, .None, PyErr {})? {
+            .Yielded(_) => {}
+            .Returned(rv) => return rv
+        }
+    }
+    .None
+}
+
+fn exception_from_throw_value(prog: Program, mut vm: Vm, v: Value, arg: Value) -> PyErr fails { PyErr } {
+    if v is .Instance(_) {
+        let cls = class_of(vm, v)
+        if !is_subclass(vm, cls, CLS_BASE_EXCEPTION)? {
+            fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+        }
+        return err_from_instance(mut vm, v)
+    }
+    if v is .Class(cid) {
+        if !is_subclass(vm, cid, CLS_BASE_EXCEPTION)? {
+            fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+        }
+        let inst_args: Vec<Value> = Vec.new()
+        if !(arg is .None) { inst_args.push(arg) }
+        let inst = call_class(prog, mut vm, cid, move inst_args, Vec.new())?
+        return err_from_instance(mut vm, inst)
+    }
+    fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+}
+
+pub fn await_value_sync(prog: Program, mut vm: Vm, v: Value) -> Value fails { PyErr } {
+    if v is .Gen(gid) {
+        let kind = vm.gens[gid.to_u64()].kind
+        if kind is .Coroutine {
+            if vm.gens[gid.to_u64()].state is .Finished {
+                fail make_err(CLS_RUNTIME_ERROR, "cannot reuse already awaited coroutine")
+            }
+            return drive_gen_sync(prog, mut vm, gid)?
+        }
+        // Plain generators and async generators are not directly awaitable.
+        fail make_err(CLS_TYPE_ERROR, "object ${type_name(vm, v)} can't be used in 'await' expression")
+    }
+    if v is .Instance(iid) && vm.instances[iid.to_u64()].class == CLS_ASYNC_OP {
+        let gid_v = async_op_attr(vm, v, "__gen") ?? .Int(0)
+        let action_v = async_op_attr(vm, v, "__action") ?? .Int(0)
+        let value_v = async_op_attr(vm, v, "__value") ?? Value.None
+        let gid = match gid_v { .Int(n) => n.to_u32(), _ => 0 }
+        let action = match action_v { .Int(n) => n, _ => 0 }
+        if action == 0 {
+            let res = gen_resume(prog, mut vm, gid, .Send, value_v, PyErr {})?
+            match res {
+                .Yielded(y) => return y,
+                .Returned(_) => fail stop_async_iteration_error(mut vm)
+            }
+        }
+        if action == 1 {
+            let err = exception_from_throw_value(prog, mut vm, value_v, .None)?
+            let res = gen_resume(prog, mut vm, gid, .Throw, .None, move err)?
+            match res {
+                .Yielded(y) => return y,
+                .Returned(_) => fail stop_async_iteration_error(mut vm)
+            }
+        }
+        // action == 2: aclose
+        let _ = gen_resume(prog, mut vm, gid, .Close, .None, PyErr {}) catch {
+            e => {
+                if is_subclass(vm, e.cls, CLS_GENERATOR_EXIT)? { return Value.None }
+                fail e
+            }
+        }
+        return Value.None
+    }
+    if v is .Instance(iid) {
+        let dunder: Option<Value> = try {
+            .Some(lookup_class_attr(vm, vm.instances[iid.to_u64()].class, "__await__") ?? fail make_err(CLS_ATTRIBUTE_ERROR, "missing __await__"))
+        } catch {
+            _ => .None
+        }
+        if dunder is .Some(raw) {
+            // Look up through get_dunder for proper binding.
+            if get_dunder(mut vm, v, "__await__") is .Some(m) {
+                let itres = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+                if itres is .Gen(gid2) {
+                    return drive_gen_sync(prog, mut vm, gid2)?
+                }
+                let it = py_iter(prog, mut vm, itres)?
+                let going = true
+                while going {
+                    match py_next(prog, mut vm, it)? {
+                        .Some(_) => {}
+                        .None => going = false
+                    }
+                }
+                return vm.last_stop_value
+            }
+        }
+    }
+    fail make_err(CLS_TYPE_ERROR, "object ${type_name(vm, v)} can't be used in 'await' expression")
+}
+
+pub fn async_iter_make(prog: Program, mut vm: Vm, obj: Value) -> Value fails { PyErr } {
+    let sym = vm_intern(mut vm, "__aiter__")
+    let m: Option<Value> = try {
+        .Some(get_attr(prog, mut vm, obj, sym)?)
+    } catch {
+        e => {
+            if is_subclass(vm, e.cls, CLS_ATTRIBUTE_ERROR)? {
+                fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, obj)}' object is not async iterable")
+            }
+            fail e
+        }
+    }
+    if m is .Some(mv) {
+        return call_value(prog, mut vm, mv, Vec.new(), Vec.new())?
+    }
+    fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, obj)}' object is not async iterable")
+}
+
+pub fn async_iter_next(prog: Program, mut vm: Vm, aiter: Value) -> Option<Value> fails { PyErr } {
+    let sym = vm_intern(mut vm, "__anext__")
+    let m = get_attr(prog, mut vm, aiter, sym)?
+    let awaitable = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+    let res: Option<Value> = try {
+        .Some(await_value_sync(prog, mut vm, awaitable)?)
+    } catch {
+        e => {
+            if is_subclass(vm, e.cls, CLS_STOP_ASYNC_ITERATION)? { .None } else { fail e }
+        }
+    }
+    res
+}
+
+pub fn async_method(prog: Program, mut vm: Vm, b: BuiltinId, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    if args.len() == 0 || !(args[0] is .Gen(_)) {
+        fail make_err(CLS_TYPE_ERROR, "descriptor requires an async generator")
+    }
+    let gid = match args[0] { .Gen(x) => x, _ => 0 }
+    if b is .AsyncGenAiter {
+        return args[0]
+    }
+    if b is .AsyncGenANext {
+        return async_op_make(mut vm, gid, 0, .None)
+    }
+    if b is .AsyncGenAsend {
+        if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "asend() takes exactly one argument") }
+        if vm.gens[gid.to_u64()].state is .New && !(args[1] is .None) {
+            fail make_err(CLS_TYPE_ERROR, "can't send non-None value to a just-started async generator")
+        }
+        return async_op_make(mut vm, gid, 0, args[1])
+    }
+    if b is .AsyncGenAthrow {
+        if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "athrow() takes at least one argument") }
+        let arg2: Value = if args.len() >= 3 { args[2] } else { Value.None }
+        let _ = exception_from_throw_value(prog, mut vm, args[1], arg2)?
+        return async_op_make(mut vm, gid, 1, args[1])
+    }
+    if b is .AsyncGenAclose {
+        return async_op_make(mut vm, gid, 2, .None)
+    }
+    if b is .CoroutineAwait {
+        return args[0]
+    }
+    if b is .AsyncOpAwait {
+        return args[0]
+    }
+    fail make_err(CLS_RUNTIME_ERROR, "unknown async method")
+}

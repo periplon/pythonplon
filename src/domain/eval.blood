@@ -112,10 +112,12 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow fails { PyEr
         }
         .While { cond, body, orelse } => exec_while(prog, mut vm, env, cond, body, orelse)?,
         .For { target, iter, body, orelse } => exec_for(prog, mut vm, env, target, iter, body, orelse)?,
+        .AsyncFor { target, iter, body, orelse } => exec_async_for(prog, mut vm, env, target, iter, body, orelse)?,
         .Try { body, handlers, handler_blocks, orelse, finalbody } => {
             exec_try(prog, mut vm, env, body, handlers, handler_blocks, orelse, finalbody)?
         }
         .With { items, body } => exec_with(prog, mut vm, env, items, 0, body)?,
+        .AsyncWith { items, body } => exec_async_with(prog, mut vm, env, items, 0, body)?,
         .FuncDef { name, params, body, decorators, is_async } => {
             let fn_val = make_user_function(prog, mut vm, env, name, params, body, is_async)?
             let final = apply_decorators(prog, mut vm, decorators.clone(), env, fn_val)?
@@ -202,7 +204,14 @@ fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Ve
     scan_decls(prog, body, mut gdecls, mut ndecls)
     let fval = make_function(mut vm, fname, params.clone(), defaults, body, mut_cenv, doc, local_syms, gdecls, ndecls)
     if fval is .Func(fid) {
-        vm.funcs[fid.to_u64()].is_gen = block_has_yield(prog, body) || is_async
+        let has_y = block_has_yield(prog, body)
+        if is_async {
+            vm.funcs[fid.to_u64()].is_gen = true
+            vm.funcs[fid.to_u64()].async_kind = if has_y { 2 } else { 1 }
+        } else {
+            vm.funcs[fid.to_u64()].is_gen = has_y
+            vm.funcs[fid.to_u64()].async_kind = 0
+        }
     }
     fval
 }
@@ -226,6 +235,7 @@ fn scan_decls(prog: Program, block: Block, mut globals: Vec<u32>, mut nonlocals:
             .If { body, orelse, .. } => { scan_decls(prog, body, mut globals, mut nonlocals); scan_decls(prog, orelse, mut globals, mut nonlocals) }
             .While { body, orelse, .. } => { scan_decls(prog, body, mut globals, mut nonlocals); scan_decls(prog, orelse, mut globals, mut nonlocals) }
             .For { body, orelse, .. } => { scan_decls(prog, body, mut globals, mut nonlocals); scan_decls(prog, orelse, mut globals, mut nonlocals) }
+            .AsyncFor { body, orelse, .. } => { scan_decls(prog, body, mut globals, mut nonlocals); scan_decls(prog, orelse, mut globals, mut nonlocals) }
             .Try { body, handler_blocks, orelse, finalbody, .. } => {
                 scan_decls(prog, body, mut globals, mut nonlocals)
                 for hb in handler_blocks { scan_decls(prog, hb, mut globals, mut nonlocals) }
@@ -233,6 +243,7 @@ fn scan_decls(prog: Program, block: Block, mut globals: Vec<u32>, mut nonlocals:
                 scan_decls(prog, finalbody, mut globals, mut nonlocals)
             }
             .With { body, .. } => scan_decls(prog, body, mut globals, mut nonlocals),
+            .AsyncWith { body, .. } => scan_decls(prog, body, mut globals, mut nonlocals),
             _ => {}
         }
     }
@@ -253,6 +264,11 @@ fn scan_assigned(prog: Program, block: Block, mut out: Vec<u32>) {
                 scan_assigned(prog, body, mut out)
                 scan_assigned(prog, orelse, mut out)
             }
+            .AsyncFor { target, body, orelse, .. } => {
+                add_target_names(prog, target, mut out)
+                scan_assigned(prog, body, mut out)
+                scan_assigned(prog, orelse, mut out)
+            }
             .Try { body, handlers, handler_blocks, orelse, finalbody } => {
                 scan_assigned(prog, body, mut out)
                 for i in 0..handlers.len() {
@@ -263,6 +279,12 @@ fn scan_assigned(prog: Program, block: Block, mut out: Vec<u32>) {
                 scan_assigned(prog, finalbody, mut out)
             }
             .With { items, body } => {
+                for item in items {
+                    if item.target != NO_ID { add_target_names(prog, item.target, mut out) }
+                }
+                scan_assigned(prog, body, mut out)
+            }
+            .AsyncWith { items, body } => {
                 for item in items {
                     if item.target != NO_ID { add_target_names(prog, item.target, mut out) }
                 }
@@ -654,6 +676,75 @@ fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64
     }
     let args3: Vec<Value> = [.None, .None, .None]
     let _ = call_value(prog, mut vm, exitm, move args3, Vec.new())?
+    flow_or_raise
+}
+
+fn exec_async_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body: Block, orelse: Block) -> Flow fails { PyErr } {
+    let iterable = eval_expr(prog, mut vm, env, iter_e)?
+    let aiter = async_iter_make(prog, mut vm, iterable)?
+    let broke = false
+    let going = true
+    while going {
+        match async_iter_next(prog, mut vm, aiter)? {
+            .Some(x) => {
+                assign_target(prog, mut vm, env, target, x)?
+                let f = exec_block(prog, mut vm, env, body)?
+                if f is .Break {
+                    broke = true
+                    going = false
+                } else if f is .Return(_) {
+                    return f
+                }
+            }
+            .None => going = false
+        }
+    }
+    if !broke && orelse.len > 0 {
+        return exec_block(prog, mut vm, env, orelse)?
+    }
+    .Normal
+}
+
+fn exec_async_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64, body: Block) -> Flow fails { PyErr } {
+    if idx >= items.len() {
+        return exec_block(prog, mut vm, env, body)?
+    }
+    let item = items[idx]
+    let ctxv = eval_expr(prog, mut vm, env, item.context)?
+    let enter = match special_method(mut vm, ctxv, "__aenter__") {
+        .Some(m) => m,
+        .None => fail make_err(CLS_ATTRIBUTE_ERROR, "__aenter__")
+    }
+    let entered_raw = call_value(prog, mut vm, enter, Vec.new(), Vec.new())?
+    let entered = await_value_sync(prog, mut vm, entered_raw)?
+    if item.target != NO_ID {
+        assign_target(prog, mut vm, env, item.target, entered)?
+    }
+    let flow_or_raise: Flow = try {
+        exec_async_with(prog, mut vm, env, items, idx + 1, body)?
+    } catch {
+        e => {
+            let exitm = match special_method(mut vm, ctxv, "__aexit__") {
+                .Some(m) => m,
+                .None => fail e
+            }
+            let ecls = e.cls
+            let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj }
+            let inst = materialize_err(mut vm, owned)
+            let args: Vec<Value> = [.Class(ecls), inst, .None]
+            let raw = call_value(prog, mut vm, exitm, move args, Vec.new())?
+            let sup = await_value_sync(prog, mut vm, raw)?
+            if truthy(prog, mut vm, sup)? { return .Normal }
+            fail e
+        }
+    }
+    let exitm = match special_method(mut vm, ctxv, "__aexit__") {
+        .Some(m) => m,
+        .None => fail make_err(CLS_ATTRIBUTE_ERROR, "__aexit__")
+    }
+    let args3: Vec<Value> = [.None, .None, .None]
+    let raw2 = call_value(prog, mut vm, exitm, move args3, Vec.new())?
+    let _ = await_value_sync(prog, mut vm, raw2)?
     flow_or_raise
 }
 
@@ -1213,6 +1304,7 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails
             let gen_env = new_env(mut vm, env, .Function)
             let gid = vm.gens.len().to_u32()
             vm.gens.push(GenObj {
+                kind: .Generator,
                 code_id,
                 env: gen_env,
                 ip: 0,
@@ -1245,7 +1337,10 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails
         .Starred(_) => fail make_err(CLS_SYNTAX_ERROR, "can't use starred expression here"),
         .FStr(parts) => eval_fstring(prog, mut vm, env, parts)?,
         .Yield(_) | .YieldFrom(_) => fail make_err(CLS_RUNTIME_ERROR, "generators are not supported yet"),
-        .Await(_) => fail make_err(CLS_SYNTAX_ERROR, "'await' outside async function"),
+        .Await(inner) => {
+            let v = eval_expr(prog, mut vm, env, inner)?
+            await_value_sync(prog, mut vm, v)?
+        },
         .Ellipsis => .Ellipsis,
     }
 }
@@ -1261,6 +1356,7 @@ fn eval_const(prog: Program, mut vm: Vm, cid: u32) -> Value fails { PyErr } {
             big_to_value(mut vm, big_from_string(raw, 0))
         }
         .Float(x) => .Float(x),
+        .Complex(re, im) => new_complex(mut vm, re, im),
         .Str(pid) => vm.const_strings.get_cloned(pid.to_u64()) ?? .None,
         .Bytes(pid) => vm.const_bytes.get_cloned(pid.to_u64()) ?? .None,
         .Ellipsis => .Ellipsis,
@@ -1341,6 +1437,29 @@ fn comp_collect(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: u64, 
     }
     let g = gens[idx]
     let iterable = eval_expr(prog, mut vm, env, g.iter)?
+    if g.is_async {
+        let aiter = async_iter_make(prog, mut vm, iterable)?
+        let going = true
+        while going {
+            match async_iter_next(prog, mut vm, aiter)? {
+                .Some(x) => {
+                    assign_target(prog, mut vm, env, g.target, x)?
+                    let ok = true
+                    for cond in g.ifs {
+                        if ok {
+                            let c = eval_expr(prog, mut vm, env, cond)?
+                            if !truthy(prog, mut vm, c)? { ok = false }
+                        }
+                    }
+                    if ok {
+                        comp_collect(prog, mut vm, env, gens, idx + 1, elt, mut out)?
+                    }
+                }
+                .None => going = false
+            }
+        }
+        return
+    }
     let it = py_iter(prog, mut vm, iterable)?
     let going = true
     while going {
@@ -1373,6 +1492,29 @@ fn comp_collect_dict(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: 
     }
     let g = gens[idx]
     let iterable = eval_expr(prog, mut vm, env, g.iter)?
+    if g.is_async {
+        let aiter = async_iter_make(prog, mut vm, iterable)?
+        let going = true
+        while going {
+            match async_iter_next(prog, mut vm, aiter)? {
+                .Some(x) => {
+                    assign_target(prog, mut vm, env, g.target, x)?
+                    let ok = true
+                    for cond in g.ifs {
+                        if ok {
+                            let c = eval_expr(prog, mut vm, env, cond)?
+                            if !truthy(prog, mut vm, c)? { ok = false }
+                        }
+                    }
+                    if ok {
+                        comp_collect_dict(prog, mut vm, env, gens, idx + 1, key_e, val_e, mut ks, mut vs)?
+                    }
+                }
+                .None => going = false
+            }
+        }
+        return
+    }
     let it = py_iter(prog, mut vm, iterable)?
     let going = true
     while going {

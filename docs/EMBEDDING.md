@@ -130,6 +130,9 @@ Embedded executions automatically register the pure embedded shim modules (`iter
 `run_parsed_with_bindings`). A host can do the same to provide its own module tree without
 granting filesystem capabilities to the pure application layer. `eval`/`exec` work in embedded
 code by parsing dynamic source into a cloned/extended arena owned by the `Vm`.
+Complex numbers (`complex`, literals, arithmetic, `cmath`) and `async`/`await` (coroutines,
+async generators, `async for`/`async with`, `asyncio`/`inspect` shims) work in embedded programs
+as well; awaitables are driven to completion synchronously by the VM.
 
 ## Embedding tests
 

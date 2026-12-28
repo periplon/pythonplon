@@ -47,6 +47,12 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .SliceCtor => call_builtin_class(prog, mut vm, CLS_SLICE, move args, move kwargs)?,
         .ObjectCtor => call_builtin_class(prog, mut vm, CLS_OBJECT, move args, move kwargs)?,
         .GenSend | .GenThrow | .GenClose => gen_method(prog, mut vm, b, args, kwargs)?,
+        .AsyncGenAiter | .AsyncGenANext | .AsyncGenAsend | .AsyncGenAthrow | .AsyncGenAclose | .CoroutineAwait | .AsyncOpAwait => pythonplon.domain.async_method(prog, mut vm, b, args, kwargs)?,
+        .ComplexConjugate => {
+            need_count("conjugate", args, 1, 1)?
+            let z = complex_value(vm, match args[0] { .Complex(id) => id, _ => fail make_err(CLS_TYPE_ERROR, "descriptor requires a complex") })
+            new_complex(mut vm, z.re, - z.im)
+        },
         .ContextManagerDeco => builtin_contextmanager(mut vm, args, kwargs)?,
         .SuppressCtor => builtin_suppress_ctor(mut vm, args, kwargs)?,
         .SuppressEnter => .None,
@@ -327,6 +333,10 @@ fn builtin_abs(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
         }
         .Bool(b) => .Int(if b { 1 } else { 0 }),
         .Float(x) => .Float(if x < 0.0 { - x } else { x }),
+        .Complex(id) => {
+            let z = complex_value(vm, id)
+            .Float(std.f64.hypot(z.re, z.im))
+        },
         .Instance(_) => {
             if get_dunder(mut vm, v, "__abs__") is .Some(m) {
                 return call_value(prog, mut vm, m, Vec.new(), Vec.new())?
@@ -748,6 +758,7 @@ fn value_identity(v: Value) -> i64 {
         .Int(n) => n,
         .Big(id) => 0x12000000000i64 + id.to_i64(),
         .Float(x) => x.to_i64(),
+        .Complex(id) => 0x13000000000i64 + id.to_i64(),
         .Str(id) => 0x1000000000i64 + id.to_i64(),
         .Bytes(id) => 0x2000000000i64 + id.to_i64(),
         .List(id) => 0x3000000000i64 + id.to_i64(),
@@ -2025,6 +2036,9 @@ pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Va
         }
         return if as_ba { new_bytearray(mut vm, move out) } else { new_bytes(mut vm, move out) }
     }
+    if cid == CLS_COMPLEX {
+        return ctor_complex(prog, mut vm, args, kwargs)?
+    }
     if cid == CLS_RANGE {
         return builtin_range(mut vm, args, kwargs)?
     }
@@ -2050,6 +2064,98 @@ pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Va
         set_exc_args(mut vm, inst, move args)
     }
     inst
+}
+
+fn complex_to_float_arg(prog: Program, mut vm: Vm, v: Value) -> f64 fails { PyErr } {
+    match v {
+        .Float(x) => x,
+        .Int(n) => n.to_f64(),
+        .Bool(b) => if b { 1.0 } else { 0.0 },
+        .Big(id) => {
+            let bf = big_to_f64(vm.bigs.get_cloned(id.to_u64()) ?? big_zero())
+            if std.f64.is_infinite(bf) { fail make_err(CLS_OVERFLOW_ERROR, "int too large to convert to float") }
+            bf
+        },
+        .Instance(_) => {
+            let dunder_syms = ["__float__", "__index__", "__complex__"]
+            for dn in dunder_syms {
+                if get_dunder(mut vm, v, dn) is .Some(m) {
+                    let r = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+                    if r is .Complex(cid) {
+                        let z = complex_value(vm, cid)
+                        if z.im != 0.0 { fail make_err(CLS_TYPE_ERROR, "must be real number, not complex") }
+                        return z.re
+                    }
+                    return complex_to_float_arg(prog, mut vm, r)?
+                }
+            }
+            fail make_err(CLS_TYPE_ERROR, "must be real number, not '${type_name(vm, v)}'")
+        }
+        _ => fail make_err(CLS_TYPE_ERROR, "must be real number, not '${type_name(vm, v)}'")
+    }
+}
+
+fn complex_pair_arg(prog: Program, mut vm: Vm, v: Value) -> ComplexObj fails { PyErr } {
+    match v {
+        .Complex(id) => complex_value(vm, id),
+        .Instance(_) => {
+            if get_dunder(mut vm, v, "__complex__") is .Some(m) {
+                let r = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+                if r is .Complex(cid) {
+                    return complex_value(vm, cid)
+                }
+                fail make_err(CLS_TYPE_ERROR, "__complex__ returned non-complex")
+            }
+            let f = complex_to_float_arg(prog, mut vm, v)?
+            ComplexObj { re: f, im: 0.0 }
+        }
+        _ => {
+            let f = complex_to_float_arg(prog, mut vm, v)?
+            ComplexObj { re: f, im: 0.0 }
+        }
+    }
+}
+
+fn ctor_complex(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let real_v = kw_lookup(vm, kwargs, "real")
+    let imag_v = kw_lookup(vm, kwargs, "imag")
+    if args.len() > 2 { fail make_err(CLS_TYPE_ERROR, "complex() takes at most 2 arguments") }
+    if args.len() == 0 && real_v is .None && imag_v is .None {
+        return new_complex(mut vm, 0.0, 0.0)
+    }
+    if args.len() == 1 && real_v is .None && imag_v is .None {
+        let v = args[0]
+        if v is .Str(sid) {
+            let s = str_content(vm, sid)
+            match parse_complex_str(s) {
+                .Some(z) => return new_complex(mut vm, z.re, z.im),
+                .None => fail make_err(CLS_VALUE_ERROR, "complex() arg is a malformed string")
+            }
+        }
+        let z = complex_pair_arg(prog, mut vm, v)?
+        return new_complex(mut vm, z.re, z.im)
+    }
+    // Two-argument form: real + imag * 1j, where either part may be complex.
+    let mut_re: Value = .Int(0)
+    let mut_im: Value = .Int(0)
+    if args.len() >= 1 { mut_re = args[0] } else if real_v is .Some(rv) { mut_re = rv }
+    if args.len() >= 2 { mut_im = args[1] } else if imag_v is .Some(iv) { mut_im = iv }
+    if mut_re is .Str(_) {
+        fail make_err(CLS_TYPE_ERROR, "complex() can't take second arg if first is a string")
+    }
+    if mut_im is .Str(_) {
+        fail make_err(CLS_TYPE_ERROR, "complex() second arg can't be a string")
+    }
+    let re_is_c = mut_re is .Complex(_) || (mut_re is .Instance(_) && get_dunder(mut vm, mut_re, "__complex__") is .Some(_))
+    let im_is_c = mut_im is .Complex(_) || (mut_im is .Instance(_) && get_dunder(mut vm, mut_im, "__complex__") is .Some(_))
+    if !re_is_c && !im_is_c {
+        let fre = complex_to_float_arg(prog, mut vm, mut_re)?
+        let fim = complex_to_float_arg(prog, mut vm, mut_im)?
+        return new_complex(mut vm, fre, fim)
+    }
+    let c1 = complex_pair_arg(prog, mut vm, mut_re)?
+    let c2 = complex_pair_arg(prog, mut vm, mut_im)?
+    new_complex(mut vm, c1.re - c2.im, c1.im + c2.re)
 }
 
 fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {

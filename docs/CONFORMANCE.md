@@ -288,3 +288,65 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
 - Real system-stdlib imports verified: `functools` (including `lru_cache` with recursive functions,
   `reduce`, `partial`), `collections` (via `_collections_impl`), `copy`, `types`, `abc`,
   `weakref`, `reprlib`, `heapq`, `bisect`, `operator`, `keyword`, `__future__`, `contextlib`.
+
+
+## 9. Complex numbers and async/await
+
+### Complex numbers
+
+- `Value::Complex(u32)` indexes `Vm.complexes: Vec<ComplexObj { re, im }>`, preserving the
+  16-byte `Copy` value model. Lexer `FLAG_IMAG` marks `j`/`J` suffixes; parser emits
+  `Const::Complex(0.0, mag)` so `1j`/`2.5j` are constants and `1 + 2j` is ordinary `+` over the
+  numeric tower.
+- `domain/complex.blood` implements addition/subtraction/multiplication, Smith-style robust
+  division (with `ZeroDivisionError: complex division by zero`), CPython-compatible power
+  (integer repeated squaring, real-exponent `pow(|z|, e)` + `cos`/`sin`, complex-exponent polar
+  `exp(w log z)`, zero-base rules), string parsing (`complex("1+2j")`, parentheses, `j`/`-j`,
+  `inf`/`nan`), and CPython-compatible repr/format (sign of zero, no trailing `.0`, no parentheses
+  with explicit format types).
+- Operators/equality/ordering/hash/truthiness/abs/attributes integrate with `ops.blood`,
+  `builtins.blood`, `attr.blood`, `format.blood`: numeric coercion to complex for mixed
+  int/big/float/complex ops, `(-1.0) ** 0.5` yields a complex value, comparisons `<`
+  raise `TypeError`, `hash(complex)` matches integer/float hashes (`hash(1+0j) == hash(1)`),
+  `z.real`, `z.imag`, `z.conjugate()`, `abs(z)`, `format(z, spec)`. `complex()` supports 0/1/2
+  args, keyword `real`/`imag`, complex arguments in either position (CPython `real + imag*1j`),
+  strings, `__complex__`/`__float__`/`__index__`; huge BigInts raise `OverflowError`.
+- `cmath` is an embedded Python shim (`sqrt`, `exp`, `log`, `log10`, `phase`, `polar`, `rect`,
+  trig/hyperbolic/inverse functions, `isfinite`/`isinf`/`isnan`/`isclose`).
+
+### Async/await
+
+- `GenObj.kind` (`Generation`, `Coroutine`, `AsyncGen`) gives `class_of`/`type()` the real
+  `coroutine` and `async_generator` classes (`types.CoroutineType`/`AsyncGeneratorType` now resolve
+  from stdlib `types.py`). `FuncObj.async_kind` records coroutine vs async generator; `async def`
+  without `yield` returns a coroutine, with `yield` an async generator.
+- Parser tracks `in_async` across nested `def`/`lambda` scopes: `await` outside an async function
+  is a `SyntaxError`; `async for`/`async with` and `async for` comprehension clauses require an
+  async scope; `yield from` in async code and `return value` in async generators are rejected;
+  `async for/with` parse to `StmtKind.AsyncFor`/`AsyncWith`; `CompFor.is_async` records async
+  comprehension clauses.
+- `domain/async_runtime.blood` drives coroutines and `__await__` awaitables synchronously to
+  completion (`await_value_sync`, driving `gen_resume(.Send, None)` loops), implements
+  `async_iter_make`/`async_iter_next`, `AsyncOp` awaitable wrappers for async-generator
+  `__anext__`/`asend`/`athrow`/`aclose`, and async method dispatch. Awaiting a finished coroutine
+  raises `RuntimeError: cannot reuse already awaited coroutine`; `StopAsyncIteration` ends async
+  iteration.
+- Generator VM additions: `Op::AwaitOp`, `Op::AsyncIterMake`, `Op::AsyncForNext(target)`,
+  `Op::WithExit(ctx_sym, is_async)`. `with`/`async with` now compile to resumable try/finally
+  bytecode (with `WithExit` calling `__exit__`/`__aexit__` with pending exception state and
+  suppressing it when truthy), so `yield`/`await` can suspend inside context managers; async
+  comprehensions evaluate through both the evaluator (`comp_collect*`) and compiled genexprs.
+- Embedded Python shims: `asyncio` (`run`, `sleep`, `gather`, `wait_for`, `Future`, `Task`,
+  `create_task`, `ensure_future`, loop stubs, `iscoroutine*`), `inspect` (`iscoroutine*`,
+  `isawaitable`, generator/coroutine/asyncgen state helpers), and `cmath`. Generator objects also
+  expose `gi_state`/`cr_state`/`ag_state` and function objects expose async/generator predicate
+  attributes for the `inspect`/`asyncio` shims.
+
+### Verification
+
+- Differential conformance: **37 / 37** files, ~2364 checks pass byte-for-byte against CPython
+  3.9.6, including new files `t3_complex_numbers.py` (64 checks) and `t3_async_await.py`
+  (18 checks).
+- Blood unit tests: **49 / 49** pass (added embedded complex/`cmath` and async coroutine/async
+  generator/`asyncio` tests).
+- Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.

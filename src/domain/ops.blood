@@ -97,7 +97,7 @@ pub fn as_float(v: Value) -> Option<f64> {
 }
 
 pub fn is_intlike(v: Value) -> bool { match v { .Int(_) | .Bool(_) | .Big(_) => true, _ => false } }
-pub fn is_numlike(v: Value) -> bool { match v { .Int(_) | .Bool(_) | .Big(_) | .Float(_) => true, _ => false } }
+pub fn is_numlike(v: Value) -> bool { match v { .Int(_) | .Bool(_) | .Big(_) | .Float(_) | .Complex(_) => true, _ => false } }
 
 fn big_from_f64_int(f: f64) -> BigInt {
     let neg = f < 0.0
@@ -231,6 +231,10 @@ pub fn truthy(prog: Program, mut vm: Vm, v: Value) -> bool fails { PyErr } {
         .Big(_) => true,
         .Range(id) => range_len(vm.ranges[id.to_u64()]) > 0,
         .Float(x) => x != 0.0,
+        .Complex(id) => {
+            let z = complex_value(vm, id)
+            z.re != 0.0 || z.im != 0.0
+        },
         .Str(id) => vm.strings[id.to_u64()].len() > 0,
         .Bytes(id) => vm.bytes_objs[id.to_u64()].len() > 0,
         .List(id) => vm.lists[id.to_u64()].len() > 0,
@@ -261,6 +265,11 @@ pub fn truthy(prog: Program, mut vm: Vm, v: Value) -> bool fails { PyErr } {
 pub fn py_eq(prog: Program, mut vm: Vm, a: Value, b: Value) -> bool fails { PyErr } {
     // Numeric cross-type equality (bool is an int; big ints compare exactly).
     if is_numlike(a) && is_numlike(b) {
+        if a is .Complex(_) || b is .Complex(_) {
+            let ca = to_complex(vm, a) ?? ComplexObj { re: 0.0, im: 0.0 }
+            let cb = to_complex(vm, b) ?? ComplexObj { re: 0.0, im: 0.0 }
+            return ca.re == cb.re && ca.im == cb.im
+        }
         if is_intlike(a) && is_intlike(b) {
             if a is .Big(_) || b is .Big(_) {
                 let ba = as_big(vm, a) ?? big_zero()
@@ -455,6 +464,11 @@ fn instance_eq(prog: Program, mut vm: Vm, inst: Value, other: Value) -> bool fai
 
 /// Python ordering for `<`, `<=`, `>`, `>=`: -1, 0, 1.
 pub fn py_order(prog: Program, mut vm: Vm, a: Value, b: Value, opname: str) -> i32 fails { PyErr } {
+    if a is .Complex(_) || b is .Complex(_) {
+        if is_numlike(a) && is_numlike(b) {
+            fail make_err(CLS_TYPE_ERROR, "'${opname}' not supported between instances of '${type_name(vm, a)}' and '${type_name(vm, b)}'")
+        }
+    }
     if is_numlike(a) && is_numlike(b) {
         if a is .Float(_) || b is .Float(_) || a is .Big(_) || b is .Big(_) {
             if !(a is .Float(_)) && !(b is .Float(_)) {
@@ -691,6 +705,7 @@ pub fn values_identical(a: Value, b: Value) -> bool {
         (.Int(x), .Int(y)) => x == y,
         (.Big(x), .Big(y)) => x == y,
         (.Float(x), .Float(y)) => std.f64.to_bits(x) == std.f64.to_bits(y),
+        (.Complex(x), .Complex(y)) => x == y,
         (.Str(x), .Str(y)) => x == y,
         (.Bytes(x), .Bytes(y)) => x == y,
         (.List(x), .List(y)) => x == y,
@@ -1197,8 +1212,7 @@ fn float_bin(prog: Program, mut vm: Vm, op: BinOp, x: f64, y: f64) -> Value fail
         .Pow => {
             if x == 0.0 && y < 0.0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "0.0 cannot be raised to a negative power") }
             if x < 0.0 && std.f64.is_finite(y) && y != std.f64.floor(y) {
-                // Python returns a complex number here; pythonplon has no complex type yet.
-                return .Float(std.f64.NAN)
+                return complex_pow(mut vm, ComplexObj { re: x, im: 0.0 }, ComplexObj { re: y, im: 0.0 })?
             }
             .Float(std.f64.pow(x, y))
         }
@@ -1283,6 +1297,21 @@ fn big_bin_i64(prog: Program, mut vm: Vm, op: BinOp, x: i64, y: i64) -> Value fa
 }
 
 fn numeric_bin(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value fails { PyErr } {
+    if a is .Complex(_) || b is .Complex(_) {
+        let ca = to_complex(vm, a) ?? ComplexObj { re: 0.0, im: 0.0 }
+        let cb = to_complex(vm, b) ?? ComplexObj { re: 0.0, im: 0.0 }
+        match op {
+            .Add => return new_complex(mut vm, ca.re + cb.re, ca.im + cb.im),
+            .Sub => return new_complex(mut vm, ca.re - cb.re, ca.im - cb.im),
+            .Mul => return new_complex(mut vm, ca.re * cb.re - ca.im * cb.im, ca.re * cb.im + ca.im * cb.re),
+            .Div => {
+                let r = complex_div(ca, cb)?
+                return new_complex(mut vm, r.re, r.im)
+            }
+            .Pow => return complex_pow(mut vm, ca, cb)?,
+            _ => fail num_bin_err(dunder_symbol(op), a, b, vm)
+        }
+    }
     if a is .Float(_) || b is .Float(_) {
         if op is .LShift || op is .RShift || op is .BitAnd || op is .BitOr || op is .BitXor {
             fail num_bin_err(dunder_symbol(op), a, b, vm)
@@ -1305,6 +1334,10 @@ pub fn py_neg(prog: Program, mut vm: Vm, v: Value) -> Value fails { PyErr } {
         .Big(id) => big_to_value(mut vm, big_neg(vm.bigs.get_cloned(id.to_u64()) ?? big_zero())),
         .Bool(b) => .Int(if b { -1 } else { 0 }),
         .Float(x) => .Float(- x),
+        .Complex(id) => {
+            let z = complex_value(vm, id)
+            new_complex(mut vm, - z.re, - z.im)
+        },
         .Instance(_) => {
             if get_dunder(mut vm, v, "__neg__") is .Some(m) {
                 let r = call_value(prog, mut vm, m, [], [])?
@@ -1322,6 +1355,10 @@ pub fn py_pos(prog: Program, mut vm: Vm, v: Value) -> Value fails { PyErr } {
         .Big(_) => v,
         .Bool(b) => .Int(if b { 1 } else { 0 }),
         .Float(x) => .Float(x),
+        .Complex(id) => {
+            let z = complex_value(vm, id)
+            new_complex(mut vm, z.re, z.im)
+        },
         .Instance(_) => {
             if get_dunder(mut vm, v, "__pos__") is .Some(m) {
                 let r = call_value(prog, mut vm, m, [], [])?
@@ -1367,6 +1404,12 @@ pub fn py_hash(prog: Program, mut vm: Vm, v: Value) -> i64 fails { PyErr } {
             } else {
                 x.to_i64()
             }
+        }
+        .Complex(id) => {
+            let z = complex_value(vm, id)
+            let hr = py_hash(prog, mut vm, .Float(z.re))?
+            let hi = py_hash(prog, mut vm, .Float(z.im))?
+            hr.wrapping_add(hi.wrapping_mul(1000003))
         }
         .Str(id) => fnv1a_str(vm.strings[id.to_u64()]),
         .Bytes(id) => fnv1a_bytes_ref(vm.bytes_objs[id.to_u64()]),

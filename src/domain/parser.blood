@@ -8,6 +8,7 @@ pub struct Parser {
     lex_strings: Vec<str>
     lex_bytes: Vec<Vec<u8>>
     depth: u32
+    in_async: bool
 }
 
 // ---- token helpers -------------------------------------------------------
@@ -73,7 +74,7 @@ pub fn parse_source(source: str, filename: str) -> Program fails { PyErr } {
         mod_infos: Vec.new(),
         module_paths: Vec.new(),
     }
-    let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0 }
+    let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0, in_async: false }
     parse_module(mut prog, mut p)?
     prog
 }
@@ -96,7 +97,7 @@ fn parse_module(mut prog: Program, mut p: Parser) fails { PyErr } {
 pub fn parse_into(mut prog: Program, source: str, filename: str) -> Block fails { PyErr } {
     let _ = filename
     let lx = lex(source)?
-    let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0 }
+    let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0, in_async: false }
     let stmts: Vec<u32> = Vec.new()
     while cur_kind(p) != .Eof {
         if cur_kind(p) == .Newline {
@@ -140,10 +141,43 @@ fn parse_statement_into(mut prog: Program, mut p: Parser, mut out: Vec<u32>) fai
             let s = parse_def(mut prog, mut p, Vec.new(), true)?
             out.push(s)
         } else if k2 == .KwFor {
-            let s = parse_for(mut prog, mut p)?
+            if !p.in_async { fail syntax("'async for' outside async function", cur(p).line) }
+            let line_a = cur(p).line
+            advance(mut p)
+            let target_a = parse_target_list(mut prog, mut p)?
+            expect(mut p, .KwIn)?
+            let iter_a = parse_expr_list(mut prog, mut p)?
+            expect(mut p, .Colon)?
+            let body_a = parse_suite_body(mut prog, mut p)?
+            let orelse_a: Block = if cur_kind(p) == .KwElse {
+                advance(mut p)
+                expect(mut p, .Colon)?
+                parse_suite_body(mut prog, mut p)?
+            } else {
+                empty_block()
+            }
+            let s = add_stmt(mut prog, move StmtKind.AsyncFor { target: target_a, iter: iter_a, body: body_a, orelse: orelse_a }, line_a)
             out.push(s)
         } else if k2 == .KwWith {
-            let s = parse_with(mut prog, mut p)?
+            if !p.in_async { fail syntax("'async with' outside async function", cur(p).line) }
+            let line_w = cur(p).line
+            advance(mut p)
+            let items_w: Vec<WithItem> = Vec.new()
+            let more_w = true
+            while more_w {
+                let context_w = parse_test(mut prog, mut p)?
+                let target_w = if cur_kind(p) == .KwAs {
+                    advance(mut p)
+                    parse_target_single(mut prog, mut p)?
+                } else {
+                    NO_ID
+                }
+                items_w.push(WithItem { context: context_w, target: target_w })
+                if cur_kind(p) == .Comma { advance(mut p) } else { more_w = false }
+            }
+            expect(mut p, .Colon)?
+            let body_w = parse_suite_body(mut prog, mut p)?
+            let s = add_stmt(mut prog, move StmtKind.AsyncWith { items: items_w, body: body_w }, line_w)
             out.push(s)
         } else {
             fail syntax("invalid syntax", cur(p).line)
@@ -319,7 +353,23 @@ fn parse_def(mut prog: Program, mut p: Parser, move decorators: Vec<u32>, is_asy
         let _ret = parse_test(mut prog, mut p)?
     }
     expect(mut p, .Colon)?
-    let body = parse_suite_body(mut prog, mut p)?
+    let prev_in_async = p.in_async
+    p.in_async = is_async
+    let body = parse_suite_body(mut prog, mut p) catch {
+        e => {
+            p.in_async = prev_in_async
+            fail e
+        }
+    }
+    p.in_async = prev_in_async
+    if is_async {
+        if block_has_yield_from(prog, body) {
+            fail syntax("'yield from' inside async function", line)
+        }
+        if block_has_yield(prog, body) && block_has_return_value(prog, body) {
+            fail syntax("'return' with value in async generator", line)
+        }
+    }
     add_stmt(mut prog, move StmtKind.FuncDef { name, params, body, decorators, is_async }, line)
 }
 
@@ -781,7 +831,15 @@ fn parse_lambda(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     advance(mut p)
     let params = parse_params(mut prog, mut p, false, .Colon)?
     expect(mut p, .Colon)?
-    let body = parse_test(mut prog, mut p)?
+    let prev_lambda_async = p.in_async
+    p.in_async = false
+    let body = parse_test(mut prog, mut p) catch {
+        e => {
+            p.in_async = prev_lambda_async
+            fail e
+        }
+    }
+    p.in_async = prev_lambda_async
     add_expr(mut prog, move ExprKind.Lambda { params, body }, line)
 }
 
@@ -995,7 +1053,7 @@ fn parse_call_args(mut prog: Program, mut p: Parser) -> Vec<CallArg> fails { PyE
             args.push(.Kw(sym, e))
         } else {
             let e = parse_test(mut prog, mut p)?
-            if cur_kind(p) == .KwFor {
+            if cur_kind(p) == .KwFor || cur_kind(p) == .KwAsync {
                 let line = cur(p).line
                 let gens = parse_comp_clauses(mut prog, mut p)?
                 let ge = add_expr(mut prog, move ExprKind.GenExp { elt: e, gens }, line)
@@ -1086,7 +1144,14 @@ fn parse_atom_expr(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
 
 fn parse_comp_clauses(mut prog: Program, mut p: Parser) -> Vec<CompFor> fails { PyErr } {
     let gens: Vec<CompFor> = Vec.new()
-    while cur_kind(p) == .KwFor {
+    while cur_kind(p) == .KwFor || cur_kind(p) == .KwAsync {
+        let mut_is_async = false
+        if cur_kind(p) == .KwAsync {
+            if !p.in_async { fail syntax("'async for' outside async function", cur(p).line) }
+            advance(mut p)
+            if cur_kind(p) != .KwFor { fail syntax("invalid syntax", cur(p).line) }
+            mut_is_async = true
+        }
         advance(mut p)
         let target = parse_target_list(mut prog, mut p)?
         expect(mut p, .KwIn)?
@@ -1097,7 +1162,7 @@ fn parse_comp_clauses(mut prog: Program, mut p: Parser) -> Vec<CompFor> fails { 
             let cond = parse_or(mut prog, mut p)?
             ifs.push(cond)
         }
-        gens.push(CompFor { target, iter, ifs })
+        gens.push(CompFor { target, iter, ifs, is_async: mut_is_async })
     }
     gens
 }
@@ -1124,6 +1189,10 @@ fn parse_atom(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     }
     if k == .Float {
         advance(mut p)
+        if (t.flags & FLAG_IMAG) != 0 {
+            let c = add_const(mut prog, Const.Complex(0.0, t.fnum))
+            return add_expr(mut prog, move ExprKind.Const(c), line)
+        }
         let c = add_const(mut prog, Const.Float(t.fnum))
         return add_expr(mut prog, move ExprKind.Const(c), line)
     }
@@ -1157,7 +1226,7 @@ fn parse_atom(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
             return y
         }
         let inner = parse_star_expr_list(mut prog, mut p)?
-        if cur_kind(p) == .KwFor {
+        if cur_kind(p) == .KwFor || cur_kind(p) == .KwAsync {
             let gens = parse_comp_clauses(mut prog, mut p)?
             expect(mut p, .RParen)?
             return add_expr(mut prog, move ExprKind.GenExp { elt: inner, gens }, line)
@@ -1179,7 +1248,7 @@ fn parse_atom(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
         } else {
             parse_test(mut prog, mut p)?
         }
-        if cur_kind(p) == .KwFor {
+        if cur_kind(p) == .KwFor || cur_kind(p) == .KwAsync {
             let gens = parse_comp_clauses(mut prog, mut p)?
             expect(mut p, .RBracket)?
             return add_expr(mut prog, move ExprKind.ListComp { elt: first, gens }, line)
@@ -1212,6 +1281,7 @@ fn parse_atom(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
         return parse_yield(mut prog, mut p)?
     }
     if k == .KwAwait {
+        if !p.in_async { fail syntax("'await' outside async function", line) }
         advance(mut p)
         let inner = parse_atom_expr(mut prog, mut p)?
         return add_expr(mut prog, move ExprKind.Await(inner), line)
@@ -1290,7 +1360,7 @@ fn parse_brace_display(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } 
     if cur_kind(p) == .Colon {
         advance(mut p)
         let first_val = parse_test(mut prog, mut p)?
-        if cur_kind(p) == .KwFor {
+        if cur_kind(p) == .KwFor || cur_kind(p) == .KwAsync {
             let gens = parse_comp_clauses(mut prog, mut p)?
             expect(mut p, .RBrace)?
             return add_expr(mut prog, move ExprKind.DictComp { key: first, value: first_val, gens }, line)
@@ -1314,13 +1384,13 @@ fn parse_brace_display(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } 
         expect(mut p, .RBrace)?
         return add_expr(mut prog, move ExprKind.Dict(entries), line)
     }
-    if cur_kind(p) == .KwFor {
+    if cur_kind(p) == .KwFor || cur_kind(p) == .KwAsync {
         let gens = parse_comp_clauses(mut prog, mut p)?
         expect(mut p, .RBrace)?
         return add_expr(mut prog, move ExprKind.SetComp { elt: first, gens }, line)
     }
     let items: Vec<u32> = Vec.new()
-    if cur_kind(p) == .KwFor {
+    if cur_kind(p) == .KwFor || cur_kind(p) == .KwAsync {
         let gens = parse_comp_clauses(mut prog, mut p)?
         expect(mut p, .RBrace)?
         return add_expr(mut prog, move ExprKind.SetComp { elt: first, gens }, line)
@@ -1598,7 +1668,7 @@ fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32) 
                 let expr_src = slice_owned(raw_text, expr_start, expr_end).trim()
                 // Parse the embedded expression with a fresh sub-parser sharing the program.
                 let lx = lex(expr_src)?
-                let sp = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0 }
+                let sp = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0, in_async: false }
                 let eid = parse_test(mut prog, mut sp)?
                 if cur_kind(sp) == .Newline { advance(mut sp) }
                 if cur_kind(sp) != .Eof {

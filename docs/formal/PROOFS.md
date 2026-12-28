@@ -391,3 +391,29 @@ remains future work.
   dangling ids. `eval` returns the expression value; `exec` writes updated env bindings back to
   provided globals/locals dictionaries. This is exercised by `test_decorators` (`eval`/`exec`
   compile errors), `test_class`, and the Blood embedding tests.
+
+
+## Addendum: complex values and coroutines (I16–I17)
+
+- **I16 — Complex numeric tower.** `Value::Complex(id)` is an immutable arena cell; every
+  arithmetic path (`numeric_bin`), equality (`py_eq`), hash (`py_hash`) and unary operation either
+  coerces both numeric operands into `ComplexObj` pairs or rejects the operation with `TypeError`.
+  Complex equality compares both components with IEEE semantics (`NaN != NaN`, `-0.0 == 0.0`) and
+  hash is `h(re) + 1000003*h(im)` so equal numeric values (`1`, `1.0`, `1+0j`) hash equal.
+  Division normalizes by the larger component (avoiding intermediate overflow); zero divisors
+  fail `ZeroDivisionError`. Real powers use `pow(|z|, e)` when the exponent is real, matching
+  CPython's rounding; complex-exponent powers use `exp(w(log|z| + i arg z))`; integer real
+  exponents use repeated squaring. Verified by `t3_complex_numbers.py` (64 checks) and embedded
+  tests.
+- **I17 — Coroutine/async-generator state machine.** Async functions reuse the resumable generator
+  VM: `GenObj.kind` selects `generator`/`coroutine`/`async_generator` class identity; `await`
+  compiles to `AwaitOp`, which synchronously drives the awaited coroutine/`__await__` iterator to
+  `Returned(value)` while propagating failures; async generators expose `AsyncOp` awaitables whose
+  `await_value_sync` performs one `gen_resume` step (`Yielded` returns a value, `Returned` raises
+  `StopAsyncIteration`, `aclose` resumes with `Close`). `async for`/comprehensions call
+  `__aiter__`/`__anext__` and turn `StopAsyncIteration` into loop completion; `with`/`async with`
+  compile to try/finally with `WithExit`, which receives pending exception state through the same
+  `GenObj.pend_*` fields as generator finally blocks and clears it when suppression is returned.
+  Parser scope tracking rejects `await` outside async functions, `yield from` inside async
+  functions, and `return value` in async generators before execution. Verified by
+  `t3_async_await.py` (18 checks), 49 Blood tests, and CPython test suite gates.

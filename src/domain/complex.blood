@@ -1,0 +1,263 @@
+/// Complex number support: arena objects, arithmetic, parsing and repr.
+namespace pythonplon.domain
+
+@derive(Copy, std.Show)
+pub struct ComplexObj {
+    re: f64
+    im: f64
+}
+
+pub fn new_complex(mut vm: Vm, re: f64, im: f64) -> Value {
+    let id = vm.complexes.len().to_u32()
+    vm.complexes.push(ComplexObj { re, im })
+    .Complex(id)
+}
+
+pub fn complex_value(vm: Vm, id: u32) -> ComplexObj {
+    vm.complexes.get_cloned(id.to_u64()) ?? ComplexObj { re: 0.0, im: 0.0 }
+}
+
+/// Numeric value as a complex pair (None for non-numbers).
+pub fn to_complex(vm: Vm, v: Value) -> Option<ComplexObj> {
+    match v {
+        .Complex(id) => .Some(complex_value(vm, id)),
+        .Float(x) => .Some(ComplexObj { re: x, im: 0.0 }),
+        .Int(n) => .Some(ComplexObj { re: n.to_f64(), im: 0.0 }),
+        .Bool(b) => .Some(ComplexObj { re: if b { 1.0 } else { 0.0 }, im: 0.0 }),
+        .Big(id) => .Some(ComplexObj { re: big_to_f64(vm.bigs.get_cloned(id.to_u64()) ?? big_zero()), im: 0.0 }),
+        _ => .None
+    }
+}
+
+pub fn complex_add(a: ComplexObj, b: ComplexObj) -> ComplexObj {
+    ComplexObj { re: a.re + b.re, im: a.im + b.im }
+}
+
+pub fn complex_sub(a: ComplexObj, b: ComplexObj) -> ComplexObj {
+    ComplexObj { re: a.re - b.re, im: a.im - b.im }
+}
+
+pub fn complex_mul(a: ComplexObj, b: ComplexObj) -> ComplexObj {
+    ComplexObj { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
+}
+
+pub fn complex_div(a: ComplexObj, b: ComplexObj) -> ComplexObj fails { PyErr } {
+    if b.re == 0.0 && b.im == 0.0 {
+        fail make_err(CLS_ZERO_DIVISION_ERROR, "complex division by zero")
+    }
+    let ar = if b.re < 0.0 { - b.re } else { b.re }
+    let ai = if b.im < 0.0 { - b.im } else { b.im }
+    if ar >= ai {
+        let ratio = b.im / b.re
+        let denom = b.re + b.im * ratio
+        ComplexObj { re: (a.re + a.im * ratio) / denom, im: (a.im - a.re * ratio) / denom }
+    } else {
+        let ratio = b.re / b.im
+        let denom = b.im + b.re * ratio
+        ComplexObj { re: (a.re * ratio + a.im) / denom, im: (a.im * ratio - a.re) / denom }
+    }
+}
+
+fn complex_log_pow(base: ComplexObj, exp: ComplexObj) -> ComplexObj {
+    let r = std.f64.hypot(base.re, base.im)
+    let theta = std.f64.atan2(base.im, base.re)
+    if exp.im == 0.0 {
+        let len = std.f64.pow(r, exp.re)
+        let ang = theta * exp.re
+        return ComplexObj { re: len * std.f64.cos(ang), im: len * std.f64.sin(ang) }
+    }
+    let lnr = if r == 0.0 { std.f64.NEG_INFINITY } else { std.f64.ln(r) }
+    let x = exp.re * lnr - exp.im * theta
+    let y = exp.re * theta + exp.im * lnr
+    let er = std.f64.exp(x)
+    ComplexObj { re: er * std.f64.cos(y), im: er * std.f64.sin(y) }
+}
+
+pub fn complex_pow(mut vm: Vm, base: ComplexObj, exp: ComplexObj) -> Value fails { PyErr } {
+    let _ = base
+    if exp.im == 0.0 && exp.re == 0.0 {
+        return new_complex(mut vm, 1.0, 0.0)
+    }
+    if base.re == 0.0 && base.im == 0.0 {
+        if exp.im == 0.0 && exp.re > 0.0 {
+            return new_complex(mut vm, 0.0, 0.0)
+        }
+        fail make_err(CLS_ZERO_DIVISION_ERROR, "0.0 to a negative or complex power")
+    }
+    if base.im == 0.0 && exp.im == 0.0 && base.re > 0.0 {
+        return new_complex(mut vm, std.f64.pow(base.re, exp.re), 0.0)
+    }
+    // Exact repeated squaring for real integer exponents.
+    if exp.im == 0.0 && !std.f64.is_infinite(exp.re) && !std.f64.is_nan(exp.re) && exp.re == std.f64.floor(exp.re) && exp.re >= -1000000.0 && exp.re <= 1000000.0 {
+        let ei = exp.re.to_i64()
+        if ei == 1 { return new_complex(mut vm, base.re, base.im) }
+        if ei == -1 {
+            let one = ComplexObj { re: 1.0, im: 0.0 }
+            let q = complex_div(one, base)?
+            return new_complex(mut vm, q.re, q.im)
+        }
+        let res = if ei < 0 {
+            let mut_neg = exp.re < 0.0
+            let epos = if mut_neg { (- exp.re).to_u64() } else { exp.re.to_u64() }
+            let mut_r = ComplexObj { re: 1.0, im: 0.0 }
+            let mut_b = base
+            let mut_u = epos
+            while mut_u > 0 {
+                if (mut_u & 1) != 0 { mut_r = complex_mul(mut_r, mut_b) }
+                mut_u >>= 1
+                if mut_u > 0 { mut_b = complex_mul(mut_b, mut_b) }
+            }
+            let one = ComplexObj { re: 1.0, im: 0.0 }
+            complex_div(one, mut_r)?
+        } else {
+            let mut_r = ComplexObj { re: 1.0, im: 0.0 }
+            let mut_b = base
+            let mut_u = exp.re.to_u64()
+            while mut_u > 0 {
+                if (mut_u & 1) != 0 { mut_r = complex_mul(mut_r, mut_b) }
+                mut_u >>= 1
+                if mut_u > 0 { mut_b = complex_mul(mut_b, mut_b) }
+            }
+            mut_r
+        }
+        return new_complex(mut vm, res.re, res.im)
+    }
+    let res = complex_log_pow(base, exp)
+    new_complex(mut vm, res.re, res.im)
+}
+
+/// Formats a float the way CPython's complex repr does (no trailing `.0`).
+fn cfmt(f: f64) -> str {
+    let s = float_repr(f)
+    if s.len() >= 2 && s.byte(s.len() - 2) == '.' && s.byte(s.len() - 1) == '0' {
+        let v: view str = s[0..s.len() - 2]
+        return v.to_owned()
+    }
+    s
+}
+
+pub fn complex_repr(vm: Vm, id: u32) -> str {
+    let z = complex_value(vm, id)
+    let neg_real = std.f64.to_bits(z.re) >> 63 != 0
+    let neg_imag = std.f64.to_bits(z.im) >> 63 != 0
+    if z.re == 0.0 && !neg_real {
+        let ai = if neg_imag { - z.im } else { z.im }
+        let mag = cfmt(ai)
+        if neg_imag {
+            let s = "-"
+            s.push(mag)
+            s.push("j")
+            return s
+        }
+        let s2 = mag
+        s2.push("j")
+        return s2
+    }
+    let real_s = cfmt(z.re)
+    let ai = if neg_imag { - z.im } else { z.im }
+    let imag_s = cfmt(ai)
+    let out = "("
+    out.push(real_s)
+    if neg_imag { out.push("-") } else { out.push("+") }
+    out.push(imag_s)
+    out.push("j)")
+    out
+}
+
+/// Parses a complex string literal accepted by `complex(str)`.
+pub fn parse_complex_str(s: str) -> Option<ComplexObj> {
+    let t_trim = s.trim()
+    let t0 = t_trim.clone()
+    let txt = if t0.len() >= 2 && t0.byte(0) == 40 && t0.byte(t0.len() - 1) == 41 {
+        let v: view str = t0[1..t0.len() - 1]
+        let inner = v.to_owned()
+        inner.trim().clone()
+    } else {
+        t0.clone()
+    }
+    if txt.len() == 0 { return .None }
+    let last = txt.byte(txt.len() - 1)
+    if last != 'j' && last != 'J' {
+        match parse_cfloat(txt) {
+            .Some(re) => return .Some(ComplexObj { re, im: 0.0 }),
+            .None => return .None
+        }
+    }
+    let body_v: view str = txt[0..txt.len() - 1]
+    let body = body_v.to_owned()
+    if body.len() == 0 { return .Some(ComplexObj { re: 0.0, im: 1.0 }) }
+    if body == "+" { return .Some(ComplexObj { re: 0.0, im: 1.0 }) }
+    if body == "-" { return .Some(ComplexObj { re: 0.0, im: -1.0 }) }
+    let mut_split: i64 = -1
+    let mut_i: u64 = 1
+    while mut_i < body.len() {
+        let c = body.byte(mut_i)
+        if c == '+' || c == '-' {
+            let prev = body.byte(mut_i - 1)
+            if prev != 'e' && prev != 'E' {
+                mut_split = mut_i.to_i64()
+            }
+        }
+        mut_i += 1
+    }
+    if mut_split < 0 {
+        let imag = match parse_cfloat(body) {
+            .Some(x) => x,
+            .None => return .None
+        }
+        return .Some(ComplexObj { re: 0.0, im: imag })
+    }
+    let sp = mut_split.to_u64()
+    let real_v: view str = body[0..sp]
+    let real_raw = real_v.to_owned()
+    let real_s = real_raw.trim().clone()
+    let imag_v: view str = body[sp..body.len()]
+    let imag_raw = imag_v.to_owned()
+    let imag_s = imag_raw.trim().clone()
+    let real = match parse_cfloat(real_s) {
+        .Some(x) => x,
+        .None => return .None
+    }
+    let imag = if imag_s == "+" { 1.0 }
+        else if imag_s == "-" { -1.0 }
+        else { match parse_cfloat(imag_s) { .Some(x) => x, .None => return .None } }
+    .Some(ComplexObj { re: real, im: imag })
+}
+
+fn parse_cfloat(s: str) -> Option<f64> {
+    let t = s.trim()
+    let t0 = t.clone()
+    if t.len() == 0 { return .None }
+    let first = t.byte(0)
+    let mut_neg = false
+    let mut_body = t0.clone()
+    if first == '+' || first == '-' {
+        mut_neg = first == '-'
+        let v: view str = t[1..t.len()]
+        mut_body = v.to_owned()
+    }
+    let lower = lower_ascii_cplx(mut_body)
+    if lower == "inf" || lower == "infinity" {
+        let x = if mut_neg { std.f64.NEG_INFINITY } else { std.f64.INFINITY }
+        return .Some(x)
+    }
+    if lower == "nan" {
+        let x = if mut_neg { - std.f64.NAN } else { std.f64.NAN }
+        return .Some(x)
+    }
+    let parsed: Option<f64> = try {
+        .Some(std.num.parse_f64(t0)?)
+    } catch {
+        _ => .None
+    }
+    parsed
+}
+
+fn lower_ascii_cplx(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c >= 65 && c <= 90 { out.push_scalar((c + 32).to_u32()) } else { out.push_scalar(c.to_u32()) }
+    }
+    out
+}

@@ -1079,6 +1079,8 @@ def use_old_parser():
     return True
 def import_fresh_module(name, fresh=(), blocked=()):
     return __import__(name)
+def import_module(name, *args, **kwargs):
+    return __import__(name)
 is_jython = False
 is_android = False
 is_emscripten = False
@@ -1162,6 +1164,375 @@ def unfreeze():
     pass
 def get_freeze_count():
     return 0
+"""))
+    out.push(("cmath", false, """
+import math
+pi = math.pi
+e = math.e
+tau = 2.0 * pi
+inf = float("inf")
+nan = float("nan")
+infj = complex(0.0, inf)
+nanj = complex(nan, 0.0)
+
+def phase(z):
+    z2 = complex(z)
+    return math.atan2(z2.imag, z2.real)
+
+def polar(z):
+    z2 = complex(z)
+    return (abs(z2), math.atan2(z2.imag, z2.real))
+
+def rect(r, phi):
+    return complex(r * math.cos(phi), r * math.sin(phi))
+
+def exp(z):
+    m = math.exp(z.real)
+    return complex(m * math.cos(z.imag), m * math.sin(z.imag))
+
+def log(z, base=None):
+    if z == 0:
+        raise ValueError("math domain error")
+    r = complex(math.log(abs(z)), phase(z))
+    if base is None:
+        return r
+    return r / log(base)
+
+def log10(z):
+    return log(z, 10)
+
+def sqrt(z):
+    if z == 0:
+        return complex(0.0, 0.0)
+    r = abs(z)
+    a = z.real
+    b = z.imag
+    re = math.sqrt((r + a) / 2.0)
+    im = math.sqrt((r - a) / 2.0)
+    if b < 0:
+        im = -im
+    return complex(re, im)
+
+def _sinh(x):
+    return (math.exp(x) - math.exp(-x)) / 2.0
+
+def _cosh(x):
+    return (math.exp(x) + math.exp(-x)) / 2.0
+
+def sin(z):
+    return complex(math.sin(z.real) * _cosh(z.imag), math.cos(z.real) * _sinh(z.imag))
+
+def cos(z):
+    return complex(math.cos(z.real) * _cosh(z.imag), -math.sin(z.real) * _sinh(z.imag))
+
+def tan(z):
+    return sin(z) / cos(z)
+
+def sinh(z):
+    return complex(_sinh(z.real) * math.cos(z.imag), _cosh(z.real) * math.sin(z.imag))
+
+def cosh(z):
+    return complex(_cosh(z.real) * math.cos(z.imag), _sinh(z.real) * math.sin(z.imag))
+
+def tanh(z):
+    return sinh(z) / cosh(z)
+
+def asin(z):
+    return -1j * log(1j * z + sqrt(1 - z * z))
+
+def acos(z):
+    return pi / 2 - asin(z)
+
+def atan(z):
+    return 0.5j * (log(1 - 1j * z) - log(1 + 1j * z))
+
+def asinh(z):
+    return log(z + sqrt(z * z + 1))
+
+def acosh(z):
+    return log(z + sqrt(z * z - 1))
+
+def atanh(z):
+    return 0.5 * (log(1 + z) - log(1 - z))
+
+def isfinite(z):
+    return math.isfinite(z.real) and math.isfinite(z.imag)
+
+def isinf(z):
+    return math.isinf(z.real) or math.isinf(z.imag)
+
+def isnan(z):
+    return math.isnan(z.real) or math.isnan(z.imag)
+
+def isclose(a, b, rel_tol=1e-9, abs_tol=0.0):
+    return abs(a - b) <= max(rel_tol * max(abs(a), abs(b)), abs_tol)
+"""))
+    out.push(("asyncio", false, """
+import sys
+
+class CancelledError(BaseException):
+    pass
+
+class InvalidStateError(Exception):
+    pass
+
+class TimeoutError(Exception):
+    pass
+
+class Future:
+    def __init__(self, loop=None):
+        self._result = None
+        self._exception = None
+        self._done = False
+        self._callbacks = []
+        self._loop = loop
+    def set_result(self, result):
+        if self._done:
+            raise InvalidStateError("invalid state")
+        self._result = result
+        self._done = True
+        self._run_callbacks()
+    def set_exception(self, exception):
+        self._exception = exception
+        self._done = True
+        self._run_callbacks()
+    def result(self):
+        if not self._done:
+            raise InvalidStateError("Result is not set.")
+        if self._exception is not None:
+            raise self._exception
+        return self._result
+    def exception(self):
+        if not self._done:
+            raise InvalidStateError("Exception is not set.")
+        return self._exception
+    def done(self):
+        return self._done
+    def cancelled(self):
+        return False
+    def cancel(self, msg=None):
+        return False
+    def add_done_callback(self, fn, context=None):
+        self._callbacks.append(fn)
+    def remove_done_callback(self, fn):
+        return 0
+    def _run_callbacks(self):
+        cbs = self._callbacks
+        self._callbacks = []
+        for cb in cbs:
+            cb(self)
+    def __await__(self):
+        if not self._done:
+            yield self
+        return self.result()
+
+class Task(Future):
+    def __init__(self, coro, loop=None):
+        Future.__init__(self, loop)
+        self._coro = coro
+        self._step(None, None)
+    def _step(self, sendval, exc):
+        try:
+            if exc is None:
+                r = self._coro.send(sendval)
+            else:
+                r = self._coro.throw(exc)
+        except StopIteration as e:
+            self.set_result(e.value)
+            return
+        except BaseException as e2:
+            self.set_exception(e2)
+            return
+        if isinstance(r, Future) and not r.done():
+            r.add_done_callback(lambda f: self._step(None, None))
+        else:
+            self._step(None, None)
+    def get_coro(self):
+        return self._coro
+
+async def sleep(delay, result=None):
+    return result
+
+async def gather(*aws, return_exceptions=False):
+    out = []
+    for a in aws:
+        if return_exceptions:
+            try:
+                out.append(await a)
+            except BaseException as e:
+                out.append(e)
+        else:
+            out.append(await a)
+    return out
+
+async def wait_for(fut, timeout, loop=None):
+    if timeout is not None and timeout <= 0:
+        raise TimeoutError()
+    return await fut
+
+async def wait(*aws, timeout=None, return_when="ALL_COMPLETED"):
+    out = []
+    for a in aws:
+        out.append(await a)
+    return (out, [])
+
+def create_task(coro, name=None, context=None):
+    return Task(coro)
+
+def ensure_future(thing, loop=None):
+    if isinstance(thing, Future):
+        return thing
+    if hasattr(thing, "send"):
+        return Task(thing)
+    raise TypeError("An asyncio.Future, a coroutine or an awaitable is required")
+
+def iscoroutine(obj):
+    return type(obj).__name__ == "coroutine"
+
+def iscoroutinefunction(func):
+    return getattr(func, "__iscoroutinefunction__", False)
+
+def run(main, debug=None):
+    if not hasattr(main, "send") or not hasattr(main, "__await__"):
+        raise TypeError("a coroutine was expected")
+    try:
+        main.send(None)
+    except StopIteration as e:
+        return e.value
+    going = True
+    while going:
+        try:
+            main.send(None)
+        except StopIteration as e2:
+            return e2.value
+
+class _Loop:
+    def __init__(self):
+        self._closed = False
+    def run_until_complete(self, fut):
+        if hasattr(fut, "send"):
+            return run(fut)
+        if isinstance(fut, Future):
+            return fut.result()
+        return fut
+    def create_task(self, coro, name=None):
+        return Task(coro, self)
+    def run_forever(self):
+        pass
+    def stop(self):
+        pass
+    def close(self):
+        self._closed = True
+    def is_running(self):
+        return False
+    def is_closed(self):
+        return self._closed
+    def call_soon(self, cb, *args, context=None):
+        cb(*args)
+        return None
+    def call_later(self, delay, cb, *args, context=None):
+        return None
+    def call_soon_threadsafe(self, cb, *args):
+        cb(*args)
+    def time(self):
+        return 0.0
+    def get_debug(self):
+        return False
+    def set_debug(self, v):
+        pass
+
+_loop = _Loop()
+
+def get_event_loop():
+    return _loop
+
+def set_event_loop(loop):
+    pass
+
+def new_event_loop():
+    return _Loop()
+
+def get_running_loop():
+    raise RuntimeError("no running event loop")
+
+def current_task(loop=None):
+    return None
+
+def all_tasks(loop=None):
+    return []
+
+def run_until_complete(future):
+    return _loop.run_until_complete(future)
+"""))
+    out.push(("inspect", false, """
+GEN_CREATED = "GEN_CREATED"
+GEN_RUNNING = "GEN_RUNNING"
+GEN_SUSPENDED = "GEN_SUSPENDED"
+GEN_CLOSED = "GEN_CLOSED"
+CORO_CREATED = "CORO_CREATED"
+CORO_RUNNING = "CORO_RUNNING"
+CORO_SUSPENDED = "CORO_SUSPENDED"
+CORO_CLOSED = "CORO_CLOSED"
+AG_CREATED = "AG_CREATED"
+AG_RUNNING = "AG_RUNNING"
+AG_SUSPENDED = "AG_SUSPENDED"
+AG_CLOSED = "AG_CLOSED"
+
+def isgenerator(obj):
+    return type(obj).__name__ == "generator"
+
+def iscoroutine(obj):
+    return type(obj).__name__ == "coroutine"
+
+def isasyncgen(obj):
+    return type(obj).__name__ == "async_generator"
+
+def isawaitable(obj):
+    return hasattr(obj, "__await__")
+
+def isgeneratorfunction(obj):
+    return getattr(obj, "__isgeneratorfunction__", False)
+
+def iscoroutinefunction(obj):
+    return getattr(obj, "__iscoroutinefunction__", False)
+
+def isasyncgenfunction(obj):
+    return getattr(obj, "__isasyncgenfunction__", False)
+
+def isfunction(obj):
+    return type(obj).__name__ == "function"
+
+def isbuiltin(obj):
+    return type(obj).__name__ == "builtin_function_or_method"
+
+def ismethod(obj):
+    if type(obj).__name__ == "method":
+        return True
+    return hasattr(obj, "__self__") and hasattr(obj, "__func__")
+
+def isclass(obj):
+    return isinstance(obj, type)
+
+def getgeneratorstate(gen):
+    if hasattr(gen, "gi_state"):
+        return gen.gi_state
+    return GEN_CLOSED
+
+def getcoroutinestate(coro):
+    if hasattr(coro, "cr_state"):
+        return coro.cr_state
+    return CORO_CLOSED
+
+def getasyncgenstate(agen):
+    if hasattr(agen, "ag_state"):
+        return agen.ag_state
+    return AG_CLOSED
+
+def getgeneratorlocals(gen):
+    return {}
+
+def getcoroutinelocals(coro):
+    return {}
 """))
     out
 }

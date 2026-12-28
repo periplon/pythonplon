@@ -52,13 +52,13 @@ fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>
 /// Creates a function value from a `def` / `lambda` in the current environment.
 pub fn make_function(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, body: Block, closure_env: u32, doc: Option<str>, locals: Vec<u32>, globals_decl: Vec<u32>, nonlocals_decl: Vec<u32>) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: locals.clone(), globals_decl: globals_decl.clone(), nonlocals_decl: nonlocals_decl.clone(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: locals.clone(), globals_decl: globals_decl.clone(), nonlocals_decl: nonlocals_decl.clone(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog, async_kind: 0 })
     .Func(fid)
 }
 
 pub fn make_lambda(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, expr_body: u32, closure_env: u32) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: Vec.new(), globals_decl: Vec.new(), nonlocals_decl: Vec.new(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: Vec.new(), globals_decl: Vec.new(), nonlocals_decl: Vec.new(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog, async_kind: 0 })
     .Func(fid)
 }
 
@@ -190,7 +190,11 @@ fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Val
         let gid = vm.gens.len().to_u32()
         let owner = vm.cur_owner
         let fname = name.clone()
+        let gkind: GenKind = if vm.funcs[fid.to_u64()].async_kind == 1 { .Coroutine }
+            else if vm.funcs[fid.to_u64()].async_kind == 2 { .AsyncGen }
+            else { .Generator }
         vm.gens.push(GenObj {
+            kind: gkind,
             code_id,
             env,
             ip: 0,

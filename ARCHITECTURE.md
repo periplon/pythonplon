@@ -51,6 +51,7 @@ Dependencies point **inward** only:
 | `domain/parser.blood` | recursive-descent statements + Pratt expressions |
 | `domain/vm.blood` | heap arenas (`Vm`): strings, bytes, lists, tuples, dicts (+ hash index), sets, bigints, funcs, classes, instances, envs, supers, iterators |
 | `domain/bigint.blood` | arbitrary-precision signed integers (limbs, add/sub/mul, floor divmod, pow, shifts, bit ops, isqrt, conversions) |
+| `domain/complex.blood` | complex arena values, arithmetic/pow, string parsing, CPython-compatible repr, `cmath` support |
 | `domain/ops.blood` | Python semantics for arithmetic (with bigint promotion), comparison, truthiness, membership, hashing |
 | `domain/attr.blood` | attribute/descriptor protocol, `super`, class MRO lookup, subscript/slice get/set/del, dict/set storage |
 | `domain/format.blood` | `repr`, `str`, float shortest round-trip, format-spec mini-language, `str.format`, `%` formatting |
@@ -60,6 +61,7 @@ Dependencies point **inward** only:
 | `domain/methods*.blood` | builtin methods per receiver type (`str`, `list`/`tuple`/`dict`/`set`/`int`/`float`, `bytes`/`bytearray`) and method tables |
 | `domain/iter.blood` | iteration protocol: `iter`/`next`, ranges, dict views, lazy `map`/`filter`/`zip`/`enumerate`, iterators |
 | `domain/generators.blood` | generator AST compiler (`GenCode`/`Op`), resumable stack machine (`GenObj`, `gen_resume`), `send`/`throw`/`close`, `yield from`, lazy genexprs |
+| `domain/async_runtime.blood` | coroutine driving, awaitable protocol, async generators, async iteration helpers |
 | `domain/contextlib.blood` | `contextlib.contextmanager` decorator and `suppress` built-ins |
 | `domain/modules.blood` | pure built-in modules (`math`, `sys`, `builtins`), file-module importer (`__import__`, relative/star imports, live module envs, `sys.modules`) |
 | `domain/imports.blood` | pure AST walker collecting static imports; embedded shim module registry |

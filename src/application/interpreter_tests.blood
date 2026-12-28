@@ -183,3 +183,71 @@ print(sys.modules["itertools"] is itertools)
     assert o.exit_code == 0
     assert o.stdout == "syntax\n['a', 'a']\nTrue\n"
 }
+
+test "embedded complex numbers, arithmetic and cmath work" {
+    let src = """
+print(1j, 1 + 2j, -1j)
+print((1 + 2j) * (3 - 4j), (1 + 2j) / (3 - 4j))
+print(abs(3 + 4j), (3 + 4j).conjugate(), (1.5 + 2j).real, (1.5 + 2j).imag)
+print(complex(\"1-2j\"), complex(\"j\"), complex(1 + 2j, 3))
+print((-1.0) ** 0.5, format(1 + 2j, \".2f\"))
+import cmath
+print(cmath.sqrt(-1), cmath.phase(1j))
+"""
+    let o = run_string(src)
+    assert o.exit_code == 0
+    assert o.stdout == "1j (1+2j) (-0-1j)\n(11+2j) (-0.2+0.4j)\n5.0 (3-4j) 1.5 2.0\n(1-2j) 1j (1+5j)\n(6.123233995736766e-17+1j) 1.00+2.00j\n1j 1.5707963267948966\n"
+}
+
+test "embedded async def/await, async generators and async with work" {
+    let src = """
+async def add(a, b):
+    return a + b
+
+async def main():
+    x = await add(1, 2)
+    async for v in agen():
+        print(\"v\", v)
+    async with AC() as a:
+        print(\"ac\", a)
+    return x * 2
+
+async def agen():
+    yield 10
+    yield 20
+
+class AC:
+    async def __aenter__(self):
+        return \"entered\"
+    async def __aexit__(self, t, v, tb):
+        return False
+
+c = main()
+try:
+    c.send(None)
+except StopIteration as e:
+    print(\"result\", e.value)
+"""
+    let o = run_string(src)
+    assert o.exit_code == 0
+    assert o.stdout == "v 10\nv 20\nac entered\nresult 6\n"
+}
+
+test "embedded asyncio run/gather/sleep work" {
+    let src = """
+import asyncio
+
+async def work(x):
+    await asyncio.sleep(0.01)
+    return x * 2
+
+async def main():
+    return await asyncio.gather(work(2), work(3))
+
+print(asyncio.run(main()))
+print(asyncio.iscoroutinefunction(work))
+"""
+    let o = run_string(src)
+    assert o.exit_code == 0
+    assert o.stdout == "[4, 6]\nTrue\n"
+}

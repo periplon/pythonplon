@@ -255,7 +255,8 @@ fn scan_number(src: str, mut st: LexState) -> Token fails { PyErr } {
     }
     let num_end = st.pos
     let jb = byte_at(src, st.pos)
-    if jb == 'j' || jb == 'J' {
+    let is_imag = jb == 'j' || jb == 'J'
+    if is_imag {
         adv(mut st, 1)
         is_float = true
     }
@@ -282,7 +283,7 @@ fn scan_number(src: str, mut st: LexState) -> Token fails { PyErr } {
         let fv = std.num.parse_f64(clean) ?? 0.0
         st.strings.push(raw)
         let id = (st.strings.len() - 1).to_u32()
-        return Token { kind: .Float, text: id, fnum: fv, line, col }
+        return Token { kind: .Float, text: id, fnum: fv, line, col, flags: if is_imag { FLAG_IMAG } else { 0 } }
     }
     st.strings.push(raw)
     let id = (st.strings.len() - 1).to_u32()

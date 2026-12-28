@@ -49,6 +49,9 @@ pub enum Op {
     EvalExpr(u32)
     YieldOp
     YieldFromOp
+    AwaitOp
+    AsyncIterMake
+    AsyncForNext(u32)
     ReturnOp
     SetLeave(u8, u32)
     SetLeaveReturn
@@ -60,6 +63,7 @@ pub enum Op {
     ExcBind(u32)
     ClearPending
     AssertFail
+    WithExit(u32, u8)
     MarkTry(u32)
 }
 
@@ -86,6 +90,13 @@ pub struct GenCode {
 }
 
 @derive(Copy, std.Eq)
+pub enum GenKind {
+    Generator
+    Coroutine
+    AsyncGen
+}
+
+@derive(Copy, std.Eq)
 pub enum GenState {
     New
     Suspended
@@ -94,6 +105,7 @@ pub enum GenState {
 }
 
 pub struct GenObj {
+    kind: GenKind
     code_id: u32
     env: u32
     ip: u64
@@ -230,6 +242,7 @@ fn stmt_has_yield(prog: Program, sid: u32) -> bool {
         .If { cond, body, orelse } => expr_has_yield(prog, cond) || block_has_yield(prog, body) || block_has_yield(prog, orelse),
         .While { cond, body, orelse } => expr_has_yield(prog, cond) || block_has_yield(prog, body) || block_has_yield(prog, orelse),
         .For { target, iter, body, orelse } => expr_has_yield(prog, target) || expr_has_yield(prog, iter) || block_has_yield(prog, body) || block_has_yield(prog, orelse),
+        .AsyncFor { target, iter, body, orelse } => expr_has_yield(prog, target) || expr_has_yield(prog, iter) || block_has_yield(prog, body) || block_has_yield(prog, orelse),
         .Try { body, handler_blocks, orelse, finalbody, .. } => {
             if block_has_yield(prog, body) { return true }
             for hb in handler_blocks { if block_has_yield(prog, hb) { return true } }
@@ -242,7 +255,153 @@ fn stmt_has_yield(prog: Program, sid: u32) -> bool {
             }
             block_has_yield(prog, body)
         }
+        .AsyncWith { items, body } => {
+            for item in items {
+                if expr_has_yield(prog, item.context) { return true }
+                if item.target != NO_ID && expr_has_yield(prog, item.target) { return true }
+            }
+            block_has_yield(prog, body)
+        }
         .FuncDef { .. } | .ClassDef { .. } => false,
+    }
+}
+
+pub fn expr_has_yield_from(prog: Program, eid: u32) -> bool {
+    match prog.exprs[eid.to_u64()].kind {
+        .YieldFrom(_) => true,
+        .Yield(inner) => inner != NO_ID && expr_has_yield_from(prog, inner),
+        .Const(_) | .Name(_) | .Ellipsis => false,
+        .Bin { left, right, .. } => expr_has_yield_from(prog, left) || expr_has_yield_from(prog, right),
+        .Unary { operand, .. } => expr_has_yield_from(prog, operand),
+        .Bool { left, right, .. } => expr_has_yield_from(prog, left) || expr_has_yield_from(prog, right),
+        .Compare { left, comparators, .. } => {
+            if expr_has_yield_from(prog, left) { return true }
+            for c in comparators { if expr_has_yield_from(prog, c) { return true } }
+            false
+        }
+        .IfExp { cond, body, orelse } => expr_has_yield_from(prog, cond) || expr_has_yield_from(prog, body) || expr_has_yield_from(prog, orelse),
+        .Call { func, args } => {
+            if expr_has_yield_from(prog, func) { return true }
+            for a in args {
+                let e = match a {
+                    .Pos(x) => x
+                    .Kw(_, x) => x
+                    .Star(x) => x
+                    .KwStar(x) => x
+                }
+                if expr_has_yield_from(prog, e) { return true }
+            }
+            false
+        }
+        .Attr { obj, .. } => expr_has_yield_from(prog, obj),
+        .Subscript { obj, index } => expr_has_yield_from(prog, obj) || expr_has_yield_from(prog, index),
+        .Slice { lower, upper, step } => {
+            if lower != NO_ID && expr_has_yield_from(prog, lower) { return true }
+            if upper != NO_ID && expr_has_yield_from(prog, upper) { return true }
+            if step != NO_ID && expr_has_yield_from(prog, step) { return true }
+            false
+        }
+        .List(items) | .Tuple(items) | .Set(items) => {
+            for it in items { if expr_has_yield_from(prog, it) { return true } }
+            false
+        }
+        .Dict(entries) => {
+            for pair in entries {
+                if pair.0 != NO_ID && expr_has_yield_from(prog, pair.0) { return true }
+                if expr_has_yield_from(prog, pair.1) { return true }
+            }
+            false
+        }
+        .NamedExpr { value, .. } => expr_has_yield_from(prog, value),
+        .Starred(inner) => expr_has_yield_from(prog, inner),
+        .FStr(parts) => {
+            for part in parts {
+                match part {
+                    .Lit(_) => {}
+                    .Expr { expr, .. } => if expr_has_yield_from(prog, expr) { return true }
+                }
+            }
+            false
+        }
+        .Await(inner) => expr_has_yield_from(prog, inner),
+        .Lambda { .. } | .ListComp { .. } | .SetComp { .. } | .DictComp { .. } | .GenExp { .. } => false,
+    }
+}
+
+pub fn block_has_yield_from(prog: Program, block: Block) -> bool {
+    for i in 0..block.len.to_u64() {
+        let sid = prog.blocks[block.start.to_u64() + i]
+        if stmt_has_yield_from(prog, sid) { return true }
+    }
+    false
+}
+
+fn stmt_has_yield_from(prog: Program, sid: u32) -> bool {
+    match prog.stmts[sid.to_u64()].kind {
+        .Expr(e) => expr_has_yield_from(prog, e),
+        .Assign { targets, value } => {
+            if expr_has_yield_from(prog, value) { return true }
+            for t in targets { if expr_has_yield_from(prog, t) { return true } }
+            false
+        }
+        .AugAssign { target, value, .. } => expr_has_yield_from(prog, target) || expr_has_yield_from(prog, value),
+        .AnnAssign { target, value } => expr_has_yield_from(prog, target) || (value != NO_ID && expr_has_yield_from(prog, value)),
+        .Pass | .Break | .Continue | .Global(_) | .Nonlocal(_) | .Import { .. } | .ImportFrom { .. } => false,
+        .Return(e) => e != NO_ID && expr_has_yield_from(prog, e),
+        .Raise { exc, cause } => (exc != NO_ID && expr_has_yield_from(prog, exc)) || (cause != NO_ID && expr_has_yield_from(prog, cause)),
+        .Assert { cond, msg } => expr_has_yield_from(prog, cond) || (msg != NO_ID && expr_has_yield_from(prog, msg)),
+        .Delete(targets) => {
+            for t in targets { if expr_has_yield_from(prog, t) { return true } }
+            false
+        }
+        .If { cond, body, orelse } => expr_has_yield_from(prog, cond) || block_has_yield_from(prog, body) || block_has_yield_from(prog, orelse),
+        .While { cond, body, orelse } => expr_has_yield_from(prog, cond) || block_has_yield_from(prog, body) || block_has_yield_from(prog, orelse),
+        .For { iter, body, orelse, .. } => expr_has_yield_from(prog, iter) || block_has_yield_from(prog, body) || block_has_yield_from(prog, orelse),
+        .AsyncFor { iter, body, orelse, .. } => expr_has_yield_from(prog, iter) || block_has_yield_from(prog, body) || block_has_yield_from(prog, orelse),
+        .Try { body, handler_blocks, orelse, finalbody, .. } => {
+            if block_has_yield_from(prog, body) { return true }
+            for hb in handler_blocks { if block_has_yield_from(prog, hb) { return true } }
+            block_has_yield_from(prog, orelse) || block_has_yield_from(prog, finalbody)
+        }
+        .With { items, body } => {
+            for item in items {
+                if expr_has_yield_from(prog, item.context) { return true }
+            }
+            block_has_yield_from(prog, body)
+        }
+        .AsyncWith { items, body } => {
+            for item in items {
+                if expr_has_yield_from(prog, item.context) { return true }
+            }
+            block_has_yield_from(prog, body)
+        }
+        .FuncDef { .. } | .ClassDef { .. } => false,
+    }
+}
+
+pub fn block_has_return_value(prog: Program, block: Block) -> bool {
+    for i in 0..block.len.to_u64() {
+        let sid = prog.blocks[block.start.to_u64() + i]
+        if stmt_has_return_value(prog, sid) { return true }
+    }
+    false
+}
+
+fn stmt_has_return_value(prog: Program, sid: u32) -> bool {
+    match prog.stmts[sid.to_u64()].kind {
+        .Return(e) => e != NO_ID,
+        .If { body, orelse, .. } => block_has_return_value(prog, body) || block_has_return_value(prog, orelse),
+        .While { body, orelse, .. } => block_has_return_value(prog, body) || block_has_return_value(prog, orelse),
+        .For { body, orelse, .. } => block_has_return_value(prog, body) || block_has_return_value(prog, orelse),
+        .AsyncFor { body, orelse, .. } => block_has_return_value(prog, body) || block_has_return_value(prog, orelse),
+        .Try { body, handler_blocks, orelse, finalbody, .. } => {
+            if block_has_return_value(prog, body) { return true }
+            for hb in handler_blocks { if block_has_return_value(prog, hb) { return true } }
+            block_has_return_value(prog, orelse) || block_has_return_value(prog, finalbody)
+        }
+        .With { body, .. } => block_has_return_value(prog, body),
+        .AsyncWith { body, .. } => block_has_return_value(prog, body),
+        _ => false,
     }
 }
 
@@ -322,6 +481,7 @@ fn patch_label(mut ops: Vec<Op>, idx: u32, target: u32) {
         .JumpIfTrue(_) => .JumpIfTrue(target)
         .CompareJumpFalse(cmp, _) => .CompareJumpFalse(cmp, target)
         .ForNext(_) => .ForNext(target)
+        .AsyncForNext(_) => .AsyncForNext(target)
         .FinallyExit(_) => .FinallyExit(target)
         .SetLeave(k, _) => .SetLeave(k, target)
         _ => op,
@@ -395,11 +555,11 @@ fn compile_comp_gens(prog: Program, mut vm: Vm, mut c: Compiler, gens: Vec<CompF
     }
     let g = gens[idx]
     compile_expr(prog, mut vm, mut c, g.iter)?
-    emit(mut c, .IterMake)
+    if g.is_async { emit(mut c, .AsyncIterMake) } else { emit(mut c, .IterMake) }
     let l_start = new_label(mut c)
     let l_end = new_label(mut c)
     place_label(mut c, l_start)
-    emit_jump(mut c, .ForNext(0), l_end)
+    if g.is_async { emit_jump(mut c, .AsyncForNext(0), l_end) } else { emit_jump(mut c, .ForNext(0), l_end) }
     compile_store_target(prog, mut vm, mut c, g.target)?
     for cond in g.ifs {
         compile_expr(prog, mut vm, mut c, cond)?
@@ -600,13 +760,83 @@ fn compile_stmt(prog: Program, mut vm: Vm, mut c: Compiler, sid: u32) -> () fail
             compile_block(prog, mut vm, mut c, orelse)?
             place_label(mut c, l_after)
         }
+        .AsyncFor { target, iter, body, orelse } => {
+            compile_expr(prog, mut vm, mut c, iter)?
+            emit(mut c, .AsyncIterMake)
+            let l_start = new_label(mut c)
+            let l_else = new_label(mut c)
+            let l_break = new_label(mut c)
+            let l_after = new_label(mut c)
+            place_label(mut c, l_start)
+            emit_jump(mut c, .AsyncForNext(0), l_else)
+            compile_store_target(prog, mut vm, mut c, target)?
+            c.loop_stack.push(LoopCtx { break_label: l_break, continue_label: l_start, finally_depth: c.finally_stack.len().to_u32() })
+            compile_block(prog, mut vm, mut c, body)?
+            c.loop_stack.truncate(c.loop_stack.len() - 1)
+            emit_jump(mut c, .Jump(0), l_start)
+            place_label(mut c, l_break)
+            emit(mut c, .Pop)
+            emit_jump(mut c, .Jump(0), l_after)
+            place_label(mut c, l_else)
+            compile_block(prog, mut vm, mut c, orelse)?
+            place_label(mut c, l_after)
+        }
         .Try { body, handlers, handler_blocks, orelse, finalbody } => {
             compile_try(prog, mut vm, mut c, body, handlers, handler_blocks, orelse, finalbody)?
         }
-        .With { .. } | .FuncDef { .. } | .ClassDef { .. } | .Import { .. } | .ImportFrom { .. } | .Delete(_) => {
+        .With { items, body } => compile_with_stmt(prog, mut vm, mut c, items, body, false, 0)?,
+        .AsyncWith { items, body } => compile_with_stmt(prog, mut vm, mut c, items, body, true, 0)?,
+        .FuncDef { .. } | .ClassDef { .. } | .Import { .. } | .ImportFrom { .. } | .Delete(_) => {
             emit(mut c, .ExecStmt(sid))
         }
     }
+}
+
+fn compile_with_stmt(prog: Program, mut vm: Vm, mut c: Compiler, items: Vec<WithItem>, body: Block, is_async: bool, idx: u64) -> () fails { PyErr } {
+    if idx >= items.len() {
+        return compile_block(prog, mut vm, mut c, body)?
+    }
+    let item = items[idx]
+    compile_expr(prog, mut vm, mut c, item.context)?
+    let t_ctx = temp_sym(mut vm, mut c)
+    emit(mut c, .StoreName(t_ctx))
+    let enter_attr = if is_async { vm_intern(mut vm, "__aenter__") } else { vm_intern(mut vm, "__enter__") }
+    emit(mut c, .LoadName(t_ctx))
+    emit(mut c, .GetAttr(enter_attr))
+    emit(mut c, .NewList)
+    emit(mut c, .NewList)
+    emit(mut c, .CallOp)
+    if is_async { emit(mut c, .AwaitOp) }
+    if item.target != NO_ID {
+        compile_store_target(prog, mut vm, mut c, item.target)?
+    } else {
+        emit(mut c, .Pop)
+    }
+    let mark_idx = c.marks
+    c.marks += 1
+    let l_finally = new_label(mut c)
+    let mut_outer: i64 = -1
+    if c.finally_stack.len() > 0 {
+        mut_outer = c.finally_stack[c.finally_stack.len() - 1].to_i64()
+    }
+    c.finally_stack.push(l_finally)
+    let try_start = c.ops.len().to_u32()
+    emit(mut c, .MarkTry(mark_idx))
+    compile_with_stmt(prog, mut vm, mut c, items, body, is_async, idx + 1)?
+    let body_end = c.ops.len().to_u32()
+    c.finally_stack.truncate(c.finally_stack.len() - 1)
+    let finally_ip = c.ops.len().to_u32()
+    place_label(mut c, l_finally)
+    emit(mut c, .WithExit(t_ctx, if is_async { 1 } else { 0 }))
+    if mut_outer >= 0 {
+        emit_jump(mut c, .FinallyExit(0), mut_outer.to_u32())
+    } else {
+        emit(mut c, .FinallyExit(std.u32.MAX))
+    }
+    let ti = c.tries.len().to_u32()
+    c.tries.push(TryInfo { start: try_start, end: finally_ip, handler_ip: finally_ip, mark_idx, kind: .Finally })
+    let _ = body_end
+    let _ = ti
 }
 
 fn compile_try(prog: Program, mut vm: Vm, mut c: Compiler, body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block, finalbody: Block) -> () fails { PyErr } {
@@ -824,7 +1054,10 @@ fn compile_expr(prog: Program, mut vm: Vm, mut c: Compiler, eid: u32) -> () fail
         .FStr(_) | .Lambda { .. } | .ListComp { .. } | .SetComp { .. } | .DictComp { .. } | .GenExp { .. } => {
             emit(mut c, .EvalExpr(eid))
         }
-        .Await(_) => fail syntax("'await' outside async function", prog.exprs[eid.to_u64()].line),
+        .Await(inner) => {
+            compile_expr(prog, mut vm, mut c, inner)?
+            emit(mut c, .AwaitOp)
+        },
     }
 }
 
@@ -1323,6 +1556,32 @@ fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepO
             vm.gens[gid.to_u64()].yield_ip = op_ip
             .Normal
         }
+        .AwaitOp => {
+            let inner = st_pop(mut vm, gid)
+            let r = await_value_sync(prog, mut vm, inner)?
+            st_push(mut vm, gid, r)
+            .Normal
+        }
+        .AsyncIterMake => {
+            let inner = st_pop(mut vm, gid)
+            let ai = async_iter_make(prog, mut vm, inner)?
+            st_push(mut vm, gid, ai)
+            .Normal
+        }
+        .AsyncForNext(target) => {
+            let ai = st_peek(vm, gid)
+            match async_iter_next(prog, mut vm, ai)? {
+                .Some(v) => {
+                    st_push(mut vm, gid, v)
+                    .Normal
+                }
+                .None => {
+                    let _ = st_pop(mut vm, gid)
+                    vm.gens[gid.to_u64()].ip = target.to_u64()
+                    .Normal
+                }
+            }
+        }
         .ReturnOp => {
             let v = st_pop(mut vm, gid)
             .Ret(v)
@@ -1403,6 +1662,37 @@ fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepO
             vm.gens[gid.to_u64()].pend_inst = .None
             vm.gens[gid.to_u64()].has_active = false
             vm.gens[gid.to_u64()].active_inst = .None
+            .Normal
+        }
+        .WithExit(ctx_sym, is_async) => {
+            let ctxv = match env_get(vm, env, ctx_sym) {
+                .Some(cv) => cv,
+                .None => fail make_err(CLS_NAME_ERROR, "context manager binding lost")
+            }
+            let mname = if is_async != 0 { "__aexit__" } else { "__exit__" }
+            let meth = match special_method(mut vm, ctxv, mname) {
+                .Some(m) => m,
+                .None => fail make_err(CLS_ATTRIBUTE_ERROR, mname)
+            }
+            let pending = vm.gens[gid.to_u64()].has_pending
+            let margs: Vec<Value> = Vec.new()
+            if pending {
+                margs.push(.Class(vm.gens[gid.to_u64()].pend_cls))
+                margs.push(vm.gens[gid.to_u64()].pend_inst)
+                margs.push(.None)
+            } else {
+                margs.push(.None)
+                margs.push(.None)
+                margs.push(.None)
+            }
+            let raw = call_value(prog, mut vm, meth, move margs, Vec.new())?
+            let supv = if is_async != 0 { await_value_sync(prog, mut vm, raw)? } else { raw }
+            if pending && truthy(prog, mut vm, supv)? {
+                vm.gens[gid.to_u64()].has_pending = false
+                vm.gens[gid.to_u64()].pend_inst = .None
+                vm.gens[gid.to_u64()].has_active = false
+                vm.gens[gid.to_u64()].active_inst = .None
+            }
             .Normal
         }
         .AssertFail => {
@@ -1657,7 +1947,8 @@ pub fn gen_method(prog: Program, mut vm: Vm, b: BuiltinId, args: Vec<Value>, kwa
     if b is .GenSend {
         if args.len() != 2 { fail make_err(CLS_TYPE_ERROR, "send() takes exactly one argument") }
         if vm.gens[gid.to_u64()].state is .New && !(args[1] is .None) {
-            fail make_err(CLS_TYPE_ERROR, "can't send non-None value to a just-started generator")
+            let what = if vm.gens[gid.to_u64()].kind is .Coroutine { "coroutine" } else { "generator" }
+            fail make_err(CLS_TYPE_ERROR, "can't send non-None value to a just-started ${what}")
         }
         match gen_resume(prog, mut vm, gid, .Send, args[1], PyErr {})? {
             .Yielded(v) => v,
