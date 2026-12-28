@@ -105,7 +105,20 @@ pub fn run_parsed_with_bindings(prog: pythonplon.domain.Program, filename: str, 
     run_parsed_with_bindings_limits(prog, filename, argv, bindings, 0, 0)
 }
 
+fn program_only_pass(prog: pythonplon.domain.Program) -> bool {
+    let i: u64 = 0
+    while i < prog.body.len.to_u64() {
+        let sid = prog.blocks[prog.body.start.to_u64() + i]
+        if !(prog.stmts[sid.to_u64()].kind is .Pass) { return false }
+        i += 1
+    }
+    true
+}
+
 fn run_parsed_with_bindings_limits(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>, max_steps: u64, timeout_ms: u64) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
+    if bindings.len() == 0 && (prog.body.len == 0 || program_only_pass(prog)) {
+        return EmbeddedOutcome { outcome: Outcome { stdout: "", stderr: "", exit_code: 0 }, globals: Vec.new() }
+    }
     let vm = pythonplon.domain.vm_init(prog)
     if max_steps > 0 || timeout_ms > 0 { pythonplon.domain.vm_set_limits(mut vm, max_steps, timeout_ms) }
     vm.argv = argv.clone()

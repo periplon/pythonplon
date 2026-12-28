@@ -57,8 +57,17 @@ fn line_err(p: Parser, msg: str) -> PyErr {
 
 // ---- program entry -------------------------------------------------------
 
+fn source_is_blank(source: str) -> bool {
+    let i: u64 = 0
+    while i < source.len() {
+        let b = source.byte(i)
+        if b != 32 && b != 9 && b != 10 && b != 11 && b != 12 && b != 13 { return false }
+        i += 1
+    }
+    true
+}
+
 pub fn parse_source(source: str, filename: str) -> Program fails { PyErr } {
-    let lx = lex(source)?
     let prog = Program {
         exprs: Vec.new(),
         stmts: Vec.new(),
@@ -77,6 +86,8 @@ pub fn parse_source(source: str, filename: str) -> Program fails { PyErr } {
         wall_perf_ns: 0,
         env_vars: Vec.new(),
     }
+    if source_is_blank(source) { return prog }
+    let lx = lex(source)?
     let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0, in_async: false }
     parse_module(mut prog, mut p)?
     prog

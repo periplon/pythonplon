@@ -542,4 +542,9 @@ remains future work.
   `sort_sequence` reuses the input `Vec<Value>` buffer and `list.sort` swaps the list contents in
   place; sorting permutation and key/reverse semantics are unchanged. Differential conformance
   (39 files, ~2545 checks), vendored CPython tests (15 files, 88 tests), and Blood tests remain the
-  executable gate for these invariants.
+  executable gate for these invariants. (f) Startup fast paths: `parse_source` returns the empty
+  `Program` for a source containing only ASCII whitespace without calling the lexer/parser; a
+  parsed module whose body is empty or all `Pass` statements and has no host bindings returns the
+  empty outcome without constructing a VM (no observable Python state exists, so no globals,
+  output, imports or errors can differ); any other body or non-empty bindings take the full
+  interpreter path.

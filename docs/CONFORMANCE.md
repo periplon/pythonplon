@@ -174,6 +174,14 @@ Delta log (same machine, interleaved runs):
   migrate to an overflow vector keyed sparsely from `Vm.inst_overflow`. Peak RSS for
   class(300k) dropped from **18.3 MB to 13.4 MB** (−27%; −77% versus the 59.1 MB starting point),
   with the same instantiation/method benchmark output (0.6–0.8x CPython wall time).
+- Round 12 — startup memory: `parse_source` has a blank-source fast path that returns an empty
+  `Program` before touching the lexer/parser, and the interpreter short-circuits programs whose
+  module body is empty or consists only of `pass` statements (with no host bindings) without
+  constructing a `Vm`, initializing classes/builtins, or registering `sys.modules`. Peak RSS for an
+  empty script dropped from **~2.9 MB to 2.19 MB** (−24%; ~4.2x smaller than CPython's 9.27 MB),
+  whitespace-only files from ~2.9 MB to 2.32 MB, and `pass`-only scripts from ~2.9 MB to 2.38 MB.
+  Non-empty programs still take the full interpreter path and retain the previous benchmark
+  performance/memory results.
 
 ## 4. Formal invariants and proofs
 

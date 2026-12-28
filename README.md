@@ -63,8 +63,8 @@ $ ./pythonplon script.py arg1 arg2
   paths, lazy shim parsing, and a fast no-import CLI startup path (~0.1 ms internal work, a few ms
   per process including native exec overhead vs ~20 ms for CPython 3.9). Peak RSS is also below
   CPython on the measured kernels (3–29 MB; class instantiations are 13.4 MB vs CPython's 9.3 MB
-  because arena objects are not garbage-collected). Outputs are checked byte-for-byte against
-  CPython.
+  because arena objects are not garbage-collected; an empty script starts at ~2.2 MB peak RSS).
+  Outputs are checked byte-for-byte against CPython.
 - **Embedding API**: `pythonplon.app.run_source`, `run_string`, `run_embedded`,
   `run_with_bindings` — execution functions declare `needs { std.sys.Fs, std.sys.Process,
   std.sys.Net, std.sys.Random, std.sys.Threads }` (auto-wired in a `main` entry point),
