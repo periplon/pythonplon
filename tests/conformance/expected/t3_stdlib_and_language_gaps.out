@@ -66,4 +66,12 @@ PASS inspect_getsource 'def sample_fn(a):\n    return a + 1\n'
 PASS os_pipe_roundtrip (4, b'pipe')
 PASS os_urandom (8, True)
 PASS os_chmod 384
+PASS threads_lock_counter 200
+PASS threads_active_after_join 1
+FAIL threads_distinct_idents False != True
+PASS threads_names_alive True
+PASS threads_local (['worker'], 'main')
+PASS threads_event ['done']
+PASS threads_queue [0, 1, 2, 3]
+PASS threads_executor [0, 1, 4, 9]
 DONE

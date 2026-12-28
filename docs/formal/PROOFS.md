@@ -460,8 +460,8 @@ remains future work.
   are immediately visible on the host disk and `read`/`seek`/`write`/`truncate` agree with the
   underlying bytes; `os.rmdir` verifies emptiness before `remove_tree`. `std.sys.Fs` is declared
   explicitly by the runtime call graph and supplied by the host (`SystemFs` auto-wired in `main`,
-  `provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live,
-  std.sys.Random.Live }` in tests).
+  `provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live,
+  std.sys.Threads.Live }` in tests).
 - **I22 — Bounded execution and cryptographic randomness.** `Vm.max_steps`/`Vm.deadline_ns` are
   checked by `vm_tick` on every tree-walkstatement/expression (and generator bytecode step) when
   limits are active; exceeding either raises `TimeoutError` (`CLS_TIMEOUT_ERROR`), making
@@ -479,3 +479,15 @@ remains future work.
   the corresponding layer. `os.stat` resolves symlinks before `std.sys.Fs.stat`, `os.lstat` uses
   raw stat; `host_io_error` attaches `IoKind`-derived `errno`/filename to `PyErr` and
   `materialize_err` copies them to Python exception attributes.
+- **I23 — OS-thread VM ownership handoff.** A linear `Vm` embeds a
+  `Shared<Mutex<Option<Vm>>>` holder plus a shared thread-handle registry. Every OS thread owns
+  at most one live `Vm` in a local stack slot; blocking builtins swap that slot with an empty
+  placeholder (`std.mem.replace`), publish the live `Vm` into the holder, wait/yield, then
+  reacquire and restore it. Because the holder contains at most one `Vm`, only one OS thread can
+  execute Python at any instant (GIL invariant), while blocked threads are real OS threads that
+  release the VM. The worker entry captures an immutable `Program` clone and a task tuple id;
+  thread lifetime and `join` are synchronized by per-thread sentinel locks, and `vm_dispose`
+  releases the live VM to the holder before joining registry handles, preventing deadlock when
+  unjoined/daemon threads remain at program exit. When threads are active, evaluation
+  checkpoints (`vm_thread_checkpoint`) periodically perform a zero-duration yield so CPU-bound
+  threads interleave while the single-live-Vm invariant is preserved.

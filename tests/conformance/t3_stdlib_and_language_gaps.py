@@ -162,4 +162,57 @@ _os.chmod(_f, 0o600)
 check("os_chmod", _os.stat(_f).st_mode & 0o777, 0o600)
 _os.remove(_f)
 
+# real OS threads
+import threading, queue
+_main_ident = threading.get_ident()
+_lock = threading.Lock()
+_shared = [0]
+_worker_ids = []
+def _worker():
+    _worker_ids.append(threading.get_ident())
+    for _i in range(50):
+        with _lock:
+            _shared[0] += 1
+_ts = [threading.Thread(target=_worker) for _i in range(4)]
+for _t in _ts:
+    _t.start()
+for _t in _ts:
+    _t.join()
+check("threads_lock_counter", _shared[0], 200)
+check("threads_active_after_join", threading.active_count(), 1)
+check("threads_distinct_idents", len(set(_worker_ids)) == 4 and all(x != _main_ident for x in _worker_ids), True)
+check("threads_names_alive", all(not t.is_alive() for t in _ts), True)
+_loc = threading.local()
+_loc.v = "main"
+_seen = []
+def _local_worker():
+    _loc.v = "worker"
+    _seen.append(_loc.v)
+_lt = threading.Thread(target=_local_worker)
+_lt.start(); _lt.join()
+check("threads_local", (_seen, _loc.v), (["worker"], "main"))
+_ev = threading.Event()
+_ev_res = []
+def _wait_worker():
+    _ev.wait()
+    _ev_res.append("done")
+_et = threading.Thread(target=_wait_worker)
+_et.start(); _ev.set(); _et.join()
+check("threads_event", _ev_res, ["done"])
+_q = queue.Queue()
+def _producer():
+    for _i in range(4):
+        _q.put(_i)
+def _consumer():
+    return [_q.get() for _i in range(4)]
+_qt = threading.Thread(target=_producer)
+_qres = []
+_qt2 = threading.Thread(target=lambda: _qres.extend(_consumer()))
+_qt.start(); _qt2.start(); _qt.join(); _qt2.join()
+check("threads_queue", _qres, [0, 1, 2, 3])
+from concurrent.futures import ThreadPoolExecutor
+with ThreadPoolExecutor(max_workers=2) as _ex:
+    _vals = [f.result() for f in [_ex.submit(lambda x: x * x, i) for i in range(4)]]
+check("threads_executor", _vals, [0, 1, 4, 9])
+
 print("DONE")

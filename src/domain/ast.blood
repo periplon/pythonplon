@@ -210,6 +210,7 @@ pub struct Program {
     module_paths: Vec<str>
     wall_epoch_ns: i64
     wall_perf_ns: u64
+    env_vars: Vec<(str, str)>
 }
 
 pub fn program_find_module(prog: Program, name: str) -> Option<u32> {
@@ -292,4 +293,8 @@ pub fn make_block(mut p: Program, stmts: Vec<u32>) -> Block {
     let start = p.blocks.len().to_u32()
     for s in stmts { p.blocks.push(s) }
     Block { start, len: stmts.len().to_u32() }
+}
+
+pub fn program_set_env(mut prog: Program, vars: Vec<(str, str)>) {
+    prog.env_vars = vars.clone()
 }

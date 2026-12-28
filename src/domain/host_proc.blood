@@ -1,7 +1,7 @@
 /// Host process execution for `subprocess` via the `std.sys.Process` service.
 namespace pythonplon.domain
 
-pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
+pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     let _ = kwargs
     if args.len() < 1 {
         fail make_err(CLS_TYPE_ERROR, "proc_run expected argv list")

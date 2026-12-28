@@ -1,0 +1,109 @@
+/// Real OS-thread execution for Python `_thread`/`threading` via `std.sys.Threads`.
+namespace pythonplon.domain
+
+pub struct HostThreadJob {
+    holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>
+    prog: Program
+    task_id: u64
+}
+
+fn thread_spin() {
+    let t0 = std.perf.now_ns()
+    while std.perf.now_ns() - t0 < 200000 {}
+}
+
+fn python_thread_entry(move job: HostThreadJob) -> u64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
+    let vm = vm_take_blocking(job.holder)
+    let task = vm.tuples.get_cloned(job.task_id) ?? Vec.new()
+    if task.len() >= 2 {
+        let target = task[0]
+        let args_v = task[1]
+        let call_args: Vec<Value> = if args_v is .Tuple(tid) {
+            vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
+        } else {
+            let one: Vec<Value> = [args_v]
+            one
+        }
+        let r: Option<Value> = try {
+            let v = call_value(job.prog, mut vm, target, move call_args, Vec.new())?
+            Option.Some(v)
+        } catch {
+            _ => Option.None
+        }
+        let _ = r
+    }
+    std.sync.Shared.with_mutex(job.holder, |mut opt| {
+        let old = std.mem.replace(mut opt, Option.Some(move vm))
+        drop_vm_opt(move old)
+    })
+    std.sync.Shared.release_mutex_with(move job.holder, drop_vm_opt)
+    0
+}
+
+pub fn host_thread_start(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "thread_start expected callable") }
+    let callargs: Vec<Value> = Vec.new()
+    for i in 1..args.len() { callargs.push(args[i]) }
+    let call_tuple = new_tuple(mut vm, move callargs)
+    let pair_vals: Vec<Value> = [args[0], call_tuple]
+    let pair = new_tuple(mut vm, move pair_vals)
+    let tid = match pair { .Tuple(id) => id.to_u64(), _ => 0 }
+    let holder_h = std.sync.Shared.share(vm.thread_holder)
+    let job = HostThreadJob { holder: holder_h, prog: prog.clone(), task_id: tid }
+    let res = std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, python_thread_entry)
+    match res {
+        .Ok(handle) => {
+            vm.has_threads = true
+            let idx = std.sync.Shared.with_mutex(vm.thread_registry, |mut list| {
+                list.push(handle)
+                list.len()
+            })
+            .Int(idx.to_i64())
+        }
+        .Err(e) => {
+            let jb = e.arg
+            std.sync.Shared.release_mutex_with(move jb.holder, drop_vm_opt)
+            fail make_err(CLS_OS_ERROR, "thread start failed")
+        }
+    }
+}
+
+pub fn host_thread_yield(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    let ns: i64 = if args.len() > 0 { as_int(args[0]) ?? 0 } else { 0 }
+    let ph = vm_placeholder(vm)
+    let real = std.mem.replace(mut vm, move ph)
+    std.sync.Shared.with_mutex(vm.thread_holder, |mut opt| {
+        let old = std.mem.replace(mut opt, Option.Some(move real))
+        drop_vm_opt(move old)
+    })
+    if ns > 0 {
+        let start = std.perf.now_ns()
+        let limit = start + ns.to_u64()
+        while std.perf.now_ns() < limit {}
+    }
+    let back = vm_take_blocking(vm.thread_holder)
+    let old_ph = std.mem.replace(mut vm, move back)
+    vm_dispose_placeholder(move old_ph)
+    Value.None
+}
+
+pub fn host_thread_ident(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = prog
+    let _ = vm
+    let _ = args
+    let _ = kwargs
+    .Int(std.perf.thread_id().to_i64())
+}
+
+pub fn vm_thread_checkpoint(prog: Program, mut vm: Vm) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random } fails { PyErr } {
+    if vm.has_threads {
+        vm.thread_quantum += 1
+        if (vm.thread_quantum & 2047) == 0 {
+            let _ = host_thread_yield(prog, mut vm, Vec.new(), Vec.new())?
+        }
+    }
+}

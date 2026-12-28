@@ -2,11 +2,13 @@
 
 `pythonplon` is built as a library-first interpreter. Lexing, parsing, VM arenas and helpers are
 pure, while execution that may run `open`/`os`/`io`, `subprocess`, `os.environ` or `socket`
-declares the `std.sys.{Fs,Process,Env,Net,Random}` capabilities. `pythonplon.app` exposes the embedding
+declares the `std.sys.{Fs,Process,Net,Random,Threads}` capabilities. `pythonplon.app` exposes the embedding
 surface as plain Blood functions; captures stdout/stderr into buffers and returns them to the host.
-In a `main` entry point the default layers are auto-wired (`SystemFs`, `SystemProcess`, `SystemEnv`,
-`Net.Live`, `Random.Live`); a test or helper host can `provide { std.sys.SystemFs,
-std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live }`.
+In a `main` entry point the default layers are auto-wired (`SystemFs`, `SystemProcess`, `Net.Live`,
+`Random.Live`, `Threads.Live`); a test or helper host can `provide { std.sys.SystemFs,
+std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live }`. Host
+environment snapshotting is a CLI-adapter concern (`program_set_env`) so embedded runs use
+deterministic default environment values unless a host populates `Program.env_vars`.
 
 ## Public API (`pythonplon.app`)
 
@@ -31,13 +33,13 @@ pub struct EmbeddedOutcome {
     globals: Vec<(str, Binding)>
 }
 
-pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random }
-pub fn run_string(source: str) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random }
-pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random }
-pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random }
-pub fn run_source_with_limits(source: str, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random }
-pub fn run_string_with_limits(source: str, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random }
-pub fn run_program_with_limits(prog: Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random }
+pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
+pub fn run_string(source: str) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
+pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
+pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
+pub fn run_source_with_limits(source: str, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
+pub fn run_string_with_limits(source: str, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
+pub fn run_program_with_limits(prog: Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
 ```
 
 - `source` is Python 3 source text; `filename` is used in `__file__` and error messages.
@@ -56,7 +58,7 @@ pub fn run_program_with_limits(prog: Program, filename: str, argv: Vec<str>, max
 ```blood
 namespace my.host
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { std.sys.IoError } {
     let bindings: Vec<(str, pythonplon.app.Binding)> = [
         ("tax_rate", pythonplon.app.Binding.Float { value: 0.2 }),
         ("label", pythonplon.app.Binding.Str { value: "Total" }),
@@ -94,10 +96,10 @@ Package {
 ```
 
 Then call `pythonplon.app.run_source(...)` (or `run_embedded` / `run_with_bindings`); the host's
-`main` adds `needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random }`
+`main` adds `needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }`
 (auto-wired to the default layers) so Python `open`/`os`/`io`/`subprocess`/`os.environ`/`socket`/
 `urandom` can access the host. In tests, wrap the call in `provide { std.sys.SystemFs,
-std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live }`. Use
+std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live }`. Use
 `run_string_with_limits` / `run_source_with_limits` to cap steps and wall-clock time.
 If the host wants pythonplon to read script files through the `SourceLoader` port, it can use
 `pythonplon.ports.SourceLoader` / the `pythonplon.adapters.loaders.SourceLoader.Live` layer, or read
@@ -123,7 +125,7 @@ For hosts that want to inspect or extend the interpreter internals, `pythonplon.
 
 - `parse_source(source, filename) -> Program fails { PyErr }` (pure)
 - `vm_init(prog) -> Vm` (pure)
-- `exec_program(prog, mut vm) -> Flow needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr }`
+- `exec_program(prog, mut vm) -> Flow needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr }`
 - `vm_intern`, `env_define`, `new_str`, `sym_name`, `str_content`
 - `pythonplon.domain.Value` and the typed heap arenas on `Vm`
 

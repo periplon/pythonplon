@@ -2,10 +2,11 @@
 
 A Python 3 interpreter written in [Blood](https://github.com/anomalyco/blood), designed to be
 **embeddable** in other Blood applications. Lexer, parser, compiler/interpreter VM, object model,
-arbitrary-precision integers, builtins and methods form the language core. Runtime host access (`open`, `os`, `io`, sockets, subprocess, environment, randomness) is explicit
-through the Blood capabilities `std.sys.{Fs,Process,Env,Net,Random}` (the `main` entry point
-auto-wires the default `System*`/`Live` layers); stdio and process arguments are reached through
-adapters.
+arbitrary-precision integers, builtins and methods form the language core. Runtime host access (`open`, `os`, `io`, sockets, subprocess, environment, randomness, OS
+threads) is explicit through the Blood capabilities `std.sys.{Fs,Process,Env,Net,Random,Threads}`
+(the CLI `main` auto-wires the default layers; the interpreter embedding API needs
+`Fs,Process,Net,Random,Threads`, while `Env` is used by the CLI adapter to snapshot the host
+environment); stdio and process arguments are reached through adapters.
 
 ```
 $ blood build pythonplon.cli.main -o ./pythonplon
@@ -58,11 +59,11 @@ $ ./pythonplon script.py arg1 arg2
   `errno`, `atexit`, `contextvars`.
 - **Embedding API**: `pythonplon.app.run_source`, `run_string`, `run_embedded`,
   `run_with_bindings` — execution functions declare `needs { std.sys.Fs, std.sys.Process,
-  std.sys.Env, std.sys.Net, std.sys.Random }` (auto-wired in a `main` entry point), returning
-  captured stdout/stderr and exit code. `run_string_with_limits` / `run_source_with_limits` /
-  `run_program_with_limits` add a step budget and wall-clock timeout; the CLI exposes
-  `--max-steps N` and `--timeout-ms N`. Parsing/VM construction stay service-free. See
-  [docs/EMBEDDING.md](docs/EMBEDDING.md).
+  std.sys.Net, std.sys.Random, std.sys.Threads }` (auto-wired in a `main` entry point),
+  returning captured stdout/stderr and exit code. `run_string_with_limits` /
+  `run_source_with_limits` / `run_program_with_limits` add a step budget and wall-clock timeout;
+  the CLI exposes `--max-steps N` and `--timeout-ms N`. Parsing/VM construction stay
+  service-free. See [docs/EMBEDDING.md](docs/EMBEDDING.md).
 
 ## Project layout
 
@@ -92,9 +93,10 @@ src/
     runtime_eval.blood        Dynamic `eval`/`exec` over cloned/merged program arenas
     host_fs.blood             Host filesystem builtins backing os/io (std.sys.Fs)
     host_proc.blood           Process execution builtins backing subprocess (std.sys.Process)
-    host_env.blood            Host environment enumeration backing os.environ (std.sys.Env)
+    host_env.blood            Program env snapshot consumed by os.environ (host Env snapshot taken by CLI)
     host_net.blood            Socket builtins backing socket (std.sys.Net)
     host_random.blood         Cryptographic randomness backing os.urandom (std.sys.Random)
+    host_thread.blood         Real OS-thread execution for threading/_thread (std.sys.Threads)
     shims.blood               Embedded Python shims (`itertools`, `re`, `io`, `os`/`posixpath`, `asyncio`, `unittest`, ...)
   application/
     interpreter.blood         Use cases: run_source / run_string / run_embedded / run_with_bindings
@@ -143,14 +145,14 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
 
 ## Status and known limitations
 
-- Differential conformance: **39 / 39** corpus files pass (~2537 individual checks): all tier-1
+- Differential conformance: **39 / 39** corpus files pass (~2545 individual checks): all tier-1
   (15/15), tier-2 (12/12) and tier-3 (11/11) files, including generators (`yield`, `send`, `throw`,
   `close`, `yield from`, lazy generator expressions), `contextlib` (`contextmanager`, `suppress`),
   complex numbers (`1j` literals, arithmetic, constructor/string parsing, repr/format, `cmath`) and
   async/await (coroutines, awaitables, async generators `asend`/`athrow`/`aclose`, `async for`,
   `async with`, async comprehensions/generator expressions and a concurrent cooperative
-  `asyncio` event loop), and `t3_stdlib_and_language_gaps.py` (68 checks covering the stdlib and
-  language completion work).
+  `asyncio` event loop), and `t3_stdlib_and_language_gaps.py` (76 checks covering the stdlib,
+  language and real OS-thread completion work).
 - Standard library: the CLI discovers the host Python 3.9 `Lib/` tree (or `PYTHONPLON_PATH` /
   `PYTHONPLON_STDLIB`), recursively parses imported `.py` files into the shared arena, and runs
   real stdlib modules such as `functools`, `copy`, `types`, `abc`, `weakref`, `reprlib`, `heapq`,
@@ -197,8 +199,9 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   use real host backends (`domain/host_fs.blood` + `std.sys.Fs`): `open` reads/writes actual files,
   `os.listdir/mkdir/makedirs/remove/rmdir/rename/stat/lstat/symlink/readlink/utime/walk`,
   `os.open/read/write/lseek/fstat/close/fdopen` (host-path fd table), `getcwd/chdir`, and `os.path`
-  reflect host directories. `os.environ` is seeded from the host environment
-  (`domain/host_env.blood` + `std.sys.Env`); `os.chdir` tracks per-interpreter cwd while native
+  reflect host directories. `os.environ` is seeded by the CLI adapter from host `std.sys.Env`
+  into `Program.env_vars` (`domain/host_env.blood`); embedded runs use deterministic defaults
+  unless the host populates the snapshot. `os.chdir` tracks per-interpreter cwd while native
   paths resolve absolute; `os.symlink`/`os.utime` use `std.sys.Fs`; `os.stat` follows symlinks and
   `os.lstat` does not; `OSError` carries `errno`/`filename`. `subprocess` runs real processes
   through `std.sys.Process` (`run`, `Popen`, `check_output`, `call`, `shell=True`) and `socket`
@@ -211,17 +214,26 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   handler registration remain lightweight shims. `io`/`os` errors map `std.sys.IoError` kinds to
   FileNotFoundError/FileExistsError/IsADirectoryError/NotADirectoryError/PermissionError/OSError;
   Python-raised errors may lack `.errno`/`.filename`.
-- Executing Python code requires the `std.sys.Fs`, `std.sys.Process`, `std.sys.Env`,
-  `std.sys.Net` and `std.sys.Random` capabilities because any call can reach `open`/`os`,
-  `subprocess`, `os.environ`, `socket` or `urandom`; `main` auto-wires the default layers, while
-  tests/embedded hosts declare all five in `provide` (e.g. `provide { std.sys.SystemFs,
-  std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live }`).
+- Executing Python code requires the `std.sys.Fs`, `std.sys.Process`, `std.sys.Net`,
+  `std.sys.Random` and `std.sys.Threads` capabilities because any call can reach `open`/`os`,
+  `subprocess`, `socket`, `urandom` or `threading`; `main` auto-wires the default layers, while
+  tests/embedded hosts declare the runtime layers in `provide` (e.g. `provide {
+  std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live,
+  std.sys.Threads.Live }`; `SystemEnv` is only needed by hosts that snapshot host environment).
+- `_thread`/`threading` and `concurrent.futures.ThreadPoolExecutor` run on **real OS threads**
+  spawned through `std.sys.Threads`. The shared interpreter state is handed between OS threads
+  with a GIL-like ownership swap (`Vm.thread_holder`, `Vm.placeholder`), so only one thread
+  executes Python at a time (matching CPython 3.9's GIL) while blocking operations
+  (`time.sleep`, lock/condition/event waits, `Thread.join`, I/O) release the VM and let other
+  threads run concurrently. `get_ident`/`get_native_id` report real OS thread ids; locks,
+  `RLock`, `Condition`, `Event`, `Semaphore`, `Barrier`, `Queue`, `local`, daemon flags,
+  `excepthook`, thread registry (`active_count`/`enumerate`/`current_thread`) and `Thread.join`
+  work. CPU-bound Python code is serialized by the GIL (same as CPython 3.9).
 - Execution is bounded through `pythonplon.app.run_*_with_limits(max_steps, timeout_ms)` and CLI
   `--max-steps` / `--timeout-ms`, raising `TimeoutError` and returning exit code 1. There is not
   yet a cross-thread cancel flag or host interrupt hook.
-- Not fully implemented or limited: `_thread`/`threading` are synchronous (locks and thread
-  start/join work, but no true concurrent OS threads); `asyncio` remains a single-threaded
-  cooperative loop (streams/`start_server` work through polling `std.sys.Net`, but there is no
+- Not fully implemented or limited: `asyncio` remains a single-threaded cooperative loop
+  (streams/`start_server` work through polling `std.sys.Net`, but there is no
   `run_in_executor` worker pool and `to_thread` runs synchronously); `ctypes` supports data-model
   types/layout but not dynamic library calls; C-extension modules such as `_sqlite3`, `_ssl`,
   `_lzma`, `_bz2`, `_decimal` C engine and `_sre` are not supported (pure-Python shims cover

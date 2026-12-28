@@ -2,7 +2,7 @@
 /// `SourceLoader` port, runs it, and writes captured streams to stdio.
 namespace pythonplon.cli
 
-pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { std.sys.IoError } {
     let raw = std.os.args()
     let filtered: Vec<str> = Vec.new()
     let max_steps: u64 = 0
@@ -46,6 +46,7 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
             }
         }
         pythonplon.domain.program_set_wall_clock(mut prog_c, std.time.wall_ns())
+        pythonplon.domain.program_set_env(mut prog_c, std.sys.Env.vars())
         let cargs: Vec<str> = Vec.new()
         cargs.push("-c".clone())
         for ci in 1..args.len() {
@@ -74,10 +75,11 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
         }
     }
     pythonplon.domain.program_set_wall_clock(mut prog, std.time.wall_ns())
+    pythonplon.domain.program_set_env(mut prog, std.sys.Env.vars())
     run_loaded(mut prog, script, run_args, roots, max_steps, timeout_ms)?
 }
 
-fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Threads } fails { std.sys.IoError } {
     pythonplon.domain.register_shim_modules(mut prog)
     for r in roots.clone() {
         pythonplon.domain.program_add_path(mut prog, r.clone())

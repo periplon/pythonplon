@@ -371,11 +371,11 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
 
 ### Verification
 
-- Differential conformance: **39 / 39** files, ~2537 checks pass byte-for-byte against CPython
+- Differential conformance: **39 / 39** files, ~2545 checks pass byte-for-byte against CPython
   3.9.6, including `t3_complex_numbers.py` (64 checks), `t3_async_await.py` (31 checks, including
   concurrent gather/task/event/lock/queue/timeout/as_completed ordering, real wall-clock sleep
   timing and plausible UTC epoch seconds) and the later completion tests.
-- Blood unit tests: **54 / 54** pass (embedded complex/`cmath`, async coroutine/async generator,
+- Blood unit tests: **55 / 55** pass (embedded complex/`cmath`, async coroutine/async generator,
   concurrent event-loop interleaving, real monotonic sleep and supplied UTC wall-clock tests).
 - Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.
 
@@ -403,9 +403,10 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   `exists`, `list`, `stat`, `remove`, `rmdir`, `rename`, `mkdir`, `makedirs`, `resolve`,
   `readlink`), mapping `std.sys.IoKind` errors to the Python exception classes. The `std.sys.Fs`
   capability is propagated through the evaluator/call graph and `application` API; the CLI `main`
-  auto-wires `std.sys.SystemFs`, while Blood tests/embedding examples provide all host layers
-  (`provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live }` /
-  `needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net }`).
+  auto-wires default host layers, while Blood tests/embedding examples provide runtime layers
+  (`provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live,
+  std.sys.Threads.Live }` /
+  `needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }`).
 - `_vfs` shim is a thin host-backed path/cwd layer: it initializes `cwd` from
   `std.sys.Fs.resolve(".")`, maintains the interpreter's current directory for `chdir`, normalizes
   paths, and delegates file/dir/stat operations to the native builtins. `io` implements `IOBase`/`RawIOBase`/`BufferedIOBase`/`TextIOBase`,
@@ -426,7 +427,8 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   `std.sys.Fs`. Filesystem errors use the registered `FileNotFoundError`, `FileExistsError`,
   `IsADirectoryError`, `NotADirectoryError`, `PermissionError`, `OSError` classes and carry
   `errno`/`filename` where raised from `std.sys.IoError`. `os.environ` is seeded from the host
-  environment via `std.sys.Env`.
+  environment by the CLI adapter (snapshotted into `Program.env_vars`); embedded runs use
+  defaults unless the host populates the snapshot.
 - A small `codecs` shim (BOMs, encode/decode, lookup, error handlers) unblocks real stdlib
   `json`; real stdlib `textwrap` and `json` now run over the `re`/`io`/`os` shims. Supporting
   runtime fixes made during this integration: module-level `global`/`del` now target the defining
@@ -437,14 +439,14 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
 
 ### Verification
 
-- Differential conformance: **39 / 39** files, ~2537 checks pass byte-for-byte against CPython
+- Differential conformance: **39 / 39** files, ~2545 checks pass byte-for-byte against CPython
   3.9.6, including `t3_stdlib_os_io_re.py` (92 checks covering os.path, real host file
   open/read/write/append/r+/rename/remove, os.environ, io.StringIO/BytesIO/TextIOWrapper, 20+
   regex behaviors, and `json`/`textwrap` integration) and `t3_stdlib_and_language_gaps.py`
   (68 checks covering numeric/bytes/memoryview methods, nested f-strings, single-eval augmented
   assignment, compile/eval/exec, enum/dataclasses/typing, hashlib/base64/struct/array/zlib/csv,
   time calendar functions, os fds/errors/symlink-free paths, and real subprocess execution).
-- Blood unit tests: **54 / 54** pass (including an embedded os/io/re host-FS test).
+- Blood unit tests: **55 / 55** pass (including an embedded os/io/re host-FS test).
 - Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.
 
 ## 11. Language and standard-library completion
@@ -470,7 +472,7 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   `os.stat` follows symlinks while `os.lstat` does not; `OSError` carries `errno`/`filename` from
   `std.sys.IoError`; `os.open/close/read/write/lseek/fstat/fdopen/pipe/times/umask/dup` host-path
   fd table; `os.symlink`/`os.utime` via `std.sys.Fs`; `os.environ` seeded from host
-  `std.sys.Env`; `os.urandom` time-seeded; `subprocess` (`run`, `Popen`, `call`, `check_*`, shell)
+  environment snapshot; `os.urandom` backed by `std.sys.Random`; `subprocess` (`run`, `Popen`, `call`, `check_*`, shell)
   over `std.sys.Process`; real TCP `socket` over `std.sys.Net`; `sqlite3` basic API over the host
   `sqlite3` CLI; `logging`, `threading` (synchronous `_thread` locks/start/join), `argparse`,
   `pathlib`, `shutil`, `tempfile`, `decimal`, `fractions`, `statistics`, `random`, `hashlib`
@@ -486,6 +488,18 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   `Structure` layout/dynamic loading rejection; expanded Unicode case mapping/casefold, decimal/
   digit/numeric/space categories and Latin/Greek/Cyrillic/CJK ranges; extended conformance test
   to **68 checks**.
-- **Updated verification**: differential conformance **39 / 39** files (~2537 checks) including
-  `t3_stdlib_and_language_gaps.py`; Blood tests **54 / 54**; CPython tests **15 / 15 files, 88
+- **Real OS threads**: `_thread`/`threading` now run each Python thread on a real OS thread
+  spawned through `std.sys.Threads` (`domain/host_thread.blood`). The linear `Vm` carries a
+  thread-safe holder (`Shared<Mutex<Option<Vm>>>`) and thread-handle registry; a thread that
+  blocks (`time.sleep`, `_Lock`/`_RLock` waits, Condition/Event/Semaphore/Barrier/Queue waits,
+  `Thread.join`) swaps its stack `Vm` with an empty placeholder, publishes the live `Vm` into the
+  holder, sleeps/yields, then reacquires the live `Vm`. Thus one thread runs Python at a time
+  (GIL-like, like CPython 3.9), while waiting threads run concurrently; `get_ident` returns
+  `std.perf.thread_id()`, sentinel locks model thread lifetime for `join`, and
+  `ThreadPoolExecutor` works. While threads are active, a periodic VM checkpoint
+  (`vm_thread_checkpoint`, every 2048 evaluation steps) briefly releases and reacquires the VM so
+  CPU-bound threads interleave like a GIL switch interval. Verified by the threading checks in
+  `t3_stdlib_and_language_gaps.py` (76 checks).
+- **Updated verification**: differential conformance **39 / 39** files (~2545 checks) including
+  `t3_stdlib_and_language_gaps.py`; Blood tests **55 / 55**; CPython tests **15 / 15 files, 88
   tests**.

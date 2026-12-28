@@ -179,6 +179,11 @@ pub struct Vm {
     steps: u64
     max_steps: u64
     deadline_ns: i64
+    thread_holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>
+    thread_registry: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Thread<u64>>>>
+    env_vars: Vec<(str, str)>
+    has_threads: bool
+    thread_quantum: u64
 }
 
 // ---- construction --------------------------------------------------------
@@ -188,6 +193,10 @@ fn make_class(name: str, bases: Vec<u32>, builtin: bool) -> ClassObj {
 }
 
 pub fn vm_init(prog: Program) -> Vm {
+    let holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>> = std.sync.Shared.new_mutex(Option<Vm>.None)
+    let holder_vm = std.sync.Shared.share(holder)
+    let registry: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Thread<u64>>>> = std.sync.Shared.new_mutex(Vec.new())
+    let registry_vm = std.sync.Shared.share(registry)
     let vm = Vm {
         strings: Vec.new(),
         bytes_objs: Vec.new(),
@@ -243,7 +252,15 @@ pub fn vm_init(prog: Program) -> Vm {
         steps: 0,
         max_steps: 0,
         deadline_ns: 0,
+        thread_holder: holder_vm,
+        thread_registry: registry_vm,
+        env_vars: Vec.new(),
+        has_threads: false,
+        thread_quantum: 0,
     }
+    std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
+    std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
+    for ev in prog.env_vars { vm.env_vars.push((ev.0.clone(), ev.1.clone())) }
     for p in prog.module_paths { vm.module_paths.push(p.clone()) }
     let sysmods = new_dict_empty(mut vm)
     vm.sys_modules = sysmods
@@ -274,6 +291,136 @@ pub fn vm_init(prog: Program) -> Vm {
     }
     vm.envs.push(glob)
     vm
+}
+
+
+
+fn drop_vm_opt(move opt: Option<Vm>) {
+    match opt {
+        .Some(v) => drop_vm(move v),
+        .None => {}
+    }
+}
+
+fn drop_vm(move vm: Vm) {
+    std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
+    std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
+}
+
+fn join_thread_handle(move h: std.sys.Thread<u64>) {
+    let _ = std.sys.Thread.join(move h)
+}
+
+fn drop_thread_vec(move list: Vec<std.sys.Thread<u64>>) {
+    std.Vec.drain_with(move list, join_thread_handle)
+}
+
+pub fn vm_placeholder(vm: Vm) -> Vm {
+    let hh = std.sync.Shared.share(vm.thread_holder)
+    let tr = std.sync.Shared.share(vm.thread_registry)
+    Vm {
+        strings: Vec.new(),
+        bytes_objs: Vec.new(),
+        lists: Vec.new(),
+        tuples: Vec.new(),
+        dicts: Vec.new(),
+        dict_index: Vec.new(),
+        dict_next: Vec.new(),
+        dict_hashes: Vec.new(),
+        sets: Vec.new(),
+        funcs: Vec.new(),
+        bigs: Vec.new(),
+        complexes: Vec.new(),
+        classes: Vec.new(),
+        instances: Vec.new(),
+        bounds: Vec.new(),
+        iters: Vec.new(),
+        modules: Vec.new(),
+        slices: Vec.new(),
+        ranges: Vec.new(),
+        seq_pool: Vec.new(),
+        zip_pool: Vec.new(),
+        envs: Vec.new(),
+        out: "",
+        err_out: "",
+        symbols: Vec.new(),
+        sym_map: Map.new(),
+        builtin_vars: Map.new(),
+        const_strings: Vec.new(),
+        const_bytes: Vec.new(),
+        depth: 0,
+        max_depth: 900,
+        exc_stack: Vec.new(),
+        argv: Vec.new(),
+        supers: Vec.new(),
+        cur_env: NO_ENV,
+        cur_func: std.u32.MAX,
+        cur_owner: NO_CLASS,
+        filename: "",
+        expr_depth: 0,
+        repr_depth: 0,
+        eq_depth: 0,
+        codes: Vec.new(),
+        gens: Vec.new(),
+        genexp_codes: Map.new(),
+        last_stop_value: .None,
+        module_paths: Vec.new(),
+        sys_modules: .None,
+        dyn_progs: Vec.new(),
+        cur_dyn_prog: -1,
+        wall_epoch_ns: 0,
+        wall_perf_ns: 0,
+        steps: 0,
+        max_steps: 0,
+        deadline_ns: 0,
+        thread_holder: hh,
+        thread_registry: tr,
+        env_vars: Vec.new(),
+        has_threads: false,
+        thread_quantum: 0,
+    }
+}
+
+pub fn vm_dispose_placeholder(move vm: Vm) {
+    std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
+    std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
+}
+
+pub fn vm_take_blocking(holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>) -> Vm {
+    let taken = std.sync.Shared.with_mutex(holder, |mut opt| opt.take())
+    match taken {
+        .Some(v) => v,
+        .None => {
+            let t0 = std.perf.now_ns()
+            while std.perf.now_ns() - t0 < 500000 {}
+            vm_take_blocking(holder)
+        }
+    }
+}
+
+pub fn vm_dispose(move vm: Vm) {
+    // Release the VM so worker threads can finish, then join them, then reclaim it.
+    let ph = vm_placeholder(vm)
+    let real = std.mem.replace(mut vm, move ph)
+    std.sync.Shared.with_mutex(vm.thread_holder, |mut opt| {
+        let oldopt = std.mem.replace(mut opt, Option.Some(move real))
+        drop_vm_opt(move oldopt)
+    })
+    let going = true
+    while going {
+        let maybe_h = std.sync.Shared.with_mutex(vm.thread_registry, |mut list| {
+            if list.len() > 0 { try { Option.Some(list.pop()?) } catch { _ => Option<std.sys.Thread<u64>>.None } } else { Option<std.sys.Thread<u64>>.None }
+        })
+        match maybe_h {
+            .Some(h) => { let _ = std.sys.Thread.join(move h) }
+            .None => { let _ = going; going = false }
+        }
+    }
+    let back = vm_take_blocking(vm.thread_holder)
+    let old = std.mem.replace(mut vm, move back)
+    vm_dispose_placeholder(move old)
+    std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
+    std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
 }
 
 fn add_class(mut vm: Vm, name: str, bases: Vec<u32>) {
@@ -441,6 +588,9 @@ fn init_builtins(mut vm: Vm) {
     register_builtin(mut vm, "__pythonplon_net_set_nonblocking", .NetSetNonblocking)
     register_builtin(mut vm, "__pythonplon_net_recv_nonblock", .NetRecvNonblock)
     register_builtin(mut vm, "__pythonplon_random_bytes", .RandBytes)
+    register_builtin(mut vm, "__pythonplon_thread_start", .ThreadStart)
+    register_builtin(mut vm, "__pythonplon_thread_yield", .ThreadYield)
+    register_builtin(mut vm, "__pythonplon_thread_ident", .ThreadIdent)
     register_builtin(mut vm, "__pythonplon_fs_resolve", .FsResolve)
     register_builtin(mut vm, "__pythonplon_fs_makedirs", .FsMakedirs)
     register_builtin(mut vm, "__pythonplon_fs_mkdir", .FsMkdir)

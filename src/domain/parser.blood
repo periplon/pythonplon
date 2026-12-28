@@ -75,6 +75,7 @@ pub fn parse_source(source: str, filename: str) -> Program fails { PyErr } {
         module_paths: Vec.new(),
         wall_epoch_ns: 0,
         wall_perf_ns: 0,
+        env_vars: Vec.new(),
     }
     let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0, in_async: false }
     parse_module(mut prog, mut p)?
