@@ -8,6 +8,10 @@ pub fn main() -> u8 needs { pythonplon.ports.SourceLoader, std.sys.Stdio, std.sy
         std.sys.Stdio.eprintln("usage: pythonplon <script.py> [args...]")
         return 64
     }
+    if args[0] == "--version" || args[0] == "-V" {
+        std.sys.Stdio.write_out("Python 3.9.6 (pythonplon)\n")?
+        return 0
+    }
     if args[0] == "-c" {
         if args.len() < 2 {
             std.sys.Stdio.eprintln("pythonplon: -c requires a command string")
