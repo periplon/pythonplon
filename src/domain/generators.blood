@@ -50,6 +50,9 @@ pub enum Op {
     YieldOp
     YieldFromOp
     AwaitOp
+    CompEnter
+    CompExit
+    WalrusStore(u32)
     AsyncIterMake
     AsyncForNext(u32)
     ReturnOp
@@ -64,6 +67,8 @@ pub enum Op {
     ClearPending
     AssertFail
     WithExit(u32, u8)
+    WithExitArgs
+    WithExitDone
     MarkTry(u32)
 }
 
@@ -126,6 +131,12 @@ pub struct GenObj {
     owner_class: u32
     func_name: str
     marks: Vec<u32>
+    awaiting_await: bool
+    async_wrap_target: u32
+    async_action: i64
+    async_value: Value
+    async_started: bool
+    saved_envs: Vec<u32>
 }
 
 @derive(Copy, std.Eq)
@@ -431,9 +442,11 @@ pub struct Compiler {
     tmp_counter: u32
     owner_class: u32
     name: str
+    is_async: bool
+    comp_depth: u32
 }
 
-fn new_compiler(owner_class: u32, name: str) -> Compiler {
+fn new_compiler(owner_class: u32, name: str, is_async: bool) -> Compiler {
     Compiler {
         ops: Vec.new(),
         tries: Vec.new(),
@@ -445,6 +458,8 @@ fn new_compiler(owner_class: u32, name: str) -> Compiler {
         tmp_counter: 0,
         owner_class,
         name: name.clone(),
+        is_async,
+        comp_depth: 0,
     }
 }
 
@@ -504,7 +519,7 @@ pub fn ensure_func_code(prog: Program, mut vm: Vm, fid: u32) -> u32 fails { PyEr
     let body = vm.funcs[fid.to_u64()].body
     let name = vm.funcs[fid.to_u64()].name.clone()
     let owner = vm.funcs[fid.to_u64()].owner_class
-    let c = new_compiler(owner, name)
+    let c = new_compiler(owner, name, vm.funcs[fid.to_u64()].async_kind != 0)
     compile_block(prog, mut vm, mut c, body)?
     emit(mut c, .PushNone)
     emit(mut c, .ReturnOp)
@@ -528,7 +543,14 @@ pub fn ensure_genexp_code(prog: Program, mut vm: Vm, eid: u32) -> u32 fails { Py
         _ => {}
     }
     let owner = vm.cur_owner
-    let c = new_compiler(owner, "<genexpr>")
+    let mut_has_async = false
+    match mut_gens {
+        .Some(gs) => {
+            for gg in gs { if gg.is_async { mut_has_async = true } }
+        }
+        .None => {}
+    }
+    let c = new_compiler(owner, "<genexpr>", mut_has_async)
     match mut_gens {
         .Some(gens) => compile_comp_gens(prog, mut vm, mut c, gens, 0, mut_elt)?,
         .None => {
@@ -554,12 +576,56 @@ fn compile_comp_gens(prog: Program, mut vm: Vm, mut c: Compiler, gens: Vec<CompF
         return ()
     }
     let g = gens[idx]
+    if g.is_async {
+        compile_expr(prog, mut vm, mut c, g.iter)?
+        emit(mut c, .AsyncIterMake)
+        let t_iter = temp_sym(mut vm, mut c)
+        emit(mut c, .StoreName(t_iter))
+        let l_start = new_label(mut c)
+        let l_store = new_label(mut c)
+        let l_rethrow = new_label(mut c)
+        let l_end = new_label(mut c)
+        let mark_idx = c.marks
+        c.marks += 1
+        place_label(mut c, l_start)
+        let try_start = c.ops.len().to_u32()
+        emit(mut c, .MarkTry(mark_idx))
+        emit(mut c, .LoadName(t_iter))
+        let sym_anext = vm_intern(mut vm, "__anext__")
+        emit(mut c, .GetAttr(sym_anext))
+        emit(mut c, .NewList)
+        emit(mut c, .NewList)
+        emit(mut c, .CallOp)
+        emit(mut c, .AwaitOp)
+        let try_end = c.ops.len().to_u32()
+        emit_jump(mut c, .Jump(0), l_store)
+        let handler_ip = c.ops.len().to_u32()
+        let sym_stop = vm_intern(mut vm, "StopAsyncIteration")
+        emit(mut c, .LoadName(sym_stop))
+        emit(mut c, .ExcMatch)
+        emit_jump(mut c, .JumpIfFalse(0), l_rethrow)
+        emit(mut c, .ClearPending)
+        emit_jump(mut c, .Jump(0), l_end)
+        place_label(mut c, l_rethrow)
+        emit(mut c, .RethrowPending)
+        place_label(mut c, l_store)
+        compile_store_target(prog, mut vm, mut c, g.target)?
+        for cond in g.ifs {
+            compile_expr(prog, mut vm, mut c, cond)?
+            emit_jump(mut c, .JumpIfFalse(0), l_start)
+        }
+        compile_comp_gens(prog, mut vm, mut c, gens, idx + 1, elt)?
+        emit_jump(mut c, .Jump(0), l_start)
+        place_label(mut c, l_end)
+        c.tries.push(TryInfo { start: try_start, end: try_end, handler_ip, mark_idx, kind: .Except })
+        return ()
+    }
     compile_expr(prog, mut vm, mut c, g.iter)?
-    if g.is_async { emit(mut c, .AsyncIterMake) } else { emit(mut c, .IterMake) }
+    emit(mut c, .IterMake)
     let l_start = new_label(mut c)
     let l_end = new_label(mut c)
     place_label(mut c, l_start)
-    if g.is_async { emit_jump(mut c, .AsyncForNext(0), l_end) } else { emit_jump(mut c, .ForNext(0), l_end) }
+    emit_jump(mut c, .ForNext(0), l_end)
     compile_store_target(prog, mut vm, mut c, g.target)?
     for cond in g.ifs {
         compile_expr(prog, mut vm, mut c, cond)?
@@ -763,23 +829,49 @@ fn compile_stmt(prog: Program, mut vm: Vm, mut c: Compiler, sid: u32) -> () fail
         .AsyncFor { target, iter, body, orelse } => {
             compile_expr(prog, mut vm, mut c, iter)?
             emit(mut c, .AsyncIterMake)
+            let t_iter = temp_sym(mut vm, mut c)
+            emit(mut c, .StoreName(t_iter))
             let l_start = new_label(mut c)
-            let l_else = new_label(mut c)
+            let l_store = new_label(mut c)
+            let l_rethrow = new_label(mut c)
             let l_break = new_label(mut c)
+            let l_else = new_label(mut c)
             let l_after = new_label(mut c)
+            let mark_idx = c.marks
+            c.marks += 1
             place_label(mut c, l_start)
-            emit_jump(mut c, .AsyncForNext(0), l_else)
+            let try_start = c.ops.len().to_u32()
+            emit(mut c, .MarkTry(mark_idx))
+            emit(mut c, .LoadName(t_iter))
+            let sym_anext = vm_intern(mut vm, "__anext__")
+            emit(mut c, .GetAttr(sym_anext))
+            emit(mut c, .NewList)
+            emit(mut c, .NewList)
+            emit(mut c, .CallOp)
+            emit(mut c, .AwaitOp)
+            let try_end = c.ops.len().to_u32()
+            emit_jump(mut c, .Jump(0), l_store)
+            let handler_ip = c.ops.len().to_u32()
+            let sym_stop = vm_intern(mut vm, "StopAsyncIteration")
+            emit(mut c, .LoadName(sym_stop))
+            emit(mut c, .ExcMatch)
+            emit_jump(mut c, .JumpIfFalse(0), l_rethrow)
+            emit(mut c, .ClearPending)
+            emit_jump(mut c, .Jump(0), l_else)
+            place_label(mut c, l_rethrow)
+            emit(mut c, .RethrowPending)
+            place_label(mut c, l_store)
             compile_store_target(prog, mut vm, mut c, target)?
             c.loop_stack.push(LoopCtx { break_label: l_break, continue_label: l_start, finally_depth: c.finally_stack.len().to_u32() })
             compile_block(prog, mut vm, mut c, body)?
             c.loop_stack.truncate(c.loop_stack.len() - 1)
             emit_jump(mut c, .Jump(0), l_start)
             place_label(mut c, l_break)
-            emit(mut c, .Pop)
             emit_jump(mut c, .Jump(0), l_after)
             place_label(mut c, l_else)
             compile_block(prog, mut vm, mut c, orelse)?
             place_label(mut c, l_after)
+            c.tries.push(TryInfo { start: try_start, end: try_end, handler_ip, mark_idx, kind: .Except })
         }
         .Try { body, handlers, handler_blocks, orelse, finalbody } => {
             compile_try(prog, mut vm, mut c, body, handlers, handler_blocks, orelse, finalbody)?
@@ -827,7 +919,14 @@ fn compile_with_stmt(prog: Program, mut vm: Vm, mut c: Compiler, items: Vec<With
     c.finally_stack.truncate(c.finally_stack.len() - 1)
     let finally_ip = c.ops.len().to_u32()
     place_label(mut c, l_finally)
-    emit(mut c, .WithExit(t_ctx, if is_async { 1 } else { 0 }))
+    let exit_attr = if is_async { vm_intern(mut vm, "__aexit__") } else { vm_intern(mut vm, "__exit__") }
+    emit(mut c, .LoadName(t_ctx))
+    emit(mut c, .GetAttr(exit_attr))
+    emit(mut c, .WithExitArgs)
+    emit(mut c, .NewList)
+    emit(mut c, .CallOp)
+    if is_async { emit(mut c, .AwaitOp) }
+    emit(mut c, .WithExitDone)
     if mut_outer >= 0 {
         emit_jump(mut c, .FinallyExit(0), mut_outer.to_u32())
     } else {
@@ -879,7 +978,7 @@ fn compile_try(prog: Program, mut vm: Vm, mut c: Compiler, body: Block, handlers
                 emit(mut c, .ExcMatch)
                 emit_jump(mut c, .JumpIfFalse(0), next_check)
             }
-            if h.name != NO_ID { emit(mut c, .ExcBind(h.name)) }
+            emit(mut c, .ExcBind(h.name))
             compile_block(prog, mut vm, mut c, handler_blocks[i])?
             emit(mut c, .ClearPending)
             if has_finally {
@@ -1051,7 +1150,19 @@ fn compile_expr(prog: Program, mut vm: Vm, mut c: Compiler, eid: u32) -> () fail
             compile_expr(prog, mut vm, mut c, inner)?
             emit(mut c, .YieldFromOp)
         }
-        .FStr(_) | .Lambda { .. } | .ListComp { .. } | .SetComp { .. } | .DictComp { .. } | .GenExp { .. } => {
+        .ListComp { elt, gens } => {
+            if c.is_async { compile_comp_bytecode(prog, mut vm, mut c, 0, elt, NO_ID, elt, gens)? }
+            else { emit(mut c, .EvalExpr(eid)) }
+        }
+        .SetComp { elt, gens } => {
+            if c.is_async { compile_comp_bytecode(prog, mut vm, mut c, 1, elt, NO_ID, elt, gens)? }
+            else { emit(mut c, .EvalExpr(eid)) }
+        }
+        .DictComp { key, value, gens } => {
+            if c.is_async { compile_comp_bytecode(prog, mut vm, mut c, 2, key, key, value, gens)? }
+            else { emit(mut c, .EvalExpr(eid)) }
+        }
+        .FStr(_) | .Lambda { .. } | .GenExp { .. } => {
             emit(mut c, .EvalExpr(eid))
         }
         .Await(inner) => {
@@ -1059,6 +1170,107 @@ fn compile_expr(prog: Program, mut vm: Vm, mut c: Compiler, eid: u32) -> () fail
             emit(mut c, .AwaitOp)
         },
     }
+}
+
+fn compile_comp_bytecode(prog: Program, mut vm: Vm, mut c: Compiler, kind: u8, elt: u32, key_unused: u32, val_or_elt: u32, gens: Vec<CompFor>) -> () fails { PyErr } {
+    let _ = key_unused
+    emit(mut c, .CompEnter)
+    c.comp_depth += 1
+    if kind == 0 {
+        emit(mut c, .NewList)
+    } else if kind == 1 {
+        emit(mut c, .NewSet)
+    } else {
+        emit(mut c, .NewDict)
+    }
+    let t_acc = temp_sym(mut vm, mut c)
+    emit(mut c, .StoreName(t_acc))
+    compile_comp_loops(prog, mut vm, mut c, gens, 0, kind, elt, val_or_elt, t_acc)?
+    emit(mut c, .LoadName(t_acc))
+    c.comp_depth -= 1
+    emit(mut c, .CompExit)
+}
+
+fn compile_comp_loops(prog: Program, mut vm: Vm, mut c: Compiler, gens: Vec<CompFor>, idx: u64, kind: u8, elt: u32, val: u32, t_acc: u32) -> () fails { PyErr } {
+    if idx >= gens.len() {
+        if kind == 0 {
+            emit(mut c, .LoadName(t_acc))
+            compile_expr(prog, mut vm, mut c, elt)?
+            emit(mut c, .ListAppend)
+            emit(mut c, .Pop)
+        } else if kind == 1 {
+            emit(mut c, .LoadName(t_acc))
+            compile_expr(prog, mut vm, mut c, elt)?
+            emit(mut c, .SetAdd)
+            emit(mut c, .Pop)
+        } else {
+            emit(mut c, .LoadName(t_acc))
+            compile_expr(prog, mut vm, mut c, elt)?
+            compile_expr(prog, mut vm, mut c, val)?
+            emit(mut c, .DictSet)
+            emit(mut c, .Pop)
+        }
+        return ()
+    }
+    let g = gens[idx]
+    if g.is_async {
+        compile_expr(prog, mut vm, mut c, g.iter)?
+        emit(mut c, .AsyncIterMake)
+        let t_iter = temp_sym(mut vm, mut c)
+        emit(mut c, .StoreName(t_iter))
+        let l_start = new_label(mut c)
+        let l_store = new_label(mut c)
+        let l_rethrow = new_label(mut c)
+        let l_end = new_label(mut c)
+        let mark_idx = c.marks
+        c.marks += 1
+        place_label(mut c, l_start)
+        let try_start = c.ops.len().to_u32()
+        emit(mut c, .MarkTry(mark_idx))
+        emit(mut c, .LoadName(t_iter))
+        let sym_anext = vm_intern(mut vm, "__anext__")
+        emit(mut c, .GetAttr(sym_anext))
+        emit(mut c, .NewList)
+        emit(mut c, .NewList)
+        emit(mut c, .CallOp)
+        emit(mut c, .AwaitOp)
+        let try_end = c.ops.len().to_u32()
+        emit_jump(mut c, .Jump(0), l_store)
+        let handler_ip = c.ops.len().to_u32()
+        let sym_stop = vm_intern(mut vm, "StopAsyncIteration")
+        emit(mut c, .LoadName(sym_stop))
+        emit(mut c, .ExcMatch)
+        emit_jump(mut c, .JumpIfFalse(0), l_rethrow)
+        emit(mut c, .ClearPending)
+        emit_jump(mut c, .Jump(0), l_end)
+        place_label(mut c, l_rethrow)
+        emit(mut c, .RethrowPending)
+        place_label(mut c, l_store)
+        compile_store_target(prog, mut vm, mut c, g.target)?
+        for cond in g.ifs {
+            compile_expr(prog, mut vm, mut c, cond)?
+            emit_jump(mut c, .JumpIfFalse(0), l_start)
+        }
+        compile_comp_loops(prog, mut vm, mut c, gens, idx + 1, kind, elt, val, t_acc)?
+        emit_jump(mut c, .Jump(0), l_start)
+        place_label(mut c, l_end)
+        c.tries.push(TryInfo { start: try_start, end: try_end, handler_ip, mark_idx, kind: .Except })
+        return ()
+    }
+    compile_expr(prog, mut vm, mut c, g.iter)?
+    emit(mut c, .IterMake)
+    let l_start = new_label(mut c)
+    let l_end = new_label(mut c)
+    place_label(mut c, l_start)
+    emit_jump(mut c, .ForNext(0), l_end)
+    compile_store_target(prog, mut vm, mut c, g.target)?
+    for cond in g.ifs {
+        compile_expr(prog, mut vm, mut c, cond)?
+        emit_jump(mut c, .JumpIfFalse(0), l_start)
+    }
+    compile_comp_loops(prog, mut vm, mut c, gens, idx + 1, kind, elt, val, t_acc)?
+    emit_jump(mut c, .Jump(0), l_start)
+    place_label(mut c, l_end)
 }
 
 fn compile_call(prog: Program, mut vm: Vm, mut c: Compiler, func_e: u32, args: Vec<CallArg>) -> () fails { PyErr } {
@@ -1556,10 +1768,72 @@ fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepO
             vm.gens[gid.to_u64()].yield_ip = op_ip
             .Normal
         }
+        .CompEnter => {
+            let old = vm.gens[gid.to_u64()].env
+            vm.gens[gid.to_u64()].saved_envs.push(old)
+            let new_e = new_env(mut vm, old, .Function)
+            vm.envs[new_e.to_u64()].is_comp = true
+            vm.gens[gid.to_u64()].env = new_e
+            .Normal
+        }
+        .CompExit => {
+            let n = vm.gens[gid.to_u64()].saved_envs.len()
+            if n > 0 {
+                let old = vm.gens[gid.to_u64()].saved_envs[n - 1]
+                vm.gens[gid.to_u64()].saved_envs.truncate(n - 1)
+                vm.gens[gid.to_u64()].env = old
+            }
+            .Normal
+        }
+        .WalrusStore(sym) => {
+            let v = st_pop(mut vm, gid)
+            let cur = vm.gens[gid.to_u64()].env
+            let target = if vm.envs[cur.to_u64()].is_comp { vm.envs[cur.to_u64()].parent } else { cur }
+            env_set(mut vm, target, sym, v)?
+            .Normal
+        }
         .AwaitOp => {
             let inner = st_pop(mut vm, gid)
-            let r = await_value_sync(prog, mut vm, inner)?
-            st_push(mut vm, gid, r)
+            vm.gens[gid.to_u64()].yield_ip = op_ip
+            let deleg_val: Value = .None
+            let mut_deleg = deleg_val
+            if inner is .Gen(sgid) {
+                let skind = vm.gens[sgid.to_u64()].kind
+                if skind is .Coroutine {
+                    if vm.gens[sgid.to_u64()].state is .Finished {
+                        fail make_err(CLS_RUNTIME_ERROR, "cannot reuse already awaited coroutine")
+                    }
+                    mut_deleg = inner
+                } else {
+                    fail make_err(CLS_TYPE_ERROR, "object ${type_name(vm, inner)} can't be used in 'await' expression")
+                }
+            } else if inner is .Instance(iid) && vm.instances[iid.to_u64()].class == CLS_ASYNC_OP {
+                mut_deleg = make_asyncgen_wrap(mut vm, inner)?
+            } else {
+                let awaitm: Option<Value> = if inner is .Instance(_) {
+                    get_dunder(mut vm, inner, "__await__")
+                } else {
+                    Option.None
+                }
+                if awaitm is .Some(am) {
+                    let itres = call_value(prog, mut vm, am, Vec.new(), Vec.new())?
+                    if itres is .Gen(igid) {
+                        if vm.gens[igid.to_u64()].kind is .AsyncGen {
+                            fail make_err(CLS_TYPE_ERROR, "__await__() returned non-iterator of type '${type_name(vm, itres)}'")
+                        }
+                        mut_deleg = itres
+                    } else if itres is .Iter(_) {
+                        mut_deleg = itres
+                    } else if itres is .Instance(iid2) && get_dunder(mut vm, itres, "__next__") is .Some(_) {
+                        mut_deleg = py_iter(prog, mut vm, itres)?
+                    } else {
+                        fail make_err(CLS_TYPE_ERROR, "__await__() returned non-iterator of type '${type_name(vm, itres)}'")
+                    }
+                } else {
+                    fail make_err(CLS_TYPE_ERROR, "object ${type_name(vm, inner)} can't be used in 'await' expression")
+                }
+            }
+            vm.gens[gid.to_u64()].deleg = mut_deleg
             .Normal
         }
         .AsyncIterMake => {
@@ -1651,7 +1925,7 @@ fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepO
         }
         .ExcBind(sym) => {
             let inst = vm.gens[gid.to_u64()].pend_inst
-            env_set(mut vm, env, sym, inst)?
+            if sym != NO_ID { env_set(mut vm, env, sym, inst)? }
             vm.gens[gid.to_u64()].active_cls = vm.gens[gid.to_u64()].pend_cls
             vm.gens[gid.to_u64()].active_inst = inst
             vm.gens[gid.to_u64()].has_active = true
@@ -1662,6 +1936,34 @@ fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepO
             vm.gens[gid.to_u64()].pend_inst = .None
             vm.gens[gid.to_u64()].has_active = false
             vm.gens[gid.to_u64()].active_inst = .None
+            .Normal
+        }
+        .WithExitArgs => {
+            let pending = vm.gens[gid.to_u64()].has_pending
+            let items: Vec<Value> = Vec.new()
+            if pending {
+                items.push(.Class(vm.gens[gid.to_u64()].pend_cls))
+                items.push(vm.gens[gid.to_u64()].pend_inst)
+                items.push(.None)
+            } else {
+                items.push(.None)
+                items.push(.None)
+                items.push(.None)
+            }
+            let lst = new_list(mut vm, move items)
+            st_push(mut vm, gid, lst)
+            .Normal
+        }
+        .WithExitDone => {
+            let supv = st_pop(mut vm, gid)
+            if vm.gens[gid.to_u64()].has_pending {
+                if truthy(prog, mut vm, supv)? {
+                    vm.gens[gid.to_u64()].has_pending = false
+                    vm.gens[gid.to_u64()].pend_inst = .None
+                    vm.gens[gid.to_u64()].has_active = false
+                    vm.gens[gid.to_u64()].active_inst = .None
+                }
+            }
             .Normal
         }
         .WithExit(ctx_sym, is_async) => {
@@ -1713,7 +2015,75 @@ fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepO
     }
 }
 
+fn gen_resume_async_wrap(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome fails { PyErr } {
+    if vm.gens[gid.to_u64()].state is .Finished {
+        if act is .Throw { fail err }
+        return .Returned(.None)
+    }
+    let target = vm.gens[gid.to_u64()].async_wrap_target
+    let action = vm.gens[gid.to_u64()].async_action
+    let first = !vm.gens[gid.to_u64()].async_started
+    vm.gens[gid.to_u64()].async_started = true
+    let t_act: GenAction = .Send
+    let mut_t_act = t_act
+    let mut_t_val: Value = .None
+    let mut_t_err: PyErr = PyErr {}
+    if first {
+        if action == 1 {
+            mut_t_act = .Throw
+            let ev = vm.gens[gid.to_u64()].async_value
+            if ev is .Instance(_) {
+                mut_t_err = err_from_instance(mut vm, ev)
+            } else {
+                fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+            }
+        } else if action == 2 {
+            mut_t_act = .Close
+        } else {
+            mut_t_act = .Send
+            mut_t_val = vm.gens[gid.to_u64()].async_value
+        }
+    } else {
+        if act is .Throw {
+            mut_t_act = .Throw
+            mut_t_err = err
+        } else if act is .Close {
+            mut_t_act = .Close
+        } else {
+            mut_t_act = .Send
+            mut_t_val = send_val
+        }
+    }
+    let outcome = gen_resume(prog, mut vm, target, mut_t_act, mut_t_val, move mut_t_err) catch {
+        e => {
+            vm.gens[gid.to_u64()].state = .Finished
+            fail e
+        }
+    }
+    match outcome {
+        .Returned(_) => {
+            vm.gens[gid.to_u64()].state = .Finished
+            if action == 2 { return .Returned(.None) }
+            fail stop_async_iteration_error(mut vm)
+        }
+        .Yielded(v) => {
+            if vm.gens[target.to_u64()].awaiting_await {
+                vm.gens[gid.to_u64()].state = .Suspended
+                return .Yielded(v)
+            }
+            vm.gens[gid.to_u64()].state = .Finished
+            if action == 2 {
+                fail make_err(CLS_RUNTIME_ERROR, "async generator ignored GeneratorExit")
+            }
+            return .Returned(v)
+        }
+    }
+}
+
 pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome fails { PyErr } {
+    if vm.gens[gid.to_u64()].async_wrap_target != NO_ID {
+        return gen_resume_async_wrap(prog, mut vm, gid, act, send_val, move err)?
+    }
     let state = vm.gens[gid.to_u64()].state
     if state is .Finished {
         if act is .Throw { fail err }
@@ -1770,7 +2140,8 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
     let state = vm.gens[gid.to_u64()].state
     if state is .New {
         if act is .Send && !(mut_send is .None) {
-            fail make_err(CLS_TYPE_ERROR, "can't send non-None value to a just-started generator")
+            let what = if vm.gens[gid.to_u64()].kind is .AsyncGen { "async generator" } else if vm.gens[gid.to_u64()].kind is .Coroutine { "coroutine" } else { "generator" }
+            fail make_err(CLS_TYPE_ERROR, "can't send non-None value to a just-started ${what}")
         }
         if act is .Throw {
             vm.gens[gid.to_u64()].state = .Finished
@@ -1802,6 +2173,7 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
                     match sub {
                         .Some(.Yielded(v)) => {
                             vm.gens[gid.to_u64()].state = .Suspended
+                            vm.gens[gid.to_u64()].awaiting_await = true
                             return .Yielded(v)
                         }
                         .Some(.Returned(rv)) => {
@@ -1871,6 +2243,7 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
                 match sub {
                     .Some(.Yielded(v)) => {
                         vm.gens[gid.to_u64()].state = .Suspended
+                        vm.gens[gid.to_u64()].awaiting_await = true
                         return .Yielded(v)
                     }
                     .Some(.Returned(rv)) => {
@@ -1886,6 +2259,7 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
                 match py_next(prog, mut vm, d)? {
                     .Some(v) => {
                         vm.gens[gid.to_u64()].state = .Suspended
+                        vm.gens[gid.to_u64()].awaiting_await = true
                         return .Yielded(v)
                     }
                     .None => {
@@ -1914,6 +2288,7 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
             .Normal => {}
             .Yield(v) => {
                 vm.gens[gid.to_u64()].state = .Suspended
+                vm.gens[gid.to_u64()].awaiting_await = false
                 return .Yielded(v)
             }
             .Ret(v) => {

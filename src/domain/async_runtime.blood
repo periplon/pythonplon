@@ -21,6 +21,45 @@ pub fn async_op_attr(vm: Vm, obj: Value, name: str) -> Option<Value> {
     .None
 }
 
+pub fn make_asyncgen_wrap(mut vm: Vm, op: Value) -> Value fails { PyErr } {
+    let gid_v = async_op_attr(vm, op, "__gen") ?? .Int(0)
+    let action_v = async_op_attr(vm, op, "__action") ?? .Int(0)
+    let value_v = async_op_attr(vm, op, "__value") ?? Value.None
+    let gid = match gid_v { .Int(n) => n.to_u32(), _ => 0 }
+    let action = match action_v { .Int(n) => n, _ => 0 }
+    let wgid = vm.gens.len().to_u32()
+    vm.gens.push(GenObj {
+        kind: .Coroutine,
+        code_id: NO_ID,
+        env: NO_ENV,
+        ip: 0,
+        stack: Vec.new(),
+        deleg: .None,
+        state: .New,
+        yield_ip: 0,
+        leave_kind: 0,
+        leave_value: .None,
+        leave_ip: 0,
+        pend_cls: CLS_RUNTIME_ERROR,
+        pend_inst: .None,
+        has_pending: false,
+        active_cls: CLS_RUNTIME_ERROR,
+        active_inst: .None,
+        has_active: false,
+        ret_val: .None,
+        owner_class: 0,
+        func_name: "<asyncgen_await>",
+        marks: Vec.new(),
+        awaiting_await: false,
+        async_wrap_target: gid,
+        async_action: action,
+        async_value: value_v,
+        async_started: false,
+        saved_envs: Vec.new(),
+    })
+    .Gen(wgid)
+}
+
 pub fn stop_async_iteration_error(mut vm: Vm) -> PyErr {
     let args: Vec<Value> = Vec.new()
     let inst = make_exc_instance(mut vm, CLS_STOP_ASYNC_ITERATION, move args)
@@ -182,8 +221,25 @@ pub fn async_method(prog: Program, mut vm: Vm, b: BuiltinId, args: Vec<Value>, k
     if b is .AsyncGenAthrow {
         if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "athrow() takes at least one argument") }
         let arg2: Value = if args.len() >= 3 { args[2] } else { Value.None }
-        let _ = exception_from_throw_value(prog, mut vm, args[1], arg2)?
-        return async_op_make(mut vm, gid, 1, args[1])
+        let ev = args[1]
+        let mut_inst: Value = .None
+        if ev is .Instance(_) {
+            let cls = class_of(vm, ev)
+            if !is_subclass(vm, cls, CLS_BASE_EXCEPTION)? {
+                fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+            }
+            mut_inst = ev
+        } else if ev is .Class(cid) {
+            if !is_subclass(vm, cid, CLS_BASE_EXCEPTION)? {
+                fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+            }
+            let iargs: Vec<Value> = Vec.new()
+            if !(arg2 is .None) { iargs.push(arg2) }
+            mut_inst = call_class(prog, mut vm, cid, move iargs, Vec.new())?
+        } else {
+            fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
+        }
+        return async_op_make(mut vm, gid, 1, mut_inst)
     }
     if b is .AsyncGenAclose {
         return async_op_make(mut vm, gid, 2, .None)

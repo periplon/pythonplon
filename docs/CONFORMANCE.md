@@ -314,9 +314,9 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
 - `cmath` is an embedded Python shim (`sqrt`, `exp`, `log`, `log10`, `phase`, `polar`, `rect`,
   trig/hyperbolic/inverse functions, `isfinite`/`isinf`/`isnan`/`isclose`).
 
-### Async/await
+### Async/await and the cooperative event loop
 
-- `GenObj.kind` (`Generation`, `Coroutine`, `AsyncGen`) gives `class_of`/`type()` the real
+- `GenObj.kind` (`Generator`, `Coroutine`, `AsyncGen`) gives `class_of`/`type()` the real
   `coroutine` and `async_generator` classes (`types.CoroutineType`/`AsyncGeneratorType` now resolve
   from stdlib `types.py`). `FuncObj.async_kind` records coroutine vs async generator; `async def`
   without `yield` returns a coroutine, with `yield` an async generator.
@@ -325,28 +325,48 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   async scope; `yield from` in async code and `return value` in async generators are rejected;
   `async for/with` parse to `StmtKind.AsyncFor`/`AsyncWith`; `CompFor.is_async` records async
   comprehension clauses.
-- `domain/async_runtime.blood` drives coroutines and `__await__` awaitables synchronously to
-  completion (`await_value_sync`, driving `gen_resume(.Send, None)` loops), implements
-  `async_iter_make`/`async_iter_next`, `AsyncOp` awaitable wrappers for async-generator
-  `__anext__`/`asend`/`athrow`/`aclose`, and async method dispatch. Awaiting a finished coroutine
-  raises `RuntimeError: cannot reuse already awaited coroutine`; `StopAsyncIteration` ends async
-  iteration.
-- Generator VM additions: `Op::AwaitOp`, `Op::AsyncIterMake`, `Op::AsyncForNext(target)`,
-  `Op::WithExit(ctx_sym, is_async)`. `with`/`async with` now compile to resumable try/finally
-  bytecode (with `WithExit` calling `__exit__`/`__aexit__` with pending exception state and
-  suppressing it when truthy), so `yield`/`await` can suspend inside context managers; async
-  comprehensions evaluate through both the evaluator (`comp_collect*`) and compiled genexprs.
-- Embedded Python shims: `asyncio` (`run`, `sleep`, `gather`, `wait_for`, `Future`, `Task`,
-  `create_task`, `ensure_future`, loop stubs, `iscoroutine*`), `inspect` (`iscoroutine*`,
-  `isawaitable`, generator/coroutine/asyncgen state helpers), and `cmath`. Generator objects also
-  expose `gi_state`/`cr_state`/`ag_state` and function objects expose async/generator predicate
-  attributes for the `inspect`/`asyncio` shims.
+- **True await suspension.** `Op::AwaitOp` turns the awaited value into a delegation target:
+  coroutines are driven via `deleg = .Gen(coro)`, arbitrary awaitables have `__await__()` called
+  and its iterator delegated (generators/coroutines/iterators), and async-generator operations
+  (`__anext__`/`asend`/`athrow`/`aclose`) use a wrapper `GenObj` (`async_wrap_target`, action,
+  value) that forwards sends/throws into the async generator and distinguishes an inner await
+  suspension (`awaiting_await == true`, propagated outward to the event loop) from a real
+  `yield` (`awaiting_await == false`, returned as the awaited value). When a delegated coroutine
+  yields a pending Future/timer, `gen_run` propagates `.Yielded(future)` to the caller and
+  preserves the delegation stack; resuming the outer coroutine with `send(None)` resumes the
+  delegated chain, and `throw()`/`close()` route through the same try tables. Awaiting a finished
+  coroutine raises `RuntimeError: cannot reuse already awaited coroutine`.
+- **Resumable control constructs.** `async for` and async comprehension/generator-expression
+  clauses compile to a try/except around `__anext__` + `AwaitOp` (catching
+  `StopAsyncIteration`), with iterators in temporary bindings so suspension preserves state.
+  `compile_comp_bytecode` handles async list/set/dict comprehensions with `CompEnter`/`CompExit`
+  scope isolation and `WalrusStore`; async genexprs create `AsyncGen` objects. `with`/`async with`
+  compile to try/finally where the finalizer builds `__exit__`/`__aexit__` arguments from pending
+  exception state (`WithExitArgs`), calls the exit method (awaiting it for async), and clears the
+  pending exception when the result is truthy (`WithExitDone`), so `yield`/`await` can suspend
+  inside context managers. Compiled `except` handlers always bind active exception state, so a
+  bare `raise` works even without `as`.
+- **`asyncio` event loop shim.** A cooperative scheduler with ready queue, sorted timer queue,
+  virtual monotonic clock (`loop.time()`), `Future`/`Task` (tasks started with `call_soon`,
+  `send(None)` stepping, callback wakeups, cancellation throwing `CancelledError`),
+  `create_task`/`ensure_future`/`run`/`run_until_complete`, `sleep`, concurrently scheduled
+  `gather` (all tasks started before awaiting, `return_exceptions`), `as_completed`, `wait`,
+  `wait_for` (timeout cancels the task), `shield`, `Event`, `Lock`, `Semaphore`, `Queue`/
+  `LifoQueue`/`PriorityQueue` (including `task_done`/`join`), and `Condition`. Timers advance
+  virtual time without wall-clock blocking. Embedded Python shims also include `inspect`
+  (`iscoroutine*`, `isawaitable`, generator/coroutine/asyncgen state helpers) and `cmath`;
+  generator objects expose `gi_state`/`cr_state`/`ag_state` and functions expose async/generator
+  predicate attributes.
+- `domain/async_runtime.blood` keeps the synchronous helpers used by tree-walked comprehension
+  fallbacks, wrapper creation and async method dispatch. `await_value_sync` is retained only as a
+  compatibility path for evaluator contexts that cannot suspend (normal compiled coroutines and
+  comprehensions use `AwaitOp`).
 
 ### Verification
 
-- Differential conformance: **37 / 37** files, ~2364 checks pass byte-for-byte against CPython
+- Differential conformance: **37 / 37** files, ~2375 checks pass byte-for-byte against CPython
   3.9.6, including new files `t3_complex_numbers.py` (64 checks) and `t3_async_await.py`
-  (18 checks).
-- Blood unit tests: **49 / 49** pass (added embedded complex/`cmath` and async coroutine/async
-  generator/`asyncio` tests).
+  (29 checks, including concurrent gather/task/event/lock/queue/timeout/as_completed ordering).
+- Blood unit tests: **50 / 50** pass (embedded complex/`cmath`, async coroutine/async generator
+  and concurrent event-loop interleaving tests).
 - Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.

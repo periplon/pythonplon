@@ -1299,12 +1299,13 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails
             d
         }
         .GenExp { elt, gens } => {
-            let _ = gens
+            let mut_is_async_gen = false
+            for gg in gens.clone() { if gg.is_async { mut_is_async_gen = true } }
             let code_id = ensure_genexp_code(prog, mut vm, eid)?
             let gen_env = new_env(mut vm, env, .Function)
             let gid = vm.gens.len().to_u32()
             vm.gens.push(GenObj {
-                kind: .Generator,
+                kind: if mut_is_async_gen { .AsyncGen } else { .Generator },
                 code_id,
                 env: gen_env,
                 ip: 0,
@@ -1325,6 +1326,12 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails
                 owner_class: vm.cur_owner,
                 func_name: "<genexpr>",
                 marks: Vec.new(),
+                awaiting_await: false,
+                async_wrap_target: NO_ID,
+                async_action: 0,
+                async_value: .None,
+                async_started: false,
+                saved_envs: Vec.new(),
             })
             .Gen(gid)
         }

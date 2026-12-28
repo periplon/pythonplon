@@ -215,6 +215,12 @@ fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Val
             owner_class: owner,
             func_name: fname,
             marks: Vec.new(),
+            awaiting_await: false,
+            async_wrap_target: NO_ID,
+            async_action: 0,
+            async_value: .None,
+            async_started: false,
+            saved_envs: Vec.new(),
         })
         vm.cur_env = prev_env
         vm.cur_func = prev_func

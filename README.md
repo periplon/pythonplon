@@ -105,7 +105,7 @@ rules and key decisions.
 Requires Blood 0.0.25 (or compatible) and Clang 16+.
 
 ```sh
-blood test                      # Blood unit tests (49 tests across lexer/parser/embedding/demo)
+blood test                      # Blood unit tests (50 tests across lexer/parser/embedding/demo)
 blood check                     # type/ownership/failure checking
 blood lint                      # 0 errors
 blood build pythonplon.cli.main -o ./pythonplon
@@ -118,12 +118,13 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
 
 ## Status and known limitations
 
-- Differential conformance: **37 / 37** corpus files pass (~2364 individual checks): all tier-1
+- Differential conformance: **37 / 37** corpus files pass (~2375 individual checks): all tier-1
   (15/15), tier-2 (12/12) and tier-3 (10/10) files, including generators (`yield`, `send`, `throw`,
   `close`, `yield from`, lazy generator expressions), `contextlib` (`contextmanager`, `suppress`),
   complex numbers (`1j` literals, arithmetic, constructor/string parsing, repr/format, `cmath`) and
   async/await (coroutines, awaitables, async generators `asend`/`athrow`/`aclose`, `async for`,
-  `async with`, async comprehensions, `asyncio` basics).
+  `async with`, async comprehensions/generator expressions and a concurrent cooperative
+  `asyncio` event loop).
 - Standard library: the CLI discovers the host Python 3.9 `Lib/` tree (or `PYTHONPLON_PATH` /
   `PYTHONPLON_STDLIB`), recursively parses imported `.py` files into the shared arena, and runs
   real stdlib modules such as `functools`, `copy`, `types`, `abc`, `weakref`, `reprlib`, `heapq`,
@@ -136,13 +137,17 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
 - Complex numbers are IEEE-double based (`complex.blood`) with CPython-compatible literals,
   arithmetic, `complex()`/string conversion, repr/format, hashing, `abs`/`conjugate` and a `cmath`
   shim; no exact arbitrary-precision complex arithmetic.
-- Async/await is implemented on the generator VM: `async def` returns real coroutine objects,
-  `await` drives coroutines/`__await__` awaitables (synchronously, with no scheduler suspension),
-  `async for` compiles to `AsyncForNext`/`AsyncIterMake`, `async with`/`with` compile to resumable
-  try/finally bytecode so `yield` and `await` can suspend inside them, async generators expose
-  `asend`/`athrow`/`aclose`, and `asyncio`/`inspect` compatibility shims cover common usage
-  (`run`, `sleep`, `gather`, `Future`, `Task`, `create_task`, `iscoroutine*`). There is no
-  concurrent event loop or task scheduling.
+- Async/await is implemented on the generator VM with real suspension: `async def` returns real
+  coroutine objects, `AwaitOp` delegates to coroutines/`__await__` generators so awaiting a pending
+  `Future`/timer yields control to the caller, `async for` and async comprehensions/generator
+  expressions compile to resumable bytecode, `with`/`async with` compile to suspendible
+  try/finally bytecode, and async generators expose `asend`/`athrow`/`aclose`. The `asyncio`
+  shim is a cooperative event loop (`Future`, `Task`, `create_task`, `ensure_future`,
+  `run`, `run_until_complete`, `sleep`, `gather`, `as_completed`, `wait`, `wait_for`, `shield`,
+  `Event`, `Lock`, `Semaphore`, `Queue`, `LifoQueue`, `PriorityQueue`, `Condition`,
+  cancellation and `iscoroutine*`). `inspect` and `cmath` shims are included as well.
+  The loop uses a deterministic virtual monotonic clock: `sleep(delay)` yields and timers fire
+  in the loop in delay order, advancing `loop.time()` without wall-clock blocking.
 - Not implemented: file I/O builtins (`open`), C extensions and modules needing them (`_io`,
   `_sre`/`re`, `_struct`/`struct`, `os`, `array`, `zlib`, ...), garbage collection (arenas are
   append-only), full Unicode case-fold/category tables (ASCII + common ranges implemented),

@@ -405,15 +405,29 @@ remains future work.
   CPython's rounding; complex-exponent powers use `exp(w(log|z| + i arg z))`; integer real
   exponents use repeated squaring. Verified by `t3_complex_numbers.py` (64 checks) and embedded
   tests.
-- **I17 — Coroutine/async-generator state machine.** Async functions reuse the resumable generator
-  VM: `GenObj.kind` selects `generator`/`coroutine`/`async_generator` class identity; `await`
-  compiles to `AwaitOp`, which synchronously drives the awaited coroutine/`__await__` iterator to
-  `Returned(value)` while propagating failures; async generators expose `AsyncOp` awaitables whose
-  `await_value_sync` performs one `gen_resume` step (`Yielded` returns a value, `Returned` raises
-  `StopAsyncIteration`, `aclose` resumes with `Close`). `async for`/comprehensions call
-  `__aiter__`/`__anext__` and turn `StopAsyncIteration` into loop completion; `with`/`async with`
-  compile to try/finally with `WithExit`, which receives pending exception state through the same
-  `GenObj.pend_*` fields as generator finally blocks and clears it when suppression is returned.
-  Parser scope tracking rejects `await` outside async functions, `yield from` inside async
-  functions, and `return value` in async generators before execution. Verified by
-  `t3_async_await.py` (18 checks), 49 Blood tests, and CPython test suite gates.
+- **I17 — Coroutine/async-generator state machine and suspension.** Async functions reuse the
+  resumable generator VM: `GenObj.kind` selects `generator`/`coroutine`/`async_generator` class
+  identity; `await` compiles to `AwaitOp`, which sets `GenObj.deleg` to the awaited coroutine,
+  `__await__` iterator or async-generator wrapper. Delegation propagates suspended yields outward
+  (`awaiting_await = true` when `gen_run` yields through a delegation, `false` on a real `YieldOp`)
+  and forwards `send`/`throw`/`close` back into the delegate. Async-generator `__anext__`/
+  `asend`/`athrow`/`aclose` wrappers (`async_wrap_target` GenObjs) turn an inner await suspension
+  into an outward yield and an actual async-generator yield into a `Returned` value for the
+  enclosing `await`, raising `StopAsyncIteration` at generator return. `async for` and async
+  comprehension/genexpr clauses compile to try tables catching `StopAsyncIteration` around
+  `__anext__` + `AwaitOp`; `with`/`async with` compile to try/finally finalizers using
+  `WithExitArgs`/`WithExitDone` to pass pending exception state through the same `GenObj.pend_*`
+  fields as generator finally blocks and clear it when suppression is returned. Parser scope
+  tracking rejects `await` outside async functions, `yield from` inside async functions, and
+  `return value` in async generators before execution.
+- **I18 — Cooperative asyncio scheduling.** The `asyncio` shim maintains a ready queue and sorted
+  timer queue over a virtual monotonic clock. `Task` is a `Future` that steps its coroutine with
+  `send(None)` via `call_soon`; when the coroutine yields a pending `Future` (through the
+  `__await__` generator), the task attaches a completion callback that schedules the next step;
+  when it yields `None`/other control, the task is rescheduled on the ready queue. `Future`
+  completion runs callbacks that only schedule tasks (never re-enter user coroutines directly
+  from `set_result` in the task step), preserving cooperative scheduling. `gather` starts all
+  child tasks before awaiting their shared outer Future; `wait_for` races a task against a timer
+  and cancels on timeout; `Event`/`Lock`/`Semaphore`/`Queue`/`Condition` wake waiters through
+  futures. Verified by `t3_async_await.py` (29 checks), 50 Blood tests, and CPython test suite
+  gates.

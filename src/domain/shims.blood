@@ -1270,199 +1270,925 @@ def isclose(a, b, rel_tol=1e-9, abs_tol=0.0):
     out.push(("asyncio", false, """
 import sys
 
+_running_loop = [None]
+_default_loop = [None]
+_current_task = [None]
+
+
 class CancelledError(BaseException):
     pass
+
 
 class InvalidStateError(Exception):
     pass
 
+
 class TimeoutError(Exception):
     pass
 
+
+class QueueEmpty(Exception):
+    pass
+
+
+class QueueFull(Exception):
+    pass
+
+
+class Handle:
+    def __init__(self, loop, seq):
+        self._loop = loop
+        self._seq = seq
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def cancelled(self):
+        return self._cancelled
+
+
 class Future:
+    _asyncio_future_blocking = False
+
     def __init__(self, loop=None):
+        if loop is None:
+            loop = get_event_loop()
+        self._loop = loop
         self._result = None
         self._exception = None
         self._done = False
         self._callbacks = []
-        self._loop = loop
+
     def set_result(self, result):
         if self._done:
             raise InvalidStateError("invalid state")
         self._result = result
         self._done = True
         self._run_callbacks()
+
     def set_exception(self, exception):
+        if self._done:
+            raise InvalidStateError("invalid state")
         self._exception = exception
         self._done = True
         self._run_callbacks()
+
     def result(self):
         if not self._done:
             raise InvalidStateError("Result is not set.")
         if self._exception is not None:
             raise self._exception
         return self._result
+
     def exception(self):
         if not self._done:
             raise InvalidStateError("Exception is not set.")
         return self._exception
+
     def done(self):
         return self._done
+
     def cancelled(self):
-        return False
+        return self._done and isinstance(self._exception, CancelledError)
+
     def cancel(self, msg=None):
-        return False
+        if self._done:
+            return False
+        self.set_exception(CancelledError(msg))
+        return True
+
     def add_done_callback(self, fn, context=None):
-        self._callbacks.append(fn)
+        if self._done:
+            if self._loop is not None:
+                self._loop.call_soon(fn, self)
+            else:
+                fn(self)
+        else:
+            self._callbacks.append(fn)
+
     def remove_done_callback(self, fn):
-        return 0
+        kept = []
+        removed = 0
+        for cb in self._callbacks:
+            if cb == fn:
+                removed += 1
+            else:
+                kept.append(cb)
+        self._callbacks = kept
+        return removed
+
     def _run_callbacks(self):
         cbs = self._callbacks
         self._callbacks = []
         for cb in cbs:
             cb(self)
+
+    def get_loop(self):
+        return self._loop
+
     def __await__(self):
-        if not self._done:
+        if not self.done():
+            self._asyncio_future_blocking = True
             yield self
+        if not self.done():
+            raise RuntimeError("await wasn't used with future")
         return self.result()
 
+
 class Task(Future):
-    def __init__(self, coro, loop=None):
+    def __init__(self, coro, loop=None, name=None):
         Future.__init__(self, loop)
         self._coro = coro
-        self._step(None, None)
-    def _step(self, sendval, exc):
-        try:
-            if exc is None:
-                r = self._coro.send(sendval)
-            else:
-                r = self._coro.throw(exc)
-        except StopIteration as e:
-            self.set_result(e.value)
-            return
-        except BaseException as e2:
-            self.set_exception(e2)
-            return
-        if isinstance(r, Future) and not r.done():
-            r.add_done_callback(lambda f: self._step(None, None))
-        else:
-            self._step(None, None)
+        self._name = name
+        self._must_cancel = False
+        self._fut_waiter = None
+        self._loop._tasks.append(self)
+        self._loop.call_soon(self._step)
+
+    def get_name(self):
+        if self._name is not None:
+            return self._name
+        return "Task"
+
+    def set_name(self, name):
+        self._name = name
+
     def get_coro(self):
         return self._coro
 
-async def sleep(delay, result=None):
-    return result
-
-async def gather(*aws, return_exceptions=False):
-    out = []
-    for a in aws:
-        if return_exceptions:
-            try:
-                out.append(await a)
-            except BaseException as e:
-                out.append(e)
-        else:
-            out.append(await a)
-    return out
-
-async def wait_for(fut, timeout, loop=None):
-    if timeout is not None and timeout <= 0:
-        raise TimeoutError()
-    return await fut
-
-async def wait(*aws, timeout=None, return_when="ALL_COMPLETED"):
-    out = []
-    for a in aws:
-        out.append(await a)
-    return (out, [])
-
-def create_task(coro, name=None, context=None):
-    return Task(coro)
-
-def ensure_future(thing, loop=None):
-    if isinstance(thing, Future):
-        return thing
-    if hasattr(thing, "send"):
-        return Task(thing)
-    raise TypeError("An asyncio.Future, a coroutine or an awaitable is required")
-
-def iscoroutine(obj):
-    return type(obj).__name__ == "coroutine"
-
-def iscoroutinefunction(func):
-    return getattr(func, "__iscoroutinefunction__", False)
-
-def run(main, debug=None):
-    if not hasattr(main, "send") or not hasattr(main, "__await__"):
-        raise TypeError("a coroutine was expected")
-    try:
-        main.send(None)
-    except StopIteration as e:
-        return e.value
-    going = True
-    while going:
+    def _step(self):
+        if self._done:
+            return
+        prev_task = _current_task[0]
+        _current_task[0] = self
+        result = None
+        finished = False
         try:
-            main.send(None)
-        except StopIteration as e2:
-            return e2.value
+            if self._must_cancel:
+                self._must_cancel = False
+                result = self._coro.throw(CancelledError())
+            else:
+                result = self._coro.send(None)
+        except StopIteration as e:
+            self.set_result(e.value)
+            finished = True
+        except BaseException as e2:
+            self.set_exception(e2)
+            finished = True
+        _current_task[0] = prev_task
+        if finished:
+            return
+        if isinstance(result, Future):
+            if result.done():
+                self._loop.call_soon(self._step)
+            else:
+                self._fut_waiter = result
+                result.add_done_callback(self._wakeup)
+        elif result is None:
+            self._loop.call_soon(self._step)
+        else:
+            self._loop.call_soon(self._step)
+
+    def _wakeup(self, fut):
+        self._fut_waiter = None
+        if not self._done:
+            self._loop.call_soon(self._step)
+
+    def cancel(self, msg=None):
+        if self.done():
+            return False
+        self._must_cancel = True
+        self._loop.call_soon(self._step)
+        return True
+
+    def cancelled(self):
+        return self._done and isinstance(self._exception, CancelledError)
+
 
 class _Loop:
     def __init__(self):
+        self._ready = []
+        self._timers = []
+        self._seq = 0
+        self._now = 0.0
         self._closed = False
-    def run_until_complete(self, fut):
-        if hasattr(fut, "send"):
-            return run(fut)
-        if isinstance(fut, Future):
-            return fut.result()
-        return fut
+        self._running = False
+        self._stopping = False
+        self._debug = False
+        self._tasks = []
+
+    def time(self):
+        return self._now
+
+    def get_debug(self):
+        return self._debug
+
+    def set_debug(self, value):
+        self._debug = value
+
+    def call_soon(self, callback, *args, context=None):
+        self._ready.append([callback, args])
+        return Handle(self, 0)
+
+    def call_soon_threadsafe(self, callback, *args):
+        return self.call_soon(callback, *args)
+
+    def call_later(self, delay, callback, *args, context=None):
+        return self.call_at(self._now + delay, callback, *args)
+
+    def call_at(self, when, callback, *args, context=None):
+        self._seq += 1
+        h = Handle(self, self._seq)
+        self._timers.append([when, self._seq, h, callback, args])
+        return h
+
+    def create_future(self):
+        return Future(loop=self)
+
     def create_task(self, coro, name=None):
-        return Task(coro, self)
-    def run_forever(self):
-        pass
-    def stop(self):
-        pass
-    def close(self):
-        self._closed = True
-    def is_running(self):
+        return Task(coro, self, name)
+
+    def _run_once(self):
+        if len(self._ready) > 0:
+            batch = self._ready
+            self._ready = []
+            i = 0
+            while i < len(batch):
+                item = batch[i]
+                cb = item[0]
+                args = item[1]
+                cb(*args)
+                i += 1
+            return True
+        if len(self._timers) > 0:
+            best = 0
+            i = 1
+            while i < len(self._timers):
+                if self._timers[i][0] < self._timers[best][0]:
+                    best = i
+                i += 1
+            when = self._timers[best][0]
+            if when > self._now:
+                self._now = when
+            due = []
+            kept = []
+            for item in self._timers:
+                if item[0] <= self._now:
+                    due.append(item)
+                else:
+                    kept.append(item)
+            self._timers = kept
+            due.sort()
+            i = 0
+            while i < len(due):
+                item = due[i]
+                h = item[2]
+                if not h.cancelled():
+                    cb = item[3]
+                    args = item[4]
+                    cb(*args)
+                i += 1
+            return True
         return False
+
+    def run_until_complete(self, future):
+        if not isinstance(future, Future):
+            future = ensure_future(future, self)
+        prev = _running_loop[0]
+        _running_loop[0] = self
+        self._running = True
+        self._stopping = False
+        try:
+            while not future.done():
+                if self._stopping:
+                    break
+                if not self._run_once():
+                    raise RuntimeError("Event loop stopped before Future completed.")
+        finally:
+            self._running = False
+            _running_loop[0] = prev
+        return future.result()
+
+    def run_forever(self):
+        prev = _running_loop[0]
+        _running_loop[0] = self
+        self._running = True
+        self._stopping = False
+        try:
+            while not self._stopping:
+                if not self._run_once():
+                    break
+        finally:
+            self._running = False
+            _running_loop[0] = prev
+
+    def stop(self):
+        self._stopping = True
+
+    def close(self):
+        if self._running:
+            raise RuntimeError("Cannot close a running event loop")
+        self._closed = True
+        self._ready = []
+        self._timers = []
+
+    def is_running(self):
+        return self._running
+
     def is_closed(self):
         return self._closed
-    def call_soon(self, cb, *args, context=None):
-        cb(*args)
-        return None
-    def call_later(self, delay, cb, *args, context=None):
-        return None
-    def call_soon_threadsafe(self, cb, *args):
-        cb(*args)
-    def time(self):
-        return 0.0
+
     def get_debug(self):
-        return False
-    def set_debug(self, v):
-        pass
+        return self._debug
 
-_loop = _Loop()
 
-def get_event_loop():
-    return _loop
+def _cleanup_tasks(loop):
+    i = 0
+    while i < len(loop._tasks):
+        t = loop._tasks[i]
+        if not t.done():
+            t.cancel()
+        i += 1
+    while len(loop._ready) > 0:
+        loop._run_once()
+    loop._tasks = []
 
-def set_event_loop(loop):
-    pass
 
 def new_event_loop():
     return _Loop()
 
+
+def get_event_loop():
+    if _running_loop[0] is not None:
+        return _running_loop[0]
+    if _default_loop[0] is None:
+        _default_loop[0] = _Loop()
+    return _default_loop[0]
+
+
 def get_running_loop():
-    raise RuntimeError("no running event loop")
+    if _running_loop[0] is None:
+        raise RuntimeError("no running event loop")
+    return _running_loop[0]
+
+
+def set_event_loop(loop):
+    _default_loop[0] = loop
+
 
 def current_task(loop=None):
-    return None
+    if loop is None:
+        return _current_task[0]
+    return _current_task[0]
+
 
 def all_tasks(loop=None):
-    return []
+    if loop is None:
+        loop = get_running_loop()
+    out = []
+    for t in loop._tasks:
+        if not t.done():
+            out.append(t)
+    return out
+
+
+def create_task(coro, name=None, context=None):
+    return get_running_loop().create_task(coro, name)
+
+
+def ensure_future(thing, loop=None):
+    if isinstance(thing, Future):
+        return thing
+    if loop is None:
+        loop = get_running_loop() if _running_loop[0] is not None else get_event_loop()
+    if hasattr(thing, "send") and hasattr(thing, "__await__"):
+        return Task(thing, loop)
+    raise TypeError("An asyncio.Future, a coroutine or an awaitable is required")
+
+
+async def sleep(delay, result=None):
+    if delay is None:
+        fut = get_running_loop().create_future()
+        await fut
+        return result
+    loop = get_running_loop()
+    fut = loop.create_future()
+    if delay <= 0:
+        loop.call_soon(fut.set_result, result)
+    else:
+        loop.call_later(delay, fut.set_result, result)
+    return await fut
+
+
+def _gather_on_done(fut, idx, state, outer, return_exceptions):
+    if outer.done():
+        return
+    exc = fut.exception()
+    if fut.cancelled():
+        if not return_exceptions:
+            outer.set_exception(CancelledError())
+            return
+        state[2][idx] = CancelledError()
+        state[1] -= 1
+        if state[1] == 0:
+            outer.set_result(state[2])
+        return
+    if exc is not None and not return_exceptions:
+        outer.set_exception(exc)
+        return
+    if exc is not None:
+        state[2][idx] = exc
+    else:
+        state[2][idx] = fut.result()
+    state[1] -= 1
+    if state[1] == 0:
+        outer.set_result(state[2])
+
+
+def _gather_make_cb(idx, state, outer, return_exceptions):
+    def cb(fut):
+        _gather_on_done(fut, idx, state, outer, return_exceptions)
+    return cb
+
+
+def gather(*aws, loop=None, return_exceptions=False):
+    if loop is None:
+        loop = get_running_loop() if _running_loop[0] is not None else get_event_loop()
+    outer = loop.create_future()
+    tasks = []
+    for a in aws:
+        if isinstance(a, Future):
+            tasks.append(a)
+        elif hasattr(a, "send") and hasattr(a, "__await__"):
+            tasks.append(Task(a, loop))
+        else:
+            tasks.append(ensure_future(a, loop))
+    n = len(tasks)
+    if n == 0:
+        outer.set_result([])
+        return outer
+    state = [n, n, [None] * n]
+    i = 0
+    while i < n:
+        cb = _gather_make_cb(i, state, outer, return_exceptions)
+        tasks[i].add_done_callback(cb)
+        i += 1
+    return outer
+
+
+def _wait_for_task_done(task, done):
+    if not done.done():
+        done.set_result(None)
+
+
+def _wait_for_timeout(task, done, timed):
+    timed[0] = True
+    if not task.done():
+        task.cancel()
+    if not done.done():
+        done.set_result(None)
+
+
+async def wait_for(fut, timeout, loop=None):
+    if timeout is None:
+        return await fut
+    if loop is None:
+        loop = get_running_loop()
+    task = ensure_future(fut, loop)
+    done = loop.create_future()
+    timed = [False]
+    def on_task(t):
+        if not done.done():
+            done.set_result(None)
+    def on_timeout():
+        timed[0] = True
+        if not task.done():
+            task.cancel()
+        if not done.done():
+            done.set_result(None)
+    task.add_done_callback(on_task)
+    h = loop.call_later(timeout, on_timeout)
+    await done
+    h.cancel()
+    if timed[0]:
+        raise TimeoutError()
+    return task.result()
+
+
+async def wait(*aws, timeout=None, return_when="ALL_COMPLETED"):
+    loop = get_running_loop()
+    tasks = []
+    for a in aws:
+        if isinstance(a, Future):
+            tasks.append(a)
+        else:
+            tasks.append(ensure_future(a, loop))
+    done_fut = loop.create_future()
+    state = [len(tasks)]
+    if state[0] == 0:
+        return (set(), set())
+    def make_cb():
+        def cb(f):
+            state[0] -= 1
+            if state[0] <= 0 and not done_fut.done():
+                done_fut.set_result(None)
+        return cb
+    for t in tasks:
+        t.add_done_callback(make_cb())
+    if timeout is not None:
+        loop.call_later(timeout, _result_done, done_fut)
+    await done_fut
+    done = set()
+    pending = set()
+    for t in tasks:
+        if t.done():
+            done.add(t)
+        else:
+            pending.add(t)
+    return (done, pending)
+
+
+def _result_done(fut):
+    if not fut.done():
+        fut.set_result(None)
+
+
+def run(main, debug=None):
+    if not hasattr(main, "send"):
+        raise TypeError("a coroutine was expected")
+    loop = new_event_loop()
+    if debug is not None:
+        loop.set_debug(debug)
+    prev = _default_loop[0]
+    _default_loop[0] = loop
+    try:
+        result = loop.run_until_complete(main)
+    finally:
+        try:
+            _cleanup_tasks(loop)
+        finally:
+            loop.close()
+            _default_loop[0] = prev
+    return result
+
 
 def run_until_complete(future):
-    return _loop.run_until_complete(future)
+    return get_event_loop().run_until_complete(future)
+
+
+def iscoroutine(obj):
+    return type(obj).__name__ == "coroutine"
+
+
+def iscoroutinefunction(func):
+    return getattr(func, "__iscoroutinefunction__", False)
+
+
+class Event:
+    def __init__(self, loop=None):
+        if loop is None:
+            loop = get_event_loop()
+        self._loop = loop
+        self._waiters = []
+        self._value = False
+
+    def is_set(self):
+        return self._value
+
+    def set(self):
+        if self._value:
+            return
+        self._value = True
+        waiters = self._waiters
+        self._waiters = []
+        for f in waiters:
+            if not f.done():
+                f.set_result(True)
+
+    def clear(self):
+        self._value = False
+
+    async def wait(self):
+        if self._value:
+            return True
+        fut = self._loop.create_future()
+        self._waiters.append(fut)
+        await fut
+        return True
+
+
+class Lock:
+    def __init__(self, loop=None):
+        if loop is None:
+            loop = get_event_loop()
+        self._loop = loop
+        self._locked = False
+        self._waiters = []
+
+    def locked(self):
+        return self._locked
+
+    async def acquire(self):
+        if not self._locked:
+            self._locked = True
+            return True
+        fut = self._loop.create_future()
+        self._waiters.append(fut)
+        await fut
+        return True
+
+    def release(self):
+        if not self._locked:
+            raise RuntimeError("Lock is not acquired.")
+        if len(self._waiters) > 0:
+            fut = self._waiters.pop(0)
+            if not fut.done():
+                fut.set_result(True)
+        else:
+            self._locked = False
+
+    async def __aenter__(self):
+        await self.acquire()
+        return None
+
+    async def __aexit__(self, exc_type, exc, tb):
+        self.release()
+        return None
+
+
+class Semaphore:
+    def __init__(self, value=1, loop=None):
+        if loop is None:
+            loop = get_event_loop()
+        self._loop = loop
+        self._value = value
+        self._waiters = []
+
+    def locked(self):
+        return self._value == 0
+
+    def _wake_up_next(self):
+        while len(self._waiters) > 0:
+            fut = self._waiters.pop(0)
+            if not fut.done():
+                fut.set_result(True)
+                return
+
+    async def acquire(self):
+        while self._value <= 0:
+            fut = self._loop.create_future()
+            self._waiters.append(fut)
+            await fut
+        self._value -= 1
+        return True
+
+    def release(self):
+        self._value += 1
+        self._wake_up_next()
+
+    async def __aenter__(self):
+        await self.acquire()
+        return None
+
+    async def __aexit__(self, exc_type, exc, tb):
+        self.release()
+        return None
+
+
+class Queue:
+    def __init__(self, maxsize=0, loop=None):
+        if loop is None:
+            loop = get_event_loop()
+        self._loop = loop
+        self._maxsize = maxsize
+        self._getters = []
+        self._putters = []
+        self._queue = []
+        self._unfinished_tasks = 0
+        self._finished = []
+
+    def qsize(self):
+        return len(self._queue)
+
+    def empty(self):
+        return len(self._queue) == 0
+
+    def full(self):
+        return self._maxsize > 0 and len(self._queue) >= self._maxsize
+
+    def _wakeup_next(self, waiters):
+        while len(waiters) > 0:
+            fut = waiters.pop(0)
+            if not fut.done():
+                fut.set_result(True)
+                return
+
+    async def put(self, item):
+        while self.full():
+            fut = self._loop.create_future()
+            self._putters.append(fut)
+            await fut
+        self._queue.append(item)
+        self._unfinished_tasks += 1
+        self._wakeup_next(self._getters)
+
+    def put_nowait(self, item):
+        if self.full():
+            raise QueueFull()
+        self._queue.append(item)
+        self._unfinished_tasks += 1
+        self._wakeup_next(self._getters)
+
+    async def get(self):
+        while len(self._queue) == 0:
+            fut = self._loop.create_future()
+            self._getters.append(fut)
+            await fut
+        item = self._queue.pop(0)
+        self._wakeup_next(self._putters)
+        return item
+
+    def get_nowait(self):
+        if len(self._queue) == 0:
+            raise QueueEmpty()
+        item = self._queue.pop(0)
+        self._wakeup_next(self._putters)
+        return item
+
+    def task_done(self):
+        if self._unfinished_tasks <= 0:
+            raise ValueError("task_done() called too many times")
+        self._unfinished_tasks -= 1
+        if self._unfinished_tasks == 0:
+            waiters = self._finished
+            self._finished = []
+            for fut in waiters:
+                if not fut.done():
+                    fut.set_result(True)
+
+    async def join(self):
+        while self._unfinished_tasks > 0:
+            fut = self._loop.create_future()
+            self._finished.append(fut)
+            await fut
+
+
+class LifoQueue(Queue):
+    def get_nowait(self):
+        if len(self._queue) == 0:
+            raise QueueEmpty()
+        item = self._queue.pop()
+        self._wakeup_next(self._putters)
+        return item
+
+
+class PriorityQueue(Queue):
+    def put_nowait(self, item):
+        if self.full():
+            raise QueueFull()
+        self._queue.append(item)
+        self._queue.sort()
+        self._unfinished_tasks += 1
+        self._wakeup_next(self._getters)
+
+
+async def shield(arg):
+    task = ensure_future(arg)
+    return await task
+
+
+class _AsCompleted:
+    def __init__(self, fs, loop, timeout):
+        self._loop = loop
+        self._timeout = timeout
+        self._tasks = []
+        self._done = []
+        self._waiters = []
+        self._remaining = 0
+        for f in fs:
+            if isinstance(f, Future):
+                t = f
+            else:
+                t = ensure_future(f, loop)
+            self._tasks.append(t)
+            self._remaining += 1
+        for t in self._tasks:
+            t.add_done_callback(self._on_done)
+        if timeout is not None:
+            loop.call_later(timeout, self._on_timeout)
+
+    def _on_done(self, fut):
+        self._done.append(fut)
+        while len(self._waiters) > 0:
+            w = self._waiters.pop(0)
+            if not w.done():
+                w.set_result(True)
+                return
+
+    def _on_timeout(self):
+        while len(self._waiters) > 0:
+            w = self._waiters.pop(0)
+            if not w.done():
+                w.set_exception(TimeoutError())
+
+    async def _next_result(self):
+        while len(self._done) == 0:
+            fut = self._loop.create_future()
+            self._waiters.append(fut)
+            await fut
+        t = self._done.pop(0)
+        return t.result()
+
+    async def _next_with_timeout(self):
+        if len(self._done) == 0:
+            fut = self._loop.create_future()
+            self._waiters.append(fut)
+            h = self._loop.call_later(self._timeout, _result_with_exc, fut, TimeoutError())
+            await fut
+            h.cancel()
+        t = self._done.pop(0)
+        return t.result()
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._remaining <= 0:
+            raise StopIteration
+        self._remaining -= 1
+        if self._timeout is None:
+            return self._next_result()
+        return self._next_with_timeout()
+
+
+def _result_with_exc(fut, exc):
+    if not fut.done():
+        fut.set_exception(exc)
+
+
+def as_completed(fs, timeout=None):
+    loop = get_running_loop() if _running_loop[0] is not None else get_event_loop()
+    return _AsCompleted(fs, loop, timeout)
+
+
+class Condition:
+    def __init__(self, lock=None, loop=None):
+        if loop is None:
+            loop = get_event_loop()
+        self._loop = loop
+        self._lock = lock if lock is not None else Lock(loop)
+        self._waiters = []
+        self.acquire = self._lock.acquire
+        self.release = self._lock.release
+        self.locked = self._lock.locked
+
+    async def __aenter__(self):
+        await self._lock.acquire()
+        return None
+
+    async def __aexit__(self, exc_type, exc, tb):
+        self._lock.release()
+        return None
+
+    async def wait(self):
+        waiter = self._loop.create_future()
+        self._waiters.append(waiter)
+        self._lock.release()
+        try:
+            await waiter
+        finally:
+            pass
+        await self._lock.acquire()
+        return True
+
+    async def wait_for(self, predicate):
+        result = predicate()
+        while not result:
+            await self.wait()
+            result = predicate()
+        return result
+
+    def notify(self, n=1):
+        count = 0
+        while count < n and len(self._waiters) > 0:
+            fut = self._waiters.pop(0)
+            if not fut.done():
+                fut.set_result(True)
+                count += 1
+
+    def notify_all(self):
+        self.notify(len(self._waiters))
+
+    async def put(self, item):
+        while self.full():
+            fut = self._loop.create_future()
+            self._putters.append(fut)
+            await fut
+        self._queue.append(item)
+        self._queue.sort()
+        self._unfinished_tasks += 1
+        self._wakeup_next(self._getters)
 """))
     out.push(("inspect", false, """
 GEN_CREATED = "GEN_CREATED"

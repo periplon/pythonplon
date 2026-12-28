@@ -16,4 +16,15 @@ PASS is_coro_obj True
 PASS bad_await 'SyntaxError'
 PASS bad_yieldfrom 'SyntaxError'
 PASS bad_return 'SyntaxError'
-SUMMARY passed=18 failed=0
+PASS gather_results ['a', 'b', 'c']
+PASS gather_order ['start a', 'start b', 'start c', 'end b', 'end c', 'end a']
+PASS create_task ((True, False), 'x')
+PASS create_task_order ['start x', 'start y', 'end y', 'end x']
+PASS event (False, True, [1, 2])
+PASS lock ['in 1', 'out 1', 'in 2', 'out 2']
+PASS queue [0, 1, 2, 3]
+PASS wait_for_timeout 'timeout'
+PASS as_completed ['q', 'r', 'p']
+PASS as_completed_order ['end q', 'end r', 'end p']
+PASS async_gen_concurrency ([0, 1, 2], [0, 2, 4], [2, 3])
+SUMMARY passed=29 failed=0

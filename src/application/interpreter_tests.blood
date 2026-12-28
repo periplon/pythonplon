@@ -251,3 +251,26 @@ print(asyncio.iscoroutinefunction(work))
     assert o.exit_code == 0
     assert o.stdout == "[4, 6]\nTrue\n"
 }
+
+test "embedded asyncio event loop interleaves concurrent tasks" {
+    let src = """
+import asyncio
+
+log = []
+async def worker(name, delay):
+    log.append(\"start \" + name)
+    await asyncio.sleep(delay)
+    log.append(\"end \" + name)
+    return name
+
+async def main():
+    results = await asyncio.gather(worker(\"a\", 0.2), worker(\"b\", 0.1))
+    return results
+
+print(asyncio.run(main()))
+print(log)
+"""
+    let o = run_string(src)
+    assert o.exit_code == 0
+    assert o.stdout == "['a', 'b']\n['start a', 'start b', 'end b', 'end a']\n"
+}
