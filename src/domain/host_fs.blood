@@ -1,0 +1,183 @@
+/// Host filesystem access for `os` and `io` via the `std.sys.Fs` service.
+namespace pythonplon.domain
+
+fn host_io_error(e: std.sys.IoError) -> PyErr {
+    let cls = match e.kind {
+        .NotFound => CLS_FILE_NOT_FOUND_ERROR
+        .Exists => CLS_FILE_EXISTS_ERROR
+        .IsDir => CLS_IS_A_DIRECTORY_ERROR
+        .NotDir => CLS_NOT_A_DIRECTORY_ERROR
+        .Denied => CLS_PERMISSION_ERROR
+        .NotPermitted => CLS_PERMISSION_ERROR
+        _ => CLS_OS_ERROR
+    }
+    let msg0 = std.sys.IoKind.message(e.kind)
+    make_err(cls, "${msg0}: ${e.path}")
+}
+
+fn host_arg_str(mut vm: Vm, args: [Value], idx: u64, fname: str) -> str fails { PyErr } {
+    if args.len() <= idx {
+        fail make_err(CLS_TYPE_ERROR, "${fname} expected argument ${idx}")
+    }
+    match args[idx] {
+        .Str(sid) => str_content(vm, sid),
+        _ => fail make_err(CLS_TYPE_ERROR, "${fname} expected str path, not '${type_name(vm, args[idx])}'")
+    }
+}
+
+pub fn host_fs_read(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_read", kwargs)?
+    need_count("fs_read", args, 1, 1)?
+    let path = host_arg_str(mut vm, args, 0, "fs_read")?
+    let data = std.sys.Fs.read(path) catch { e => fail host_io_error(e) }
+    let out: Vec<u8> = Vec.new()
+    for b in data.view_of() { out.push_byte(b) }
+    new_bytes(mut vm, move out)
+}
+
+pub fn host_fs_write(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_write", kwargs)?
+    need_count("fs_write", args, 2, 2)?
+    let path = host_arg_str(mut vm, args, 0, "fs_write")?
+    let bid = match byteslike_id(vm, args[1]) {
+        .Some(id) => id,
+        .None => fail make_err(CLS_TYPE_ERROR, "fs_write expected bytes-like data, not '${type_name(vm, args[1])}'")
+    }
+    let data: Vec<u8> = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+    std.sys.Fs.write(path, data) catch { e => fail host_io_error(e) }
+    Value.None
+}
+
+pub fn host_fs_exists(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_exists", kwargs)?
+    need_count("fs_exists", args, 1, 1)?
+    let path = host_arg_str(mut vm, args, 0, "fs_exists")?
+    let ok: bool = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        _ => false
+    }
+    .Bool(ok)
+}
+
+pub fn host_fs_list(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_list", kwargs)?
+    need_count("fs_list", args, 1, 1)?
+    let path = host_arg_str(mut vm, args, 0, "fs_list")?
+    let entries = std.sys.Fs.list(path) catch { e => fail host_io_error(e) }
+    let out: Vec<Value> = Vec.new()
+    for e in entries {
+        out.push(new_str(mut vm, e.name.clone()))
+    }
+    new_list(mut vm, move out)
+}
+
+pub fn host_fs_stat(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_stat", kwargs)?
+    need_count("fs_stat", args, 1, 1)?
+    let path = host_arg_str(mut vm, args, 0, "fs_stat")?
+    let st = std.sys.Fs.stat(path) catch { e => fail host_io_error(e) }
+    let kind: i64 = match st.kind {
+        .File => 0
+        .Dir => 1
+        .Symlink => 2
+        _ => 3
+    }
+    let mtime = st.modified.ns.to_f64() / 1000000000.0
+    let ctime = st.changed.ns.to_f64() / 1000000000.0
+    let vals: Vec<Value> = [
+        .Int(kind),
+        .Int(st.len.to_i64()),
+        .Int(st.mode.to_i64()),
+        .Float(mtime),
+        .Float(mtime),
+        .Float(ctime),
+        .Int(st.inode.to_i64()),
+        .Int(st.dev.to_i64()),
+        .Int(st.nlink.to_i64())
+    ]
+    new_tuple(mut vm, move vals)
+}
+
+pub fn host_fs_remove(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_remove", kwargs)?
+    need_count("fs_remove", args, 1, 1)?
+    let path = host_arg_str(mut vm, args, 0, "fs_remove")?
+    let st = std.sys.Fs.stat(path) catch { e => fail host_io_error(e) }
+    match st.kind {
+        .Dir => fail make_err(CLS_IS_A_DIRECTORY_ERROR, "Is a directory: ${path}"),
+        _ => {}
+    }
+    std.sys.Fs.remove_tree(path) catch { e => fail host_io_error(e) }
+    Value.None
+}
+
+pub fn host_fs_rmdir(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_rmdir", kwargs)?
+    need_count("fs_rmdir", args, 1, 1)?
+    let path = host_arg_str(mut vm, args, 0, "fs_rmdir")?
+    let st = std.sys.Fs.stat(path) catch { e => fail host_io_error(e) }
+    match st.kind {
+        .Dir => {}
+        _ => fail make_err(CLS_NOT_A_DIRECTORY_ERROR, "Not a directory: ${path}")
+    }
+    let entries = std.sys.Fs.list(path) catch { e => fail host_io_error(e) }
+    if entries.len() > 0 {
+        fail make_err(CLS_OS_ERROR, "Directory not empty: ${path}")
+    }
+    std.sys.Fs.remove_tree(path) catch { e => fail host_io_error(e) }
+    Value.None
+}
+
+pub fn host_fs_rename(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_rename", kwargs)?
+    need_count("fs_rename", args, 2, 2)?
+    let from = host_arg_str(mut vm, args, 0, "fs_rename")?
+    let to = host_arg_str(mut vm, args, 1, "fs_rename")?
+    std.sys.Fs.rename(from, to) catch { e => fail host_io_error(e) }
+    Value.None
+}
+
+pub fn host_fs_mkdir(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_mkdir", kwargs)?
+    need_count("fs_mkdir", args, 1, 1)?
+    let path = host_arg_str(mut vm, args, 0, "fs_mkdir")?
+    std.sys.Fs.create_dir(path) catch { e => fail host_io_error(e) }
+    Value.None
+}
+
+pub fn host_fs_makedirs(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_makedirs", kwargs)?
+    need_count("fs_makedirs", args, 1, 1)?
+    let path = host_arg_str(mut vm, args, 0, "fs_makedirs")?
+    std.sys.Fs.make_dir_all(path) catch { e => fail host_io_error(e) }
+    Value.None
+}
+
+pub fn host_fs_resolve(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_resolve", kwargs)?
+    need_count("fs_resolve", args, 1, 1)?
+    let path = host_arg_str(mut vm, args, 0, "fs_resolve")?
+    let res = std.sys.Fs.resolve(path) catch { e => fail host_io_error(e) }
+    new_str(mut vm, res)
+}
+
+pub fn host_fs_readlink(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_readlink", kwargs)?
+    need_count("fs_readlink", args, 1, 1)?
+    let path = host_arg_str(mut vm, args, 0, "fs_readlink")?
+    let res = std.sys.Fs.read_link(path) catch { e => fail host_io_error(e) }
+    new_str(mut vm, res)
+}

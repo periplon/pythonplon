@@ -448,12 +448,16 @@ remains future work.
   `finditer`/`findall`/`split` advance one character after an empty match, preventing infinite
   scans over zero-width patterns. Verified differentially by `t3_stdlib_os_io_re.py` (92 checks)
   and embedded tests.
-- **I20 — Virtual filesystem and IO invariants.** `_vfs` stores files as byte lists keyed by
-  normalized absolute paths and directories in a separate existence map; every open handle keeps
-  its own position, and writes splice at the position (or end in append mode), preserving the
-  invariant that `read`/`seek`/`write`/`truncate` agree with `getvalue`/`getsize`. `os` path
-  functions are pure string transformations (`posixpath` shim) except existence/stat operations,
-  which query `_vfs` consistently. File operations check directory/file existence and raise the
-  registered `FileNotFoundError`/`FileExistsError`/`IsADirectoryError` subclasses of `OSError`.
-  This models the standard library surface deterministically in-process; host disk access remains
-  an adapter/embedding concern rather than a domain capability.
+- **I20 — Host filesystem and IO invariants.** `domain/host_fs.blood` calls `std.sys.Fs` for
+  every file/dir/stat operation and maps `std.sys.IoKind` failures to the Python exception classes
+  (`NotFound`→FileNotFoundError, `Exists`→FileExistsError, `IsDir`→IsADirectoryError,
+  `NotDir`→NotADirectoryError, `Denied/NotPermitted`→PermissionError, other→OSError). The `_vfs`
+  shim resolves relative paths against the interpreter cwd initialized from
+  `std.sys.Fs.resolve(".")`; `chdir` updates that cwd after verifying a directory exists, while all
+  native operations receive absolute paths, so relative-path semantics stay consistent despite the
+  host process cwd. `os.stat` converts host `std.sys.Stat` fields into `stat_result`; `FileIO`
+  performs whole-file reads and position-spliced writes through the native primitives, so writes
+  are immediately visible on the host disk and `read`/`seek`/`write`/`truncate` agree with the
+  underlying bytes; `os.rmdir` verifies emptiness before `remove_tree`. `std.sys.Fs` is declared
+  explicitly by the runtime call graph and supplied by the host (`SystemFs` auto-wired in `main`,
+  `provide { std.sys.SystemFs }` in tests).

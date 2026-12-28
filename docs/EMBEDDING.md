@@ -1,9 +1,10 @@
 # Embedding pythonplon in Blood applications
 
-`pythonplon` is built as a library-first interpreter. The `pythonplon.domain` namespace is pure
-(no `std.sys` services, no global state) and `pythonplon.app` exposes the embedding surface as plain
-Blood functions. There is nothing to initialise and no services to provide: the interpreter captures
-stdout/stderr into buffers and returns them to the host.
+`pythonplon` is built as a library-first interpreter. Lexing, parsing, VM arenas and helpers are
+pure, while execution that may run `open`/`os`/`io` declares the `std.sys.Fs` capability.
+`pythonplon.app` exposes the embedding surface as plain Blood functions; captures stdout/stderr
+into buffers and returns them to the host. In a `main` entry point `std.sys.Fs` is auto-wired to
+`std.sys.SystemFs`; a test or helper host can `provide { std.sys.SystemFs }`.
 
 ## Public API (`pythonplon.app`)
 
@@ -28,10 +29,10 @@ pub struct EmbeddedOutcome {
     globals: Vec<(str, Binding)>
 }
 
-pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome
-pub fn run_string(source: str) -> Outcome
-pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome
-pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome
+pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome needs { std.sys.Fs }
+pub fn run_string(source: str) -> Outcome needs { std.sys.Fs }
+pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs }
+pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs }
 ```
 
 - `source` is Python 3 source text; `filename` is used in `__file__` and error messages.
@@ -50,7 +51,7 @@ pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: V
 ```blood
 namespace my.host
 
-pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     let bindings: Vec<(str, pythonplon.app.Binding)> = [
         ("tax_rate", pythonplon.app.Binding.Float { value: 0.2 }),
         ("label", pythonplon.app.Binding.Str { value: "Total" }),
@@ -87,8 +88,9 @@ Package {
 }
 ```
 
-Then call `pythonplon.app.run_source(...)` (or `run_embedded` / `run_with_bindings`). Because the
-application layer requires no services, the host does not need to grant capabilities for embedding.
+Then call `pythonplon.app.run_source(...)` (or `run_embedded` / `run_with_bindings`); the host's
+`main` adds `needs { std.sys.Fs }` (auto-wired to `std.sys.SystemFs`) so Python `open`/`os`/`io`
+can access the real host filesystem. In tests, wrap the call in `provide { std.sys.SystemFs }`.
 If the host wants pythonplon to read script files through the `SourceLoader` port, it can use
 `pythonplon.ports.SourceLoader` / the `pythonplon.adapters.loaders.SourceLoader.Live` layer, or read
 the text itself and pass it to `run_source`.
@@ -111,9 +113,9 @@ In particular:
 
 For hosts that want to inspect or extend the interpreter internals, `pythonplon.domain` exposes:
 
-- `parse_source(source, filename) -> Program fails { PyErr }`
-- `vm_init(prog) -> Vm`
-- `exec_program(prog, mut vm) -> Flow fails { PyErr }`
+- `parse_source(source, filename) -> Program fails { PyErr }` (pure)
+- `vm_init(prog) -> Vm` (pure)
+- `exec_program(prog, mut vm) -> Flow needs { std.sys.Fs } fails { PyErr }`
 - `vm_intern`, `env_define`, `new_str`, `sym_name`, `str_content`
 - `pythonplon.domain.Value` and the typed heap arenas on `Vm`
 
@@ -135,8 +137,8 @@ async generators, `async for`/`async with`, concurrent cooperative `asyncio`/`in
 work in embedded programs as well; `asyncio.run` drives tasks, futures, timers, locks and queues
 using a real monotonic clock (`std.perf.now_ns`) and real sleeping for `asyncio.sleep`.
 The `re`, `io`, `os`/`os.path` and `codecs` shims are also embedded, so `open`, `os.path`,
-`io.StringIO`/`BytesIO` and regex programs work without host filesystem capabilities; `open`/
-`os` file operations use a deterministic in-memory VFS rather than host disk.
+`io.StringIO`/`BytesIO` and regex programs work; `open`/`os`/`io` file operations access the real
+host filesystem through the `std.sys.Fs` capability provided by the host.
 `time.time()`/`time.time_ns()` use a UTC Unix-epoch wall-clock base: the CLI supplies
 `std.time.wall_ns()` at startup; embedded hosts that need real UTC wall time can call
 `run_source_with_wall_clock(source, filename, argv, std.time.wall_ns())` or

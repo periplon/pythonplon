@@ -170,6 +170,18 @@ pub enum BuiltinId {
     TimeTime
     TimeTimeNs
     Open
+    FsRead
+    FsWrite
+    FsExists
+    FsList
+    FsStat
+    FsRemove
+    FsRmdir
+    FsRename
+    FsMkdir
+    FsMakedirs
+    FsResolve
+    FsReadlink
     ListAppend
     ListExtend
     ListInsert

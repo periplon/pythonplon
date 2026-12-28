@@ -397,10 +397,17 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   carries `msg/pattern/pos`; `escape`, `purge`, `Scanner`, module-level functions and `RegexFlag`
   constants are provided.
 
-### `io`, `os`, `os.path` and the virtual filesystem
+### `io`, `os`, `os.path` and real host filesystem access
 
-- `_vfs` shim holds an in-memory files/directories map, cwd, environment defaults and path
-  normalization helpers. `io` implements `IOBase`/`RawIOBase`/`BufferedIOBase`/`TextIOBase`,
+- `domain/host_fs.blood` registers hidden native builtins backed by `std.sys.Fs` (`read`, `write`,
+  `exists`, `list`, `stat`, `remove`, `rmdir`, `rename`, `mkdir`, `makedirs`, `resolve`,
+  `readlink`), mapping `std.sys.IoKind` errors to the Python exception classes. The `std.sys.Fs`
+  capability is propagated through the evaluator/call graph and `application` API; the CLI `main`
+  auto-wires `std.sys.SystemFs`, while Blood tests/embedding examples provide it (`provide {
+  std.sys.SystemFs }` / `needs { std.sys.Fs }`).
+- `_vfs` shim is a thin host-backed path/cwd layer: it initializes `cwd` from
+  `std.sys.Fs.resolve(".")`, maintains the interpreter's current directory for `chdir`, normalizes
+  paths, and delegates file/dir/stat operations to the native builtins. `io` implements `IOBase`/`RawIOBase`/`BufferedIOBase`/`TextIOBase`,
   `StringIO`, `BytesIO`, `FileIO`, `BufferedReader`/`Writer`/`Random`/`RWPair`,
   `TextIOWrapper` (encoding/newline/universal-newline basics), `IncrementalNewlineDecoder`,
   `UnsupportedOperation`, `open` and `open_code`. The native `open` builtin discovers the `io`
@@ -412,9 +419,11 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   pure shim (`join/split/splitdrive/splitext/dirname/basename/commonprefix/commonpath/normpath/
   abspath/realpath/relpath/expanduser/expandvars/exists/isfile/isdir/islink/ismount/getsize/...`)
   used by both `os.path` and direct `import posixpath`, so it works without host stdlib files in
-  embedded execution. Filesystem errors use the registered `FileNotFoundError`,
-  `FileExistsError`, `IsADirectoryError`, `NotADirectoryError`, `PermissionError`, `OSError`
-  classes.
+  embedded execution. Real file reads/writes are immediately visible on the host disk; `os.stat`
+  exposes host `st_mode/len/modified/changed/inode/dev/nlink`, and `os.resolve/readlink` follow
+  host symlinks. Filesystem errors use the registered `FileNotFoundError`, `FileExistsError`,
+  `IsADirectoryError`, `NotADirectoryError`, `PermissionError`, `OSError` classes. `os.environ`
+  still starts from deterministic POSIX defaults rather than the host environment.
 - A small `codecs` shim (BOMs, encode/decode, lookup, error handlers) unblocks real stdlib
   `json`; real stdlib `textwrap` and `json` now run over the `re`/`io`/`os` shims. Supporting
   runtime fixes made during this integration: module-level `global`/`del` now target the defining

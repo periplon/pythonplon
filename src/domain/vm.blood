@@ -404,6 +404,18 @@ fn register_class_name(mut vm: Vm, name: str, cls: u32) {
 
 fn init_builtins(mut vm: Vm) {
     register_builtin(mut vm, "open", .Open)
+    register_builtin(mut vm, "__pythonplon_fs_readlink", .FsReadlink)
+    register_builtin(mut vm, "__pythonplon_fs_resolve", .FsResolve)
+    register_builtin(mut vm, "__pythonplon_fs_makedirs", .FsMakedirs)
+    register_builtin(mut vm, "__pythonplon_fs_mkdir", .FsMkdir)
+    register_builtin(mut vm, "__pythonplon_fs_rename", .FsRename)
+    register_builtin(mut vm, "__pythonplon_fs_rmdir", .FsRmdir)
+    register_builtin(mut vm, "__pythonplon_fs_remove", .FsRemove)
+    register_builtin(mut vm, "__pythonplon_fs_stat", .FsStat)
+    register_builtin(mut vm, "__pythonplon_fs_list", .FsList)
+    register_builtin(mut vm, "__pythonplon_fs_exists", .FsExists)
+    register_builtin(mut vm, "__pythonplon_fs_write", .FsWrite)
+    register_builtin(mut vm, "__pythonplon_fs_read", .FsRead)
     register_builtin(mut vm, "print", .Print)
     register_builtin(mut vm, "__import__", .ImportBuiltin)
     register_builtin(mut vm, "len", .Len)

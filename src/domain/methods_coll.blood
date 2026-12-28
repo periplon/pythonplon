@@ -15,7 +15,7 @@ fn list_contents_to(mut vm: Vm, lid: u32, move items: Vec<Value>) {
     vm.lists[lid.to_u64()] = items
 }
 
-fn set_from_iterable(prog: Program, mut vm: Vm, iterable: Value) -> u32 fails { PyErr } {
+fn set_from_iterable(prog: Program, mut vm: Vm, iterable: Value) -> u32 needs { std.sys.Fs } fails { PyErr } {
     let s = new_set_empty(mut vm)
     if s is .Set(sid) {
         let items = collect_iter(prog, mut vm, iterable)?
@@ -25,14 +25,14 @@ fn set_from_iterable(prog: Program, mut vm: Vm, iterable: Value) -> u32 fails { 
     0
 }
 
-fn set_membership(prog: Program, mut vm: Vm, other: Value, x: Value) -> bool fails { PyErr } {
+fn set_membership(prog: Program, mut vm: Vm, other: Value, x: Value) -> bool needs { std.sys.Fs } fails { PyErr } {
     if setlike_id(vm, other) is .Some(oid) {
         return set_index(prog, mut vm, oid, x)? is .Some(_)
     }
     py_contains(prog, mut vm, other, x)?
 }
 
-pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
     if b is .DictFromkeys {
         need_count("fromkeys", args, 1, 2)?
         let d = new_dict_empty(mut vm)
@@ -319,7 +319,7 @@ pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value
     }
 }
 
-fn list_method(prog: Program, mut vm: Vm, b: BuiltinId, lid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+fn list_method(prog: Program, mut vm: Vm, b: BuiltinId, lid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
     if b is .ListAppend {
         need_count("append", args, 2, 2)?
         vm.lists[lid.to_u64()].push(args[1])
@@ -419,7 +419,7 @@ fn list_method(prog: Program, mut vm: Vm, b: BuiltinId, lid: u32, args: Vec<Valu
     fail make_err(CLS_RUNTIME_ERROR, "list method not implemented")
 }
 
-fn list_index_impl(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool) -> Value fails { PyErr } {
+fn list_index_impl(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool) -> Value needs { std.sys.Fs } fails { PyErr } {
     need_count("index", args, 2, 4)?
     let items = if is_list {
         match args[0] { .List(lid) => vm.lists.get_cloned(lid.to_u64()) ?? Vec.new(), _ => Vec.new() }
@@ -440,7 +440,7 @@ fn list_index_impl(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool) -
     fail make_err(CLS_VALUE_ERROR, "value is not in list")
 }
 
-fn count_in_seq(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool, id: u32) -> Value fails { PyErr } {
+fn count_in_seq(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool, id: u32) -> Value needs { std.sys.Fs } fails { PyErr } {
     let items = if is_list {
         vm.lists.get_cloned(id.to_u64()) ?? Vec.new()
     } else {
@@ -453,7 +453,7 @@ fn count_in_seq(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool, id: 
     .Int(cnt)
 }
 
-fn tuple_method(prog: Program, mut vm: Vm, b: BuiltinId, tid: u32, args: Vec<Value>) -> Value fails { PyErr } {
+fn tuple_method(prog: Program, mut vm: Vm, b: BuiltinId, tid: u32, args: Vec<Value>) -> Value needs { std.sys.Fs } fails { PyErr } {
     if b is .TupleIndex {
         return list_index_impl(prog, mut vm, args, false)?
     }
@@ -464,7 +464,7 @@ fn tuple_method(prog: Program, mut vm: Vm, b: BuiltinId, tid: u32, args: Vec<Val
     fail make_err(CLS_RUNTIME_ERROR, "tuple method not implemented")
 }
 
-fn dict_method(prog: Program, mut vm: Vm, b: BuiltinId, did: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+fn dict_method(prog: Program, mut vm: Vm, b: BuiltinId, did: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
     if b is .DictGet {
         need_count("get", args, 2, 3)?
         let default: Value = if args.len() == 3 { args[2] } else { .None }
@@ -560,7 +560,7 @@ fn dict_method(prog: Program, mut vm: Vm, b: BuiltinId, did: u32, args: Vec<Valu
     }
 }
 
-fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
     let _ = kwargs
     let recv0 = args[0]
     let is_frozen = recv0 is .Instance(_)

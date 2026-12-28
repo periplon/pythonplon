@@ -20,9 +20,10 @@ pythonplon is a Python 3 interpreter written in Blood. It follows **hexagonal ar
                                         | orchestrates
                                         v
                  +-----------------------------------------------+
-                 |  domain/  (pure language core, zero I/O)      |
+                 |  domain/  (language core)                     |
                  |  lexer -> ast -> parser -> vm -> eval         |
                  |  value, ops, format, builtins, methods        |
+                 |  runtime may declare std.sys.Fs for host I/O  |
                  +-----------------------------------------------+
 ```
 
@@ -30,14 +31,18 @@ pythonplon is a Python 3 interpreter written in Blood. It follows **hexagonal ar
 
 Dependencies point **inward** only:
 
-- `domain/` uses no `std.sys` service and performs no I/O. Every function is pure with respect to
-  the outside world: output is captured in a `Bytes` buffer, errors are values (`PyErr`).
-- `application/` depends on `domain/` and exposes the pure embedding API (`Outcome`, `Binding`,
-  `run_source`, `run_string`, `run_embedded`, `run_with_bindings`). Nothing in `domain/` or
-  `application/` requires a Blood host service, so other Blood applications can embed the
-  interpreter directly (see `docs/EMBEDDING.md`).
+- `domain/` lexing, parsing, AST/VM arenas and most helpers are pure. Because Python programs can
+  execute `open`/`os`/`io`, the runtime call graph (`call_builtin` through evaluator/call
+  functions) and the host-filesystem builtins in `domain/host_fs.blood` declare
+  `needs { std.sys.Fs }`; output is still captured in `Vm.out`/`err_out`, errors are values
+  (`PyErr`). Pure functions (`parse_source`, `vm_init`) stay service-free.
+- `application/` depends on `domain/` and exposes the embedding API (`Outcome`, `Binding`,
+  `run_source`, `run_string`, `run_embedded`, `run_with_bindings`), which requires
+  `std.sys.Fs` for file access; a host `main` auto-wires `std.sys.SystemFs` (see
+  `docs/EMBEDDING.md`).
 - `ports/` contains narrow traits (`SourceLoader`) that the outside world implements.
-- `adapters/` is the only place that touches `std.sys.{Fs, Stdio, Env}` and process exit codes.
+- `adapters/` touch `std.sys.{Fs, Stdio, Env, Clock}` and process exit codes; the `os`/`io` shims
+  sit on `std.sys.Fs` through `domain/host_fs.blood`.
 
 ## Domain modules (single responsibility each)
 
@@ -66,7 +71,8 @@ Dependencies point **inward** only:
 | `domain/modules.blood` | pure built-in modules (`math`, `sys`, `builtins`), file-module importer (`__import__`, relative/star imports, live module envs, `sys.modules`) |
 | `domain/imports.blood` | pure AST walker collecting static imports; embedded shim module registry |
 | `domain/runtime_eval.blood` | runtime `eval`/`exec`: parses dynamic source into a cloned/extended program arena stored on `Vm` |
-| `domain/shims.blood` | embedded Python sources for C-backed/standard shims (`itertools`, `re`, `io`, `os`/`posixpath`+`_vfs`, `cmath`, `asyncio`, `unittest`, ...) |
+| `domain/host_fs.blood` | `std.sys.Fs`-backed native filesystem builtins for `open`/`os`/`io` (`read/write/exists/list/stat/remove/rmdir/rename/mkdir/makedirs/resolve/readlink`) |
+| `domain/shims.blood` | embedded Python sources for C-backed/standard shims (`itertools`, `re`, `io`, `os`/`posixpath`+host-backed `_vfs`, `cmath`, `asyncio`, `unittest`, ...) |
 | `adapters/stdlib_loader.blood` | filesystem BFS loader that parses imported stdlib `.py` files into the `Program` arena |
 
 ## Key design decisions

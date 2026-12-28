@@ -1,9 +1,10 @@
 # pythonplon
 
 A Python 3 interpreter written in [Blood](https://github.com/anomalyco/blood), designed to be
-**embeddable** in other Blood applications. It is a pure, host-free core: lexer, parser, tree-walking
-evaluator, object model, arbitrary-precision integers, builtins and methods for the core language.
-The outside world (files, stdio, argv) is reached only through narrow adapters.
+**embeddable** in other Blood applications. Lexer, parser, compiler/interpreter VM, object model,
+arbitrary-precision integers, builtins and methods form the language core. Runtime file access
+(`open`, `os`, `io`) is explicit through the Blood `std.sys.Fs` capability (the `main` entry point
+auto-wires `std.sys.SystemFs`); stdio and process arguments are reached through adapters.
 
 ```
 $ blood build pythonplon.cli.main -o ./pythonplon
@@ -41,15 +42,16 @@ $ ./pythonplon script.py arg1 arg2
   `fsum` with Shewchuk exact partials, `modf`, `remainder`, `ldexp`, `isclose`), `sys` (`argv`,
   `version`, `version_info`, `maxsize`, `exit`), `contextlib` (`contextmanager`, `suppress`).
 - **Embedding API**: `pythonplon.app.run_source`, `run_string`, `run_embedded`,
-  `run_with_bindings` — pure functions with no host services, returning captured stdout/stderr and
-  exit code. See [docs/EMBEDDING.md](docs/EMBEDDING.md).
+  `run_with_bindings` — execution functions declare `needs { std.sys.Fs }` (auto-wired in a `main`
+  entry point), returning captured stdout/stderr and exit code. Parsing/VM construction stay
+  service-free. See [docs/EMBEDDING.md](docs/EMBEDDING.md).
 
 ## Project layout
 
 ```
 package.blood                 Blood package manifest (entry: pythonplon.cli.main)
 src/
-  domain/                     Pure language core (no I/O, no host services)
+  domain/                     Language core (lexer/parser/VM; runtime FS via std.sys.Fs)
     value.blood               Value (Copy tagged union) + BuiltinId
     token.blood lexer.blood   Tokenizer (indentation, literals, operators)
     ast.blood parser.blood    Arena AST + recursive-descent/Pratt parser
@@ -70,6 +72,7 @@ src/
     modules.blood             Native `math`, `sys`, `time`, `builtins`, module importer and `sys.modules`
     imports.blood             Pure AST import collector + shim-module registry
     runtime_eval.blood        Dynamic `eval`/`exec` over cloned/merged program arenas
+    host_fs.blood             Host filesystem builtins backing os/io (std.sys.Fs)
     shims.blood               Embedded Python shims (`itertools`, `re`, `io`, `os`/`posixpath`, `asyncio`, `unittest`, ...)
   application/
     interpreter.blood         Use cases: run_source / run_string / run_embedded / run_with_bindings
@@ -131,7 +134,7 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   `bisect`, `operator`, `keyword`, `__future__`, `collections` internals and `contextlib`. Missing
   C-backed or platform modules are replaced by embedded Python shims (`itertools`, `_thread`,
   `_weakref`, `_abc`, `_collections`, `collections.namedtuple`, `gc`, a `unittest` test harness,
-  a small `test.support`, `re`, `io`, `os`/`posixpath` over an in-memory VFS, `codecs`, `cmath`,
+  a small `test.support`, `re`, `io`, `os`/`posixpath` over the host filesystem, `codecs`, `cmath`,
   `asyncio` and `inspect`). `eval`/`exec`/`compile`, relative/package imports, `sys.path`,
   `sys.modules`, `__import__`, star imports and `__main__` module registration are implemented.
   With these modules, real stdlib `json`, `textwrap`, `dataclasses`/`fnmatch` dependencies and
@@ -164,16 +167,22 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   backreferences, anchors, lookaround, inline/scoped flags, bytes patterns, `sub`/`split`/
   `findall`/`finditer`/`scanner`, cache); it does not implement locale-specific regex behavior.
 - `io` (StringIO, BytesIO, FileIO, Buffered*/TextIOWrapper, `open`, `io.open`) and `os`/`os.path`
-  work over a deterministic in-memory virtual filesystem (`_vfs`), not the host disk: `open`,
-  `os.listdir/mkdir/rename/remove/stat/environ` operate inside the interpreter process; host
-  filesystem, sockets, subprocesses and real `os.open`/fd I/O are not implemented. `io` and `os`
-  errors use the registered FileNotFoundError/FileExistsError/IsADirectoryError/
-  NotADirectoryError/PermissionError/OSError classes.
-- Not implemented: host file I/O builtins beyond the virtual filesystem, C extensions and
-  modules needing them (`_io`, `_sre`/`re` C engine, `_struct`/`struct`, `array`, `zlib`, ...),
-  garbage collection (arenas are append-only), full Unicode case-fold/category tables (ASCII +
-  common ranges implemented), recursion limit around ~900 Python frames, and a handful of minor
-  edge semantics listed at the end of `docs/CONFORMANCE.md`.
+  use a real host filesystem backend (`domain/host_fs.blood` + `std.sys.Fs`): `open` reads/writes
+  actual files, and `os.listdir/mkdir/makedirs/remove/rmdir/rename/stat/resolve/readlink/walk`,
+  `os.getcwd/chdir`, and `os.path` operations reflect host directories. `os.chdir` tracks a
+  per-interpreter cwd while all native paths are resolved absolute; `os.environ` starts with
+  deterministic POSIX defaults (not the host environment), and `os.urandom` is deterministic.
+  Sockets, subprocesses, real `os.open`/file-descriptor semantics, and `os.environ` host sync are
+  not implemented. `io`/`os` errors map `std.sys.IoError` kinds to FileNotFoundError/
+  FileExistsError/IsADirectoryError/NotADirectoryError/PermissionError/OSError.
+- Executing Python code now requires the `std.sys.Fs` capability because any call can reach
+  `open`/`os`; `main` auto-wires `std.sys.SystemFs`, while tests/embedded hosts declare
+  `needs { std.sys.Fs }` / `provide { std.sys.SystemFs }`.
+- Not implemented: C extensions and modules needing them (`_io`, `_sre`/`re` C engine,
+  `_struct`/`struct`, `array`, `zlib`, ...), host `os.environ` access, garbage collection (arenas
+  are append-only), full Unicode case-fold/category tables (ASCII + common ranges implemented),
+  recursion limit around ~900 Python frames, and a handful of minor edge semantics listed at the
+  end of `docs/CONFORMANCE.md`.
 - See `docs/CONFORMANCE.md` for exact numbers and `docs/formal/PROOFS.md` for formally stated
   invariants and proof sketches.
 

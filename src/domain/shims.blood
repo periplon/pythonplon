@@ -3579,9 +3579,7 @@ def escape(pattern):
     return out2
 """))
     out.push(("_vfs", false, """
-files = {}
-dirs = {"/": True, "/tmp": True, "/usr": True, "/usr/bin": True, "/var": True, "/var/tmp": True, "/home": True, "/etc": True, "/root": True, "/dev": True}
-cwd = ["/"]
+cwd = [__pythonplon_fs_resolve(".")]
 environ = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/", "LANG": "C.UTF-8", "TMPDIR": "/tmp", "USER": "user"}
 
 def as_path(p):
@@ -3599,7 +3597,9 @@ def join2(a, b):
 def normpath(p):
     if p == "":
         return "."
-    is_abs = p.startswith("/")
+    initial_slashes = p.startswith("/")
+    if initial_slashes and p.startswith("//") and not p.startswith("///"):
+        initial_slashes = 2
     parts = p.split("/")
     out = []
     for part in parts:
@@ -3608,13 +3608,13 @@ def normpath(p):
         if part == "..":
             if len(out) > 0 and out[len(out) - 1] != "..":
                 out.pop()
-            elif not is_abs:
+            elif not initial_slashes:
                 out.append("..")
         else:
             out.append(part)
     res = "/".join(out)
-    if is_abs:
-        return "/" + res
+    if initial_slashes:
+        return "/" * initial_slashes + res
     if res == "":
         return "."
     return res
@@ -3625,25 +3625,87 @@ def abspath(p):
         return normpath(p)
     return normpath(join2(cwd[0], p))
 
-def parent(p):
-    if p == "/":
-        return "/"
-    idx = p.rfind("/")
-    if idx <= 0:
-        return "/"
-    return p[:idx]
+def _stat_tuple(p):
+    return __pythonplon_fs_stat(abspath(p))
 
 def exists(p):
-    p = abspath(p)
-    return p in files or p in dirs
+    try:
+        _stat_tuple(p)
+        return True
+    except OSError:
+        return False
 
 def isdir(p):
-    p = abspath(p)
-    return p in dirs
+    try:
+        t = _stat_tuple(p)
+        return t[0] == 1
+    except OSError:
+        return False
 
 def isfile(p):
+    try:
+        t = _stat_tuple(p)
+        return t[0] == 0
+    except OSError:
+        return False
+
+def islink(p):
+    try:
+        t = _stat_tuple(p)
+        return t[0] == 2
+    except OSError:
+        return False
+
+def resolve(p, strict=False):
+    ap = abspath(p)
+    try:
+        return __pythonplon_fs_resolve(ap)
+    except OSError:
+        if strict:
+            raise
+        return normpath(ap)
+
+def read_file(p):
+    data = __pythonplon_fs_read(abspath(p))
+    return list(data)
+
+def write_file(p, vals, append):
     p = abspath(p)
-    return p in files
+    if append:
+        existing = []
+        try:
+            existing = list(__pythonplon_fs_read(p))
+        except FileNotFoundError:
+            existing = []
+        full = existing + list(vals)
+        __pythonplon_fs_write(p, bytes(full))
+    else:
+        __pythonplon_fs_write(p, bytes(vals))
+
+def remove_file(p):
+    p = abspath(p)
+    t = _stat_tuple(p)
+    if t[0] == 1:
+        raise IsADirectoryError("Is a directory: " + p)
+    __pythonplon_fs_remove(p)
+
+def mkdir(p):
+    __pythonplon_fs_mkdir(abspath(p))
+
+def makedirs(p):
+    __pythonplon_fs_makedirs(abspath(p))
+
+def rmdir(p):
+    __pythonplon_fs_rmdir(abspath(p))
+
+def rename(src, dst):
+    __pythonplon_fs_rename(abspath(src), abspath(dst))
+
+def listdir(p):
+    return __pythonplon_fs_list(abspath(p))
+
+def readlink(p):
+    return __pythonplon_fs_readlink(abspath(p))
 
 def to_bytes_list(data):
     if isinstance(data, str):
@@ -3655,93 +3717,6 @@ def to_bytes_list(data):
 
 def from_bytes_list(vals):
     return bytes(vals)
-
-def read_file(p):
-    p = abspath(p)
-    if p in dirs:
-        raise IsADirectoryError("Is a directory")
-    if p not in files:
-        raise FileNotFoundError("No such file or directory: " + p)
-    return files[p][:]
-
-def write_file(p, vals, append):
-    p = abspath(p)
-    if p in dirs:
-        raise IsADirectoryError("Is a directory")
-    par = parent(p)
-    if par not in dirs:
-        raise FileNotFoundError("No such file or directory: " + par)
-    if p in files:
-        if append:
-            allv = files[p][:]
-            allv.extend(vals)
-            files[p] = allv
-        else:
-            files[p] = vals[:]
-    else:
-        files[p] = vals[:]
-
-def remove_file(p):
-    p = abspath(p)
-    if p in dirs:
-        raise IsADirectoryError("Is a directory")
-    if p not in files:
-        raise FileNotFoundError("No such file or directory: " + p)
-    del files[p]
-
-def mkdir(p):
-    p = abspath(p)
-    if p in dirs or p in files:
-        raise FileExistsError("File exists: " + p)
-    par = parent(p)
-    if par not in dirs:
-        raise FileNotFoundError("No such file or directory: " + par)
-    dirs[p] = True
-
-def rmdir(p):
-    p = abspath(p)
-    if p not in dirs:
-        raise FileNotFoundError("No such file or directory: " + p)
-    if p == "/":
-        raise OSError("Device or resource busy")
-    pref = p + "/"
-    for k in files:
-        if k.startswith(pref):
-            raise OSError("Directory not empty: " + p)
-    for k in dirs:
-        if k != p and k.startswith(pref):
-            raise OSError("Directory not empty: " + p)
-    del dirs[p]
-
-def listdir(p):
-    p = abspath(p)
-    if p not in dirs:
-        if p in files:
-            raise NotADirectoryError("Not a directory: " + p)
-        raise FileNotFoundError("No such file or directory: " + p)
-    pref = p
-    if not pref.endswith("/"):
-        pref = pref + "/"
-    seen = {}
-    out = []
-    for k in files:
-        if k.startswith(pref):
-            rest = k[len(pref):]
-            idx = rest.find("/")
-            name = rest if idx < 0 else rest[:idx]
-            if name != "" and name not in seen:
-                seen[name] = True
-                out.append(name)
-    for k in dirs:
-        if k.startswith(pref) and k != p:
-            rest = k[len(pref):]
-            idx = rest.find("/")
-            name = rest if idx < 0 else rest[:idx]
-            if name != "" and name not in seen:
-                seen[name] = True
-                out.append(name)
-    out.sort()
-    return out
 """))
     out.push(("os", false, """
 import _vfs
@@ -3820,34 +3795,27 @@ def getcwdb():
 
 def chdir(path):
     p = _vfs.abspath(path)
-    if p not in _vfs.dirs:
-        if p in _vfs.files:
+    if not _vfs.isdir(p):
+        if _vfs.isfile(p):
             raise NotADirectoryError("Not a directory: " + p)
         raise FileNotFoundError("No such file or directory: " + p)
     _vfs.cwd[0] = p
 
-def _path_ino(p):
-    h = 7
-    for c in p:
-        h = (h * 131 + ord(c)) % 1000003
-    return h + 1
-
 def stat(path, dir_fd=None, follow_symlinks=True):
-    p = _vfs.abspath(path)
-    if p in _vfs.dirs:
-        return stat_result(S_IFDIR | 493, 4096, 0, 0, _path_ino(p), 1, 2)
-    if p in _vfs.files:
-        return stat_result(S_IFREG | 420, len(_vfs.files[p]), 0, 0, _path_ino(p), 1, 1)
-    raise FileNotFoundError("No such file or directory: " + p)
+    t = _vfs._stat_tuple(path)
+    mode = t[2]
+    if mode == 0:
+        if t[0] == 1:
+            mode = S_IFDIR | 493
+        else:
+            mode = S_IFREG | 420
+    return stat_result(mode, t[1], 0, 0, t[6], t[7], t[8], t[4], t[3], t[5])
 
 def lstat(path, dir_fd=None):
     return stat(path)
 
 def access(path, mode, dir_fd=None, effective_ids=False, follow_symlinks=True):
-    p = _vfs.abspath(path)
-    if p in _vfs.files or p in _vfs.dirs:
-        return True
-    return False
+    return _vfs.exists(path)
 
 def listdir(path="."):
     return _vfs.listdir(path)
@@ -3857,16 +3825,11 @@ def mkdir(path, mode=493, dir_fd=None):
 
 def makedirs(name, mode=493, exist_ok=False):
     p = _vfs.abspath(name)
-    if p in _vfs.dirs:
-        if exist_ok:
+    if _vfs.exists(p):
+        if exist_ok and _vfs.isdir(p):
             return
         raise FileExistsError("File exists: " + p)
-    if p in _vfs.files:
-        raise FileExistsError("File exists: " + p)
-    par = _vfs.parent(p)
-    if par != p and par not in _vfs.dirs:
-        makedirs(par, mode, True)
-    _vfs.mkdir(p)
+    _vfs.makedirs(p)
 
 def rmdir(path, dir_fd=None):
     _vfs.rmdir(path)
@@ -3874,13 +3837,18 @@ def rmdir(path, dir_fd=None):
 def removedirs(name):
     p = _vfs.abspath(name)
     _vfs.rmdir(p)
-    par = _vfs.parent(p)
-    while par != "/":
+    par = _vfs.abspath("..")
+    cur = p
+    while True:
+        parent = "/" if cur == "/" else cur[:cur.rfind("/")] or "/"
+        if parent == cur or parent == "/":
+            break
         try:
-            _vfs.rmdir(par)
+            _vfs.rmdir(parent)
         except OSError:
             break
-        par = _vfs.parent(par)
+        cur = parent
+    _ = par
 
 def remove(path, dir_fd=None):
     _vfs.remove_file(path)
@@ -3889,39 +3857,13 @@ def unlink(path, dir_fd=None):
     _vfs.remove_file(path)
 
 def rename(src, dst, src_dir_fd=None, dst_dir_fd=None):
-    sp = _vfs.abspath(src)
-    dp = _vfs.abspath(dst)
-    if sp in _vfs.files:
-        _vfs.write_file(dp, _vfs.files[sp][:], False)
-        del _vfs.files[sp]
-        return
-    if sp in _vfs.dirs:
-        if dp in _vfs.dirs or dp in _vfs.files:
-            raise OSError("File exists: " + dp)
-        pref = sp + "/"
-        _vfs.dirs[dp] = True
-        del _vfs.dirs[sp]
-        moved = {}
-        for k in _vfs.dirs:
-            if k.startswith(pref):
-                moved[dp + k[len(sp):]] = True
-        for k in _vfs.files:
-            if k.startswith(pref):
-                moved[dp + k[len(sp):]] = _vfs.files[k]
-                del _vfs.files[k]
-        for k in moved:
-            if k in _vfs.files:
-                _vfs.files[k] = moved[k]
-            else:
-                _vfs.dirs[k] = True
-        return
-    raise FileNotFoundError("No such file or directory: " + sp)
+    _vfs.rename(src, dst)
 
 def replace(src, dst, src_dir_fd=None, dst_dir_fd=None):
     rename(src, dst)
 
 def readlink(path, dir_fd=None):
-    raise OSError("Invalid argument: " + str(path))
+    return _vfs.readlink(path)
 
 def getenv(key, default=None):
     if key in environ:
@@ -3983,11 +3925,11 @@ class DirEntry:
         self.name = name
         self.path = _vfs.join2(_vfs.abspath(path), name)
     def is_dir(self, follow_symlinks=True):
-        return self.path in _vfs.dirs
+        return _vfs.isdir(self.path)
     def is_file(self, follow_symlinks=True):
-        return self.path in _vfs.files
+        return _vfs.isfile(self.path)
     def is_symlink(self):
-        return False
+        return _vfs.islink(self.path)
     def stat(self, follow_symlinks=True):
         return stat(self.path)
 
@@ -4480,20 +4422,20 @@ class FileIO(RawIOBase):
         self._writable = writing
         self._append = append
         p = self._path
-        if "x" in mode and (p in _vfs.files or p in _vfs.dirs):
+        if "x" in mode and _vfs.exists(p):
             raise FileExistsError("File exists: " + p)
         if "w" in mode:
             _vfs.write_file(p, [], False)
         elif "x" in mode:
             _vfs.write_file(p, [], False)
         elif "a" in mode:
-            if p not in _vfs.files:
+            if not _vfs.exists(p):
                 _vfs.write_file(p, [], False)
-            self._pos = len(_vfs.files[p])
+            self._pos = len(_vfs.read_file(p))
         else:
-            if p in _vfs.dirs:
+            if _vfs.isdir(p):
                 raise IsADirectoryError("Is a directory: " + p)
-            if p not in _vfs.files:
+            if not _vfs.exists(p):
                 raise FileNotFoundError("No such file or directory: " + p)
 
     def readable(self):
@@ -4512,7 +4454,7 @@ class FileIO(RawIOBase):
         self._check()
         if not self._readable:
             raise UnsupportedOperation("File not open for reading")
-        vals = _vfs.files[self._path]
+        vals = _vfs.read_file(self._path)
         if size is None or size < 0:
             size = len(vals) - self._pos
         if size < 0:
@@ -4536,16 +4478,17 @@ class FileIO(RawIOBase):
             raise UnsupportedOperation("File not open for writing")
         vals = _vfs.to_bytes_list(b)
         p = self._path
-        if p not in _vfs.files:
+        if not _vfs.exists(p):
             _vfs.write_file(p, [], False)
         if self._append:
-            self._pos = len(_vfs.files[p])
-        buf = _vfs.files[p]
+            self._pos = len(_vfs.read_file(p))
+        buf = _vfs.read_file(p)
         pos = self._pos
         if pos > len(buf):
             buf = buf + [0] * (pos - len(buf))
         end = pos + len(vals)
-        _vfs.files[p] = buf[:pos] + vals + buf[end:]
+        newbuf = buf[:pos] + vals + buf[end:]
+        _vfs.write_file(p, newbuf, False)
         self._pos = pos + len(vals)
         return len(vals)
 
@@ -4556,7 +4499,7 @@ class FileIO(RawIOBase):
         elif whence == 1:
             new = self._pos + pos
         elif whence == 2:
-            new = len(_vfs.files.get(self._path, [])) + pos
+            new = len(_vfs.read_file(self._path)) + pos
         else:
             raise ValueError("invalid whence")
         if new < 0:
@@ -4574,11 +4517,11 @@ class FileIO(RawIOBase):
             raise UnsupportedOperation("File not open for writing")
         if size is None:
             size = self._pos
-        buf = _vfs.files.get(self._path, [])
+        buf = _vfs.read_file(self._path)
         if size < len(buf):
-            _vfs.files[self._path] = buf[:size]
+            _vfs.write_file(self._path, buf[:size], False)
         elif size > len(buf):
-            _vfs.files[self._path] = buf + [0] * (size - len(buf))
+            _vfs.write_file(self._path, buf + [0] * (size - len(buf)), False)
         return size
 
     def flush(self):
@@ -5124,55 +5067,46 @@ def abspath(path):
     return normpath(path)
 
 def realpath(path, strict=False):
-    p = normpath(abspath(path))
-    if strict and not exists(p):
-        raise FileNotFoundError("No such file or directory: " + p)
-    return p
+    return _vfs.resolve(path, strict)
 
 def exists(path):
-    p = _vfs.abspath(path)
-    return p in _vfs.files or p in _vfs.dirs
+    return _vfs.exists(path)
 
 def lexists(path):
     return exists(path)
 
 def isfile(path):
-    p = _vfs.abspath(path)
-    return p in _vfs.files
+    return _vfs.isfile(path)
 
 def isdir(path):
-    p = _vfs.abspath(path)
-    return p in _vfs.dirs
+    return _vfs.isdir(path)
 
 def islink(path):
-    return False
+    return _vfs.islink(path)
 
 def ismount(path):
     return isabs(path) and normpath(path) == "/"
 
 def getsize(path):
-    p = _vfs.abspath(path)
-    if p in _vfs.files:
-        return len(_vfs.files[p])
-    if p in _vfs.dirs:
-        return 4096
-    raise FileNotFoundError("No such file or directory: " + p)
+    t = _vfs._stat_tuple(path)
+    return t[1]
 
 def getmtime(path):
-    if not exists(path):
-        raise FileNotFoundError("No such file or directory: " + str(path))
-    return 0.0
+    t = _vfs._stat_tuple(path)
+    return t[3]
 
 def getatime(path):
-    return getmtime(path)
+    t = _vfs._stat_tuple(path)
+    return t[4]
 
 def getctime(path):
-    return getmtime(path)
+    t = _vfs._stat_tuple(path)
+    return t[5]
 
 def samefile(f1, f2):
-    p1 = _vfs.abspath(f1)
-    p2 = _vfs.abspath(f2)
-    return p1 == p2 and (p1 in _vfs.files or p1 in _vfs.dirs)
+    t1 = _vfs._stat_tuple(f1)
+    t2 = _vfs._stat_tuple(f2)
+    return t1[6] == t2[6] and t1[7] == t2[7]
 
 def sameopenfile(fp1, fp2):
     return fp1 == fp2
