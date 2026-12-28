@@ -1,0 +1,1491 @@
+/// Recursive-descent statement parser and precedence-climbing expression
+/// parser for Python 3. Produces the arena AST in `Program`.
+namespace pythonplon.domain
+
+pub struct Parser {
+    pos: u64
+    toks: Vec<Token>
+    lex_strings: Vec<str>
+    lex_bytes: Vec<Vec<u8>>
+}
+
+// ---- token helpers -------------------------------------------------------
+
+@inline
+fn cur(p: Parser) -> Token {
+    p.toks.get_cloned(p.pos) ?? Token { kind: .Eof }
+}
+
+@inline
+fn kind_at(p: Parser, off: u64) -> TokKind {
+    let i = p.pos + off
+    if i < p.toks.len() { p.toks[i].kind } else { .Eof }
+}
+
+@inline
+fn cur_kind(p: Parser) -> TokKind { kind_at(p, 0) }
+
+fn advance(mut p: Parser) -> Token {
+    let t = cur(p)
+    if p.pos + 1 < p.toks.len() { p.pos += 1 } else { p.pos = p.toks.len() - 1 }
+    t
+}
+
+fn expect(mut p: Parser, kind: TokKind) -> Token fails { PyErr } {
+    let t = cur(p)
+    if t.kind == kind { advance(mut p) } else {
+        fail syntax("invalid syntax", t.line)
+    }
+}
+
+fn expect_name(mut p: Parser) -> Token fails { PyErr } {
+    let t = cur(p)
+    if t.kind == .Name { advance(mut p) } else {
+        fail syntax("invalid syntax", t.line)
+    }
+}
+
+fn tok_text(p: Parser, t: Token) -> str {
+    p.lex_strings.get_cloned(t.text.to_u64()) ?? ""
+}
+
+fn line_err(p: Parser, msg: str) -> PyErr {
+    syntax(msg, cur(p).line)
+}
+
+// ---- program entry -------------------------------------------------------
+
+pub fn parse_source(source: str, filename: str) -> Program fails { PyErr } {
+    let lx = lex(source)?
+    let prog = Program {
+        exprs: Vec.new(),
+        stmts: Vec.new(),
+        blocks: Vec.new(),
+        consts: Vec.new(),
+        str_pool: Vec.new(),
+        str_map: Map.new(),
+        bytes_pool: Vec.new(),
+        symbols: Vec.new(),
+        sym_map: Map.new(),
+        body: empty_block(),
+        filename: filename.clone(),
+    }
+    let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools }
+    parse_module(mut prog, mut p)?
+    prog
+}
+
+fn parse_module(mut prog: Program, mut p: Parser) fails { PyErr } {
+    let stmts: Vec<u32> = Vec.new()
+    while cur_kind(p) != .Eof {
+        if cur_kind(p) == .Newline {
+            advance(mut p)
+        } else {
+            parse_statement_into(mut prog, mut p, mut stmts)?
+        }
+    }
+    let b = make_block(mut prog, stmts)
+    prog.body = b
+}
+
+// ---- statements ----------------------------------------------------------
+
+fn parse_statement_into(mut prog: Program, mut p: Parser, mut out: Vec<u32>) fails { PyErr } {
+    let k = cur_kind(p)
+    if k == .At {
+        let s = parse_decorated(mut prog, mut p)?
+        out.push(s)
+    } else if k == .KwIf || k == .KwWhile || k == .KwFor || k == .KwTry || k == .KwWith || k == .KwDef || k == .KwClass {
+        let s = parse_compound(mut prog, mut p)?
+        out.push(s)
+    } else if k == .KwAsync {
+        fail syntax("async is not supported", cur(p).line)
+    } else {
+        let line = cur(p).line
+        let stmts = parse_simple_line(mut prog, mut p)?
+        if stmts.len() == 0 {
+            out.push(add_stmt(mut prog, move StmtKind.Pass, line))
+        } else {
+            for s in stmts { out.push(s) }
+        }
+    }
+}
+
+fn parse_compound(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let k = cur_kind(p)
+    if k == .KwIf { return parse_if(mut prog, mut p, false)? }
+    if k == .KwWhile { return parse_while(mut prog, mut p)? }
+    if k == .KwFor { return parse_for(mut prog, mut p)? }
+    if k == .KwTry { return parse_try(mut prog, mut p)? }
+    if k == .KwWith { return parse_with(mut prog, mut p)? }
+    if k == .KwDef { return parse_def(mut prog, mut p, Vec.new())? }
+    if k == .KwClass { return parse_class(mut prog, mut p, Vec.new())? }
+    fail syntax("invalid syntax", cur(p).line)
+}
+
+fn parse_decorated(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let decorators: Vec<u32> = Vec.new()
+    while cur_kind(p) == .At {
+        advance(mut p)
+        let d = parse_test(mut prog, mut p)?
+        decorators.push(d)
+        if cur_kind(p) == .Newline { advance(mut p) }
+    }
+    let k = cur_kind(p)
+    if k == .KwDef { parse_def(mut prog, mut p, move decorators)? }
+    else if k == .KwClass { parse_class(mut prog, mut p, move decorators)? }
+    else { fail syntax("invalid syntax", cur(p).line) }
+}
+
+fn parse_if(mut prog: Program, mut p: Parser, is_elif: bool) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    advance(mut p)
+    let cond = parse_test(mut prog, mut p)?
+    expect(mut p, .Colon)?
+    let body = parse_suite_body(mut prog, mut p)?
+    let orelse: Block = if cur_kind(p) == .KwElif {
+        let nested = parse_if(mut prog, mut p, true)?
+        let one: Vec<u32> = [nested]
+        make_block(mut prog, one)
+    } else if cur_kind(p) == .KwElse {
+        advance(mut p)
+        expect(mut p, .Colon)?
+        parse_suite_body(mut prog, mut p)?
+    } else {
+        empty_block()
+    }
+    add_stmt(mut prog, move StmtKind.If { cond, body, orelse }, line)
+}
+
+fn parse_while(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    advance(mut p)
+    let cond = parse_test(mut prog, mut p)?
+    expect(mut p, .Colon)?
+    let body = parse_suite_body(mut prog, mut p)?
+    let orelse: Block = if cur_kind(p) == .KwElse {
+        advance(mut p)
+        expect(mut p, .Colon)?
+        parse_suite_body(mut prog, mut p)?
+    } else {
+        empty_block()
+    }
+    add_stmt(mut prog, move StmtKind.While { cond, body, orelse }, line)
+}
+
+fn parse_for(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    advance(mut p)
+    let target = parse_target_list(mut prog, mut p)?
+    expect(mut p, .KwIn)?
+    let iter = parse_expr_list(mut prog, mut p)?
+    expect(mut p, .Colon)?
+    let body = parse_suite_body(mut prog, mut p)?
+    let orelse: Block = if cur_kind(p) == .KwElse {
+        advance(mut p)
+        expect(mut p, .Colon)?
+        parse_suite_body(mut prog, mut p)?
+    } else {
+        empty_block()
+    }
+    add_stmt(mut prog, move StmtKind.For { target, iter, body, orelse }, line)
+}
+
+fn parse_try(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    advance(mut p)
+    expect(mut p, .Colon)?
+    let body = parse_suite_body(mut prog, mut p)?
+    let handlers: Vec<ExceptHandler> = Vec.new()
+    let handler_blocks: Vec<Block> = Vec.new()
+    while cur_kind(p) == .KwExcept {
+        advance(mut p)
+        let typ = if cur_kind(p) != .Colon { parse_test(mut prog, mut p)? } else { NO_ID }
+        let name = if cur_kind(p) == .KwAs {
+            advance(mut p)
+            let nt = expect_name(mut p)?
+            symbol_id(mut prog, tok_text(p, nt))
+        } else {
+            NO_ID
+        }
+        expect(mut p, .Colon)?
+        let hb = parse_suite_body(mut prog, mut p)?
+        handlers.push(ExceptHandler { typ, name })
+        handler_blocks.push(hb)
+    }
+    let orelse: Block = if cur_kind(p) == .KwElse {
+        advance(mut p)
+        expect(mut p, .Colon)?
+        parse_suite_body(mut prog, mut p)?
+    } else {
+        empty_block()
+    }
+    let finalbody: Block = if cur_kind(p) == .KwFinally {
+        advance(mut p)
+        expect(mut p, .Colon)?
+        parse_suite_body(mut prog, mut p)?
+    } else {
+        empty_block()
+    }
+    if handlers.len() == 0 && finalbody.len == 0 {
+        fail syntax("expected 'except' or 'finally'", line)
+    }
+    add_stmt(mut prog, move StmtKind.Try { body, handlers, handler_blocks, orelse, finalbody }, line)
+}
+
+fn parse_with(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    advance(mut p)
+    let items: Vec<WithItem> = Vec.new()
+    let more = true
+    while more {
+        let context = parse_test(mut prog, mut p)?
+        let target = if cur_kind(p) == .KwAs {
+            advance(mut p)
+            parse_target_single(mut prog, mut p)?
+        } else {
+            NO_ID
+        }
+        items.push(WithItem { context, target })
+        if cur_kind(p) == .Comma { advance(mut p) } else { more = false }
+    }
+    expect(mut p, .Colon)?
+    let body = parse_suite_body(mut prog, mut p)?
+    add_stmt(mut prog, move StmtKind.With { items, body }, line)
+}
+
+fn parse_def(mut prog: Program, mut p: Parser, move decorators: Vec<u32>) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    advance(mut p)
+    let nt = expect_name(mut p)?
+    let name = symbol_id(mut prog, tok_text(p, nt))
+    expect(mut p, .LParen)?
+    let params = parse_params(mut prog, mut p, true, .RParen)?
+    expect(mut p, .RParen)?
+    if cur_kind(p) == .Arrow {
+        advance(mut p)
+        let _ret = parse_test(mut prog, mut p)?
+    }
+    expect(mut p, .Colon)?
+    let body = parse_suite_body(mut prog, mut p)?
+    add_stmt(mut prog, move StmtKind.FuncDef { name, params, body, decorators }, line)
+}
+
+fn parse_class(mut prog: Program, mut p: Parser, move decorators: Vec<u32>) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    advance(mut p)
+    let nt = expect_name(mut p)?
+    let name = symbol_id(mut prog, tok_text(p, nt))
+    let bases: Vec<u32> = Vec.new()
+    let keywords: Vec<CallArg> = Vec.new()
+    if cur_kind(p) == .LParen {
+        advance(mut p)
+        let args = parse_call_args(mut prog, mut p)?
+        for a in args {
+            match a {
+                .Pos(e) => bases.push(e)
+                _ => keywords.push(a)
+            }
+        }
+    }
+    expect(mut p, .Colon)?
+    let body = parse_suite_body(mut prog, mut p)?
+    add_stmt(mut prog, move StmtKind.ClassDef { name, bases, keywords, body, decorators }, line)
+}
+
+fn parse_suite_body(mut prog: Program, mut p: Parser) -> Block fails { PyErr } {
+    if cur_kind(p) == .Newline {
+        advance(mut p)
+        if cur_kind(p) != .Indent {
+            fail syntax("expected an indented block", cur(p).line)
+        }
+        advance(mut p)
+        let stmts: Vec<u32> = Vec.new()
+        while cur_kind(p) != .Dedent && cur_kind(p) != .Eof {
+            if cur_kind(p) == .Newline {
+                advance(mut p)
+            } else {
+                parse_statement_into(mut prog, mut p, mut stmts)?
+            }
+        }
+        if cur_kind(p) == .Dedent { advance(mut p) }
+        make_block(mut prog, stmts)
+    } else {
+        let stmts = parse_simple_line(mut prog, mut p)?
+        make_block(mut prog, stmts)
+    }
+}
+
+/// Parses one or more `;`-separated simple statements up to and including the
+/// terminating newline.
+fn parse_simple_line(mut prog: Program, mut p: Parser) -> Vec<u32> fails { PyErr } {
+    let stmts: Vec<u32> = Vec.new()
+    while cur_kind(p) != .Newline && cur_kind(p) != .Eof && cur_kind(p) != .Dedent {
+        let s = parse_simple_stmt(mut prog, mut p)?
+        stmts.push(s)
+        if cur_kind(p) == .Semicolon {
+            advance(mut p)
+        } else {
+            break
+        }
+    }
+    if cur_kind(p) == .Newline { advance(mut p) }
+    stmts
+}
+
+fn is_augassign(k: TokKind) -> bool {
+    match k {
+        .PlusEq | .MinusEq | .StarEq | .SlashEq | .SlashSlashEq | .PercentEq | .StarStarEq | .AtEq | .LShiftEq | .RShiftEq | .AmpEq | .PipeEq | .CaretEq => true
+        _ => false
+    }
+}
+
+fn aug_op(k: TokKind) -> BinOp {
+    match k {
+        .PlusEq => .Add
+        .MinusEq => .Sub
+        .StarEq => .Mul
+        .SlashEq => .Div
+        .SlashSlashEq => .FloorDiv
+        .PercentEq => .Mod
+        .StarStarEq => .Pow
+        .AtEq => .MatMul
+        .LShiftEq => .LShift
+        .RShiftEq => .RShift
+        .AmpEq => .BitAnd
+        .PipeEq => .BitOr
+        .CaretEq => .BitXor
+        _ => .Add
+    }
+}
+
+fn parse_simple_stmt(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let k = cur_kind(p)
+    if k == .KwPass {
+        advance(mut p)
+        return add_stmt(mut prog, move StmtKind.Pass, line)
+    }
+    if k == .KwBreak {
+        advance(mut p)
+        return add_stmt(mut prog, move StmtKind.Break, line)
+    }
+    if k == .KwContinue {
+        advance(mut p)
+        return add_stmt(mut prog, move StmtKind.Continue, line)
+    }
+    if k == .KwReturn {
+        advance(mut p)
+        let k2 = cur_kind(p)
+        let v = if k2 == .Newline || k2 == .Semicolon || k2 == .Eof || k2 == .Dedent { NO_ID } else { parse_expr_list(mut prog, mut p)? }
+        return add_stmt(mut prog, move StmtKind.Return(v), line)
+    }
+    if k == .KwRaise {
+        advance(mut p)
+        let k2 = cur_kind(p)
+        let exc = if k2 == .Newline || k2 == .Semicolon || k2 == .Eof { NO_ID } else { parse_test(mut prog, mut p)? }
+        let cause = if exc != NO_ID && cur_kind(p) == .KwFrom {
+            advance(mut p)
+            parse_test(mut prog, mut p)?
+        } else {
+            NO_ID
+        }
+        return add_stmt(mut prog, move StmtKind.Raise { exc, cause }, line)
+    }
+    if k == .KwAssert {
+        advance(mut p)
+        let cond = parse_test(mut prog, mut p)?
+        let msg = if cur_kind(p) == .Comma {
+            advance(mut p)
+            parse_test(mut prog, mut p)?
+        } else {
+            NO_ID
+        }
+        return add_stmt(mut prog, move StmtKind.Assert { cond, msg }, line)
+    }
+    if k == .KwDel {
+        advance(mut p)
+        let targets = parse_target_list_collect(mut prog, mut p)?
+        return add_stmt(mut prog, move StmtKind.Delete(targets), line)
+    }
+    if k == .KwGlobal || k == .KwNonlocal {
+        advance(mut p)
+        let names: Vec<u32> = Vec.new()
+        let more = true
+        while more {
+            let nt = expect_name(mut p)?
+            names.push(symbol_id(mut prog, tok_text(p, nt)))
+            if cur_kind(p) == .Comma { advance(mut p) } else { more = false }
+        }
+        if k == .KwGlobal {
+            return add_stmt(mut prog, move StmtKind.Global(names), line)
+        }
+        return add_stmt(mut prog, move StmtKind.Nonlocal(names), line)
+    }
+    if k == .KwImport {
+        advance(mut p)
+        let names: Vec<ImportAlias> = Vec.new()
+        let more = true
+        while more {
+            let mod_id = parse_dotted_name(mut prog, mut p)?
+            let asname = if cur_kind(p) == .KwAs {
+                advance(mut p)
+                let nt = expect_name(mut p)?
+                symbol_id(mut prog, tok_text(p, nt))
+            } else {
+                NO_ID
+            }
+            names.push(ImportAlias { name: mod_id, asname })
+            if cur_kind(p) == .Comma { advance(mut p) } else { more = false }
+        }
+        return add_stmt(mut prog, move StmtKind.Import { names }, line)
+    }
+    if k == .KwFrom {
+        advance(mut p)
+        let level = count_import_dots(mut p)
+        let mod_id = if cur_kind(p) == .Name { parse_dotted_name(mut prog, mut p)? } else { pool_str(mut prog, "") }
+        expect(mut p, .KwImport)?
+        let names: Vec<ImportAlias> = Vec.new()
+        if cur_kind(p) == .Star {
+            advance(mut p)
+            let star = pool_str(mut prog, "*")
+            names.push(ImportAlias { name: star, asname: NO_ID })
+        } else {
+            let parenthesized = cur_kind(p) == .LParen
+            if parenthesized { advance(mut p) }
+            let more = true
+            while more {
+                let nt = expect_name(mut p)?
+                let nm = pool_str(mut prog, tok_text(p, nt))
+                let asname = if cur_kind(p) == .KwAs {
+                    advance(mut p)
+                    let at = expect_name(mut p)?
+                    symbol_id(mut prog, tok_text(p, at))
+                } else {
+                    NO_ID
+                }
+                names.push(ImportAlias { name: nm, asname })
+                if cur_kind(p) == .Comma {
+                    advance(mut p)
+                    if parenthesized && cur_kind(p) == .RParen { more = false }
+                } else {
+                    more = false
+                }
+            }
+            if parenthesized { expect(mut p, .RParen)? }
+        }
+        return add_stmt(mut prog, move StmtKind.ImportFrom { module: mod_id, level, names }, line)
+    }
+    if k == .KwYield {
+        let e = parse_test(mut prog, mut p)?
+        return add_stmt(mut prog, move StmtKind.Expr(e), line)
+    }
+    // Expression / assignment statement.
+    let lhs = parse_star_expr_list(mut prog, mut p)?
+    let k2 = cur_kind(p)
+    if k2 == .Assign {
+        let targets: Vec<u32> = Vec.new()
+        targets.push(lhs)
+        let value = NO_ID
+        let more = true
+        while more {
+            advance(mut p)
+            let rhs = parse_star_expr_list(mut prog, mut p)?
+            if cur_kind(p) == .Assign {
+                targets.push(rhs)
+            } else {
+                value = rhs
+                more = false
+            }
+        }
+        return add_stmt(mut prog, move StmtKind.Assign { targets, value }, line)
+    }
+    if k2 == .Colon {
+        advance(mut p)
+        let _ann = parse_test(mut prog, mut p)?
+        let value = if cur_kind(p) == .Assign {
+            advance(mut p)
+            parse_star_expr_list(mut prog, mut p)?
+        } else {
+            NO_ID
+        }
+        return add_stmt(mut prog, move StmtKind.AnnAssign { target: lhs, value }, line)
+    }
+    if is_augassign(k2) {
+        let op = aug_op(k2)
+        advance(mut p)
+        let value = parse_expr_list(mut prog, mut p)?
+        return add_stmt(mut prog, move StmtKind.AugAssign { target: lhs, op, value }, line)
+    }
+    add_stmt(mut prog, move StmtKind.Expr(lhs), line)
+}
+
+fn count_import_dots(mut p: Parser) -> u32 {
+    let level: u32 = 0
+    let more = true
+    while more {
+        let k = cur_kind(p)
+        if k == .Dot { level += 1; advance(mut p) }
+        else if k == .Ellipsis { level += 3; advance(mut p) }
+        else { more = false }
+    }
+    level
+}
+
+fn parse_dotted_name(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let name: str = ""
+    let nt = expect_name(mut p)?
+    name.push(tok_text(p, nt))
+    while cur_kind(p) == .Dot {
+        advance(mut p)
+        name.push(".")
+        let part = expect_name(mut p)?
+        name.push(tok_text(p, part))
+    }
+    pool_str(mut prog, name)
+}
+
+// ---- parameters ----------------------------------------------------------
+
+fn parse_params(mut prog: Program, mut p: Parser, allow_annotations: bool, closer: TokKind) -> Vec<Param> fails { PyErr } {
+    let params: Vec<Param> = Vec.new()
+    let seen_star = false
+    while cur_kind(p) != closer {
+        let k = cur_kind(p)
+        if k == .Star {
+            advance(mut p)
+            seen_star = true
+            if cur_kind(p) == .Name {
+                let nt = advance(mut p)
+                let name = symbol_id(mut prog, tok_text(p, nt))
+                params.push(Param { name, kind: .VarArgs, default: NO_ID })
+            }
+        } else if k == .StarStar {
+            advance(mut p)
+            let nt = expect_name(mut p)?
+            let name = symbol_id(mut prog, tok_text(p, nt))
+            params.push(Param { name, kind: .KwArgs, default: NO_ID })
+        } else if k == .Name {
+            let nt = advance(mut p)
+            let name = symbol_id(mut prog, tok_text(p, nt))
+            if allow_annotations && cur_kind(p) == .Colon {
+                advance(mut p)
+                let _ann = parse_test(mut prog, mut p)?
+            }
+            let kind: ParamKind = if seen_star { .KwOnly } else { .Pos }
+            let default = if cur_kind(p) == .Assign {
+                advance(mut p)
+                parse_test(mut prog, mut p)?
+            } else {
+                NO_ID
+            }
+            params.push(Param { name, kind, default })
+        } else if k == .Slash {
+            advance(mut p)
+        } else {
+            fail syntax("invalid syntax", cur(p).line)
+        }
+        if cur_kind(p) == .Comma {
+            advance(mut p)
+        } else if cur_kind(p) != closer {
+            fail syntax("invalid syntax", cur(p).line)
+        }
+    }
+    params
+}
+
+// ---- targets and expression lists ---------------------------------------
+
+fn parse_target_single(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    if cur_kind(p) == .Star {
+        let line = cur(p).line
+        advance(mut p)
+        let inner = parse_target_single(mut prog, mut p)?
+        return add_expr(mut prog, move ExprKind.Starred(inner), line)
+    }
+    parse_atom_expr(mut prog, mut p)?
+}
+
+/// Parses `a`, `a, b`, `*a, b`, `(a, b)` as a target list.
+fn parse_target_list(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let items: Vec<u32> = Vec.new()
+    let more = true
+    while more {
+        let e = parse_target_single(mut prog, mut p)?
+        items.push(e)
+        if cur_kind(p) == .Comma {
+            advance(mut p)
+            let k = cur_kind(p)
+            if k == .KwIn || k == .Colon || k == .Assign || k == .RParen || k == .RBracket || k == .Newline || k == .Eof {
+                more = false
+            }
+        } else {
+            more = false
+        }
+    }
+    if items.len() == 1 { items[0] } else { add_expr(mut prog, move ExprKind.Tuple(items), line) }
+}
+
+fn parse_target_list_collect(mut prog: Program, mut p: Parser) -> Vec<u32> fails { PyErr } {
+    let items: Vec<u32> = Vec.new()
+    let more = true
+    while more {
+        let e = parse_target_single(mut prog, mut p)?
+        items.push(e)
+        if cur_kind(p) == .Comma { advance(mut p) } else { more = false }
+    }
+    items
+}
+
+/// `testlist_star_expr`: comma-separated tests/starred; returns a Tuple when a
+/// comma is present.
+fn parse_star_expr_list(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let items: Vec<u32> = Vec.new()
+    let had_comma = false
+    let more = true
+    while more {
+        let e = if cur_kind(p) == .Star {
+            let sl = cur(p).line
+            advance(mut p)
+            let inner = parse_test(mut prog, mut p)?
+            add_expr(mut prog, move ExprKind.Starred(inner), sl)
+        } else {
+            parse_test(mut prog, mut p)?
+        }
+        items.push(e)
+        if cur_kind(p) == .Comma {
+            had_comma = true
+            advance(mut p)
+            let k = cur_kind(p)
+            if k == .Assign || k == .Colon || k == .Newline || k == .Semicolon || k == .Eof || k == .RParen || k == .RBracket || k == .RBrace || k == .KwIn || is_augassign(k) {
+                more = false
+            }
+        } else {
+            more = false
+        }
+    }
+    if items.len() == 1 && !had_comma { items[0] } else { add_expr(mut prog, move ExprKind.Tuple(items), line) }
+}
+
+fn parse_expr_list(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    parse_star_expr_list(mut prog, mut p)?
+}
+
+// ---- expressions ---------------------------------------------------------
+
+fn parse_test(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let k = cur_kind(p)
+    if k == .KwLambda {
+        return parse_lambda(mut prog, mut p)?
+    }
+    if k == .Name && kind_at(p, 1) == .Walrus {
+        let line = cur(p).line
+        let nt = advance(mut p)
+        let sym = symbol_id(mut prog, tok_text(p, nt))
+        let target = add_expr(mut prog, move ExprKind.Name(sym), line)
+        expect(mut p, .Walrus)?
+        let value = parse_test(mut prog, mut p)?
+        return add_expr(mut prog, move ExprKind.NamedExpr { target, value }, line)
+    }
+    let line = cur(p).line
+    let body = parse_or(mut prog, mut p)?
+    if cur_kind(p) == .KwIf {
+        advance(mut p)
+        let cond = parse_or(mut prog, mut p)?
+        expect(mut p, .KwElse)?
+        let orelse = parse_test(mut prog, mut p)?
+        return add_expr(mut prog, move ExprKind.IfExp { cond, body, orelse }, line)
+    }
+    body
+}
+
+fn parse_lambda(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    advance(mut p)
+    let params = parse_params(mut prog, mut p, false, .Colon)?
+    expect(mut p, .Colon)?
+    let body = parse_test(mut prog, mut p)?
+    add_expr(mut prog, move ExprKind.Lambda { params, body }, line)
+}
+
+fn parse_or(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let left = parse_and(mut prog, mut p)?
+    while cur_kind(p) == .KwOr {
+        advance(mut p)
+        let right = parse_and(mut prog, mut p)?
+        left = add_expr(mut prog, move ExprKind.Bool { op: .Or, left, right }, line)
+    }
+    left
+}
+
+fn parse_and(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let left = parse_not(mut prog, mut p)?
+    while cur_kind(p) == .KwAnd {
+        advance(mut p)
+        let right = parse_not(mut prog, mut p)?
+        left = add_expr(mut prog, move ExprKind.Bool { op: .And, left, right }, line)
+    }
+    left
+}
+
+fn parse_not(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    if cur_kind(p) == .KwNot {
+        let line = cur(p).line
+        advance(mut p)
+        let operand = parse_not(mut prog, mut p)?
+        return add_expr(mut prog, move ExprKind.Unary { op: .Not, operand }, line)
+    }
+    parse_comparison(mut prog, mut p)?
+}
+
+fn parse_comparison(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let left = parse_bitor(mut prog, mut p)?
+    let ops: Vec<CmpOp> = Vec.new()
+    let comparators: Vec<u32> = Vec.new()
+    let more = true
+    while more {
+        let k = cur_kind(p)
+        let op: Option<CmpOp> = if k == .LT { .Some(.Lt) }
+            else if k == .GT { .Some(.Gt) }
+            else if k == .LE { .Some(.Le) }
+            else if k == .GE { .Some(.Ge) }
+            else if k == .EQ { .Some(.Eq) }
+            else if k == .NE { .Some(.Ne) }
+            else if k == .KwIn { .Some(.In) }
+            else if k == .KwNot && kind_at(p, 1) == .KwIn { .Some(.NotIn) }
+            else if k == .KwIs { if kind_at(p, 1) == .KwNot { .Some(.IsNot) } else { .Some(.Is) } }
+            else { .None }
+        if op is .Some(cmp) {
+            advance(mut p)
+            if k == .KwNot || (k == .KwIs && cmp == .IsNot) {
+                advance(mut p)
+            }
+            ops.push(cmp)
+            let right = parse_bitor(mut prog, mut p)?
+            comparators.push(right)
+        } else {
+            more = false
+        }
+    }
+    if ops.len() == 0 { left } else { add_expr(mut prog, move ExprKind.Compare { left, ops, comparators }, line) }
+}
+
+fn parse_bitor(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let left = parse_bitxor(mut prog, mut p)?
+    while cur_kind(p) == .Pipe {
+        advance(mut p)
+        let right = parse_bitxor(mut prog, mut p)?
+        left = add_expr(mut prog, move ExprKind.Bin { op: .BitOr, left, right }, line)
+    }
+    left
+}
+
+fn parse_bitxor(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let left = parse_bitand(mut prog, mut p)?
+    while cur_kind(p) == .Caret {
+        advance(mut p)
+        let right = parse_bitand(mut prog, mut p)?
+        left = add_expr(mut prog, move ExprKind.Bin { op: .BitXor, left, right }, line)
+    }
+    left
+}
+
+fn parse_bitand(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let left = parse_shift(mut prog, mut p)?
+    while cur_kind(p) == .Amp {
+        advance(mut p)
+        let right = parse_shift(mut prog, mut p)?
+        left = add_expr(mut prog, move ExprKind.Bin { op: .BitAnd, left, right }, line)
+    }
+    left
+}
+
+fn parse_shift(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let left = parse_arith(mut prog, mut p)?
+    let more = true
+    while more {
+        let k = cur_kind(p)
+        if k == .LShift {
+            advance(mut p)
+            let right = parse_arith(mut prog, mut p)?
+            left = add_expr(mut prog, move ExprKind.Bin { op: .LShift, left, right }, line)
+        } else if k == .RShift {
+            advance(mut p)
+            let right = parse_arith(mut prog, mut p)?
+            left = add_expr(mut prog, move ExprKind.Bin { op: .RShift, left, right }, line)
+        } else {
+            more = false
+        }
+    }
+    left
+}
+
+fn parse_arith(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let left = parse_term(mut prog, mut p)?
+    let more = true
+    while more {
+        let k = cur_kind(p)
+        if k == .Plus {
+            advance(mut p)
+            let right = parse_term(mut prog, mut p)?
+            left = add_expr(mut prog, move ExprKind.Bin { op: .Add, left, right }, line)
+        } else if k == .Minus {
+            advance(mut p)
+            let right = parse_term(mut prog, mut p)?
+            left = add_expr(mut prog, move ExprKind.Bin { op: .Sub, left, right }, line)
+        } else {
+            more = false
+        }
+    }
+    left
+}
+
+fn parse_term(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let left = parse_factor(mut prog, mut p)?
+    let more = true
+    while more {
+        let k = cur_kind(p)
+        let op: Option<BinOp> = if k == .Star { .Some(.Mul) }
+            else if k == .Slash { .Some(.Div) }
+            else if k == .SlashSlash { .Some(.FloorDiv) }
+            else if k == .Percent { .Some(.Mod) }
+            else if k == .At { .Some(.MatMul) }
+            else { .None }
+        if op is .Some(bop) {
+            advance(mut p)
+            let right = parse_factor(mut prog, mut p)?
+            left = add_expr(mut prog, move ExprKind.Bin { op: bop, left, right }, line)
+        } else {
+            more = false
+        }
+    }
+    left
+}
+
+fn parse_factor(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let k = cur_kind(p)
+    if k == .Plus || k == .Minus || k == .Tilde {
+        let line = cur(p).line
+        advance(mut p)
+        let operand = parse_factor(mut prog, mut p)?
+        let op: UnaryOp = if k == .Plus { .UAdd } else if k == .Minus { .USub } else { .Invert }
+        return add_expr(mut prog, move ExprKind.Unary { op, operand }, line)
+    }
+    parse_power(mut prog, mut p)?
+}
+
+fn parse_power(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let base = parse_atom_expr(mut prog, mut p)?
+    if cur_kind(p) == .StarStar {
+        advance(mut p)
+        let exp = parse_factor(mut prog, mut p)?
+        return add_expr(mut prog, move ExprKind.Bin { op: .Pow, left: base, right: exp }, line)
+    }
+    base
+}
+
+/// Parses a call argument list; assumes `(` was consumed and consumes `)`.
+fn parse_call_args(mut prog: Program, mut p: Parser) -> Vec<CallArg> fails { PyErr } {
+    let args: Vec<CallArg> = Vec.new()
+    while cur_kind(p) != .RParen && cur_kind(p) != .Eof {
+        let k = cur_kind(p)
+        if k == .Star {
+            advance(mut p)
+            let e = parse_test(mut prog, mut p)?
+            args.push(.Star(e))
+        } else if k == .StarStar {
+            advance(mut p)
+            let e = parse_test(mut prog, mut p)?
+            args.push(.KwStar(e))
+        } else if k == .Name && kind_at(p, 1) == .Assign {
+            let nt = advance(mut p)
+            let sym = symbol_id(mut prog, tok_text(p, nt))
+            advance(mut p)
+            let e = parse_test(mut prog, mut p)?
+            args.push(.Kw(sym, e))
+        } else {
+            let e = parse_test(mut prog, mut p)?
+            if cur_kind(p) == .KwFor {
+                let line = cur(p).line
+                let gens = parse_comp_clauses(mut prog, mut p)?
+                let ge = add_expr(mut prog, move ExprKind.GenExp { elt: e, gens }, line)
+                args.push(.Pos(ge))
+                if cur_kind(p) == .Comma { advance(mut p) }
+                break
+            }
+            args.push(.Pos(e))
+        }
+        if cur_kind(p) == .Comma { advance(mut p) } else { break }
+    }
+    expect(mut p, .RParen)?
+    args
+}
+
+fn parse_subscript_index(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let items: Vec<u32> = Vec.new()
+    let had_comma = false
+    let more = true
+    while more {
+        let iline = cur(p).line
+        if cur_kind(p) == .Colon {
+            advance(mut p)
+            let upper = if cur_kind(p) == .Colon || cur_kind(p) == .Comma || cur_kind(p) == .RBracket { NO_ID } else { parse_test(mut prog, mut p)? }
+            let step = if cur_kind(p) == .Colon {
+                advance(mut p)
+                if cur_kind(p) == .Comma || cur_kind(p) == .RBracket { NO_ID } else { parse_test(mut prog, mut p)? }
+            } else {
+                NO_ID
+            }
+            let s = add_expr(mut prog, move ExprKind.Slice { lower: NO_ID, upper, step }, iline)
+            items.push(s)
+        } else {
+            let first = parse_test(mut prog, mut p)?
+            if cur_kind(p) == .Colon {
+                advance(mut p)
+                let upper = if cur_kind(p) == .Colon || cur_kind(p) == .Comma || cur_kind(p) == .RBracket { NO_ID } else { parse_test(mut prog, mut p)? }
+                let step = if cur_kind(p) == .Colon {
+                    advance(mut p)
+                    if cur_kind(p) == .Comma || cur_kind(p) == .RBracket { NO_ID } else { parse_test(mut prog, mut p)? }
+                } else {
+                    NO_ID
+                }
+                let s = add_expr(mut prog, move ExprKind.Slice { lower: first, upper, step }, iline)
+                items.push(s)
+            } else {
+                items.push(first)
+            }
+        }
+        if cur_kind(p) == .Comma {
+            had_comma = true
+            advance(mut p)
+            if cur_kind(p) == .RBracket { more = false }
+        } else {
+            more = false
+        }
+    }
+    expect(mut p, .RBracket)?
+    if items.len() == 1 && !had_comma { items[0] } else { add_expr(mut prog, move ExprKind.Tuple(items), line) }
+}
+
+fn parse_atom_expr(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let e = parse_atom(mut prog, mut p)?
+    let more = true
+    while more {
+        let k = cur_kind(p)
+        if k == .LParen {
+            advance(mut p)
+            let args = parse_call_args(mut prog, mut p)?
+            e = add_expr(mut prog, move ExprKind.Call { func: e, args }, line)
+        } else if k == .LBracket {
+            advance(mut p)
+            let index = parse_subscript_index(mut prog, mut p)?
+            e = add_expr(mut prog, move ExprKind.Subscript { obj: e, index }, line)
+        } else if k == .Dot {
+            advance(mut p)
+            let nt = expect_name(mut p)?
+            let name = symbol_id(mut prog, tok_text(p, nt))
+            e = add_expr(mut prog, move ExprKind.Attr { obj: e, name }, line)
+        } else {
+            more = false
+        }
+    }
+    e
+}
+
+fn parse_comp_clauses(mut prog: Program, mut p: Parser) -> Vec<CompFor> fails { PyErr } {
+    let gens: Vec<CompFor> = Vec.new()
+    while cur_kind(p) == .KwFor {
+        advance(mut p)
+        let target = parse_target_list(mut prog, mut p)?
+        expect(mut p, .KwIn)?
+        let iter = parse_or(mut prog, mut p)?
+        let ifs: Vec<u32> = Vec.new()
+        while cur_kind(p) == .KwIf {
+            advance(mut p)
+            let cond = parse_or(mut prog, mut p)?
+            ifs.push(cond)
+        }
+        gens.push(CompFor { target, iter, ifs })
+    }
+    gens
+}
+
+fn parse_atom(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let t = cur(p)
+    let line = t.line
+    let k = t.kind
+    if k == .Name {
+        advance(mut p)
+        let sym = symbol_id(mut prog, tok_text(p, t))
+        return add_expr(mut prog, move ExprKind.Name(sym), line)
+    }
+    if k == .Int {
+        advance(mut p)
+        if (t.flags & FLAG_BIG) != 0 {
+            let text = tok_text(p, t)
+            let pid = pool_str(mut prog, text)
+            let c = add_const(mut prog, Const.BigInt(pid))
+            return add_expr(mut prog, move ExprKind.Const(c), line)
+        }
+        let c = add_const(mut prog, Const.Int(t.num))
+        return add_expr(mut prog, move ExprKind.Const(c), line)
+    }
+    if k == .Float {
+        advance(mut p)
+        let c = add_const(mut prog, Const.Float(t.fnum))
+        return add_expr(mut prog, move ExprKind.Const(c), line)
+    }
+    if k == .KwTrue || k == .KwFalse {
+        advance(mut p)
+        let c = add_const(mut prog, Const.Bool(k == .KwTrue))
+        return add_expr(mut prog, move ExprKind.Const(c), line)
+    }
+    if k == .KwNone {
+        advance(mut p)
+        let c = add_const(mut prog, Const.None)
+        return add_expr(mut prog, move ExprKind.Const(c), line)
+    }
+    if k == .Ellipsis {
+        advance(mut p)
+        let c = add_const(mut prog, Const.Ellipsis)
+        return add_expr(mut prog, move ExprKind.Const(c), line)
+    }
+    if k == .Str || k == .Bytes || k == .FString {
+        return parse_string_literal(mut prog, mut p)?
+    }
+    if k == .LParen {
+        advance(mut p)
+        if cur_kind(p) == .RParen {
+            advance(mut p)
+            return add_expr(mut prog, move ExprKind.Tuple(Vec.new()), line)
+        }
+        if cur_kind(p) == .KwYield {
+            let y = parse_yield(mut prog, mut p)?
+            expect(mut p, .RParen)?
+            return y
+        }
+        let inner = parse_star_expr_list(mut prog, mut p)?
+        if cur_kind(p) == .KwFor {
+            let gens = parse_comp_clauses(mut prog, mut p)?
+            expect(mut p, .RParen)?
+            return add_expr(mut prog, move ExprKind.GenExp { elt: inner, gens }, line)
+        }
+        expect(mut p, .RParen)?
+        return inner
+    }
+    if k == .LBracket {
+        advance(mut p)
+        if cur_kind(p) == .RBracket {
+            advance(mut p)
+            return add_expr(mut prog, move ExprKind.List(Vec.new()), line)
+        }
+        let first = if cur_kind(p) == .Star {
+            let sl = cur(p).line
+            advance(mut p)
+            let inner = parse_test(mut prog, mut p)?
+            add_expr(mut prog, move ExprKind.Starred(inner), sl)
+        } else {
+            parse_test(mut prog, mut p)?
+        }
+        if cur_kind(p) == .KwFor {
+            let gens = parse_comp_clauses(mut prog, mut p)?
+            expect(mut p, .RBracket)?
+            return add_expr(mut prog, move ExprKind.ListComp { elt: first, gens }, line)
+        }
+        let items: Vec<u32> = Vec.new()
+        items.push(first)
+        while cur_kind(p) == .Comma {
+            advance(mut p)
+            if cur_kind(p) == .RBracket { break }
+            let e = if cur_kind(p) == .Star {
+                let sl = cur(p).line
+                advance(mut p)
+                let inner = parse_test(mut prog, mut p)?
+                add_expr(mut prog, move ExprKind.Starred(inner), sl)
+            } else {
+                parse_test(mut prog, mut p)?
+            }
+            items.push(e)
+        }
+        expect(mut p, .RBracket)?
+        return add_expr(mut prog, move ExprKind.List(items), line)
+    }
+    if k == .LBrace {
+        return parse_brace_display(mut prog, mut p)?
+    }
+    if k == .KwLambda {
+        return parse_lambda(mut prog, mut p)?
+    }
+    if k == .KwYield {
+        return parse_yield(mut prog, mut p)?
+    }
+    if k == .KwAwait {
+        advance(mut p)
+        let inner = parse_atom_expr(mut prog, mut p)?
+        return add_expr(mut prog, move ExprKind.Await(inner), line)
+    }
+    fail syntax("invalid syntax", line)
+}
+
+fn parse_yield(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    advance(mut p)
+    if cur_kind(p) == .KwFrom {
+        advance(mut p)
+        let inner = parse_test(mut prog, mut p)?
+        return add_expr(mut prog, move ExprKind.YieldFrom(inner), line)
+    }
+    let k = cur_kind(p)
+    if k == .Newline || k == .Semicolon || k == .Eof || k == .RParen || k == .RBracket || k == .Comma || k == .Colon {
+        return add_expr(mut prog, move ExprKind.Yield(NO_ID), line)
+    }
+    let inner = parse_expr_list(mut prog, mut p)?
+    add_expr(mut prog, move ExprKind.Yield(inner), line)
+}
+
+fn parse_brace_display(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    advance(mut p)
+    if cur_kind(p) == .RBrace {
+        advance(mut p)
+        return add_expr(mut prog, move ExprKind.Dict(Vec.new()), line)
+    }
+    if cur_kind(p) == .StarStar {
+        // {**d, ...}: dict unpacking
+        let entries: Vec<(u32, u32)> = Vec.new()
+        let more = true
+        while more {
+            if cur_kind(p) == .StarStar {
+                advance(mut p)
+                let v = parse_test(mut prog, mut p)?
+                entries.push((NO_ID, v))
+            } else {
+                let k = parse_test(mut prog, mut p)?
+                expect(mut p, .Colon)?
+                let v = parse_test(mut prog, mut p)?
+                entries.push((k, v))
+            }
+            if cur_kind(p) == .Comma { advance(mut p); if cur_kind(p) == .RBrace { more = false } } else { more = false }
+        }
+        expect(mut p, .RBrace)?
+        return add_expr(mut prog, move ExprKind.Dict(entries), line)
+    }
+    let first = parse_test(mut prog, mut p)?
+    if cur_kind(p) == .Colon {
+        advance(mut p)
+        let first_val = parse_test(mut prog, mut p)?
+        if cur_kind(p) == .KwFor {
+            let gens = parse_comp_clauses(mut prog, mut p)?
+            expect(mut p, .RBrace)?
+            return add_expr(mut prog, move ExprKind.DictComp { key: first, value: first_val, gens }, line)
+        }
+        let entries: Vec<(u32, u32)> = Vec.new()
+        entries.push((first, first_val))
+        while cur_kind(p) == .Comma {
+            advance(mut p)
+            if cur_kind(p) == .RBrace { break }
+            if cur_kind(p) == .StarStar {
+                advance(mut p)
+                let v = parse_test(mut prog, mut p)?
+                entries.push((NO_ID, v))
+            } else {
+                let k = parse_test(mut prog, mut p)?
+                expect(mut p, .Colon)?
+                let v = parse_test(mut prog, mut p)?
+                entries.push((k, v))
+            }
+        }
+        expect(mut p, .RBrace)?
+        return add_expr(mut prog, move ExprKind.Dict(entries), line)
+    }
+    if cur_kind(p) == .KwFor {
+        let gens = parse_comp_clauses(mut prog, mut p)?
+        expect(mut p, .RBrace)?
+        return add_expr(mut prog, move ExprKind.SetComp { elt: first, gens }, line)
+    }
+    let items: Vec<u32> = Vec.new()
+    items.push(first)
+    while cur_kind(p) == .Comma {
+        advance(mut p)
+        if cur_kind(p) == .RBrace { break }
+        let e = parse_test(mut prog, mut p)?
+        items.push(e)
+    }
+    expect(mut p, .RBrace)?
+    add_expr(mut prog, move ExprKind.Set(items), line)
+}
+
+/// Adjacent string/bytes/f-string literals concatenate at compile time.
+fn parse_string_literal(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
+    let line = cur(p).line
+    let fparts: Vec<FPart> = Vec.new()
+    let s_out: str = ""
+    let b_out: Vec<u8> = Vec.new()
+    // mode: 0 none, 1 str, 2 bytes, 3 f-string
+    let mode: u32 = 0
+    let more = true
+    while more {
+        let t = cur(p)
+        let k = t.kind
+        if k == .Str {
+            advance(mut p)
+            let text = tok_text(p, t)
+            if mode == 2 { fail syntax("cannot mix bytes and nonbytes literals", t.line) }
+            if mode == 3 {
+                let pid = pool_str(mut prog, text)
+                fparts.push(FPart.Lit(pid))
+            } else {
+                mode = 1
+                s_out.push(text)
+            }
+        } else if k == .Bytes {
+            advance(mut p)
+            if mode == 1 || mode == 3 { fail syntax("cannot mix bytes and nonbytes literals", t.line) }
+            mode = 2
+            let bid = t.bytes.to_u64()
+            let n = p.lex_bytes.get_cloned(bid) ?? Vec.new()
+            for i in 0..n.len() { b_out.push_byte(n[i]) }
+        } else if k == .FString {
+            advance(mut p)
+            if mode == 2 { fail syntax("cannot mix bytes and nonbytes literals", t.line) }
+            if mode == 1 {
+                if s_out.len() > 0 {
+                    let pid = pool_str(mut prog, s_out)
+                    fparts.push(FPart.Lit(pid))
+                }
+                mode = 3
+            }
+            if mode == 0 {
+                mode = 3
+            }
+            let raw = tok_text(p, t)
+            let parts = parse_fstring_parts(mut prog, raw, t.flags, t.line)?
+            for part in parts { fparts.push(part) }
+        } else {
+            more = false
+        }
+    }
+    if mode == 2 {
+        let bid = pool_bytes(mut prog, move b_out)
+        let c = add_const(mut prog, Const.Bytes(bid))
+        return add_expr(mut prog, move ExprKind.Const(c), line)
+    }
+    if mode == 1 {
+        let pid = pool_str(mut prog, s_out)
+        let c = add_const(mut prog, Const.Str(pid))
+        return add_expr(mut prog, move ExprKind.Const(c), line)
+    }
+    add_expr(mut prog, move ExprKind.FStr(fparts), line)
+}
+
+// ---- f-strings -----------------------------------------------------------
+
+fn decode_fstr_literal(text: str, raw: bool, line: u32) -> str fails { PyErr } {
+    if raw { return text.clone() }
+    let out: str = ""
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c != '\\' {
+            out.push_scalar(c.to_u32())
+            i += 1
+        } else {
+            i += 1
+            if i >= text.len() {
+                out.push("\\")
+            } else {
+                let e = text.byte(i)
+                if e == 'n' { out.push_scalar(10); i += 1 }
+                else if e == 't' { out.push_scalar(9); i += 1 }
+                else if e == 'r' { out.push_scalar(13); i += 1 }
+                else if e == 'a' { out.push_scalar(7); i += 1 }
+                else if e == 'b' { out.push_scalar(8); i += 1 }
+                else if e == 'f' { out.push_scalar(12); i += 1 }
+                else if e == 'v' { out.push_scalar(11); i += 1 }
+                else if e == '\\' { out.push("\\"); i += 1 }
+                else if e == '\'' { out.push("'"); i += 1 }
+                else if e == '"' { out.push("\""); i += 1 }
+                else if e == '0' || (e >= '1' && e <= '7') {
+                    let val: u32 = 0
+                    let n: u32 = 0
+                    let loop_more = true
+                    while loop_more {
+                        if n >= 3 || i >= text.len() { loop_more = false } else {
+                            let d = text.byte(i)
+                            if d >= '0' && d <= '7' {
+                                val = val * 8 + (d - '0').to_u32()
+                                i += 1
+                                n += 1
+                            } else {
+                                loop_more = false
+                            }
+                        }
+                    }
+                    out.push_scalar(val)
+                } else if e == 'x' || e == 'u' || e == 'U' {
+                    let want: u32 = if e == 'x' { 2 } else if e == 'u' { 4 } else { 8 }
+                    let cp: u32 = 0
+                    i += 1
+                    for _ in 0..want {
+                        if i >= text.len() { fail syntax("truncated escape sequence", line) }
+                        cp = cp * 16 + hex_digit_small(text.byte(i))
+                        i += 1
+                    }
+                    out.push_scalar(cp)
+                } else {
+                    out.push("\\")
+                    out.push_scalar(e.to_u32())
+                    i += 1
+                }
+            }
+        }
+    }
+    out
+}
+
+fn hex_digit_small(c: u8) -> u32 {
+    if c >= '0' && c <= '9' { (c - '0').to_u32() }
+    else if c >= 'a' && c <= 'f' { (c - 'a' + 10).to_u32() }
+    else if c >= 'A' && c <= 'F' { (c - 'A' + 10).to_u32() }
+    else { 0 }
+}
+
+fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32) -> Vec<FPart> fails { PyErr } {
+    let is_raw = (flags & FLAG_RAW) != 0
+    let parts: Vec<FPart> = Vec.new()
+    let lit_run: str = ""
+    let i: u64 = 0
+    while i < raw_text.len() {
+        let c = raw_text.byte(i)
+        if c == '{' {
+            if i + 1 < raw_text.len() && raw_text.byte(i + 1) == '{' {
+                lit_run.push("{")
+                i += 2
+            } else {
+                if lit_run.len() > 0 {
+                    let decoded = decode_fstr_literal(lit_run, is_raw, line)?
+                    // clear lit_run: replace with fresh local binding
+                    let pid = pool_str(mut prog, decoded)
+                    parts.push(FPart.Lit(pid))
+                    lit_run = ""
+                }
+                // Find the matching closing brace, tracking brackets and strings.
+                let j = i + 1
+                let depth: u32 = 0
+                let quote: u8 = 0
+                let found = false
+                let has_conv = false
+                let has_spec = false
+                let conv_pos: u64 = 0
+                let spec_pos: u64 = 0
+                while !found {
+                    if j >= raw_text.len() {
+                        fail syntax("f-string: expecting '}'", line)
+                    }
+                    let d = raw_text.byte(j)
+                    if quote != 0 {
+                        if d == '\\' { j += 1 } else if d == quote { quote = 0 }
+                        j += 1
+                    } else if d == '\'' || d == '"' {
+                        quote = d
+                        j += 1
+                    } else if d == '(' || d == '[' || d == '{' {
+                        depth += 1
+                        j += 1
+                    } else if d == ')' || d == ']' {
+                        if depth > 0 { depth -= 1 }
+                        j += 1
+                    } else if d == '}' {
+                        if depth == 0 {
+                            found = true
+                        } else {
+                            depth -= 1
+                            j += 1
+                        }
+                    } else if depth == 0 && d == '!' && j + 1 < raw_text.len() && raw_text.byte(j + 1) != '=' {
+                        if !has_conv && !has_spec {
+                            has_conv = true
+                            conv_pos = j
+                        }
+                        j += 1
+                    } else if depth == 0 && d == ':' {
+                        if !has_spec {
+                            has_spec = true
+                            spec_pos = j
+                        }
+                        j += 1
+                    } else {
+                        j += 1
+                    }
+                }
+                // Expression spans [expr_start, expr_end)
+                let expr_start = i + 1
+                let expr_end = j
+                let conv: u8 = 0
+                let spec: u32 = NO_ID
+                if has_spec {
+                    let spec_text = slice_owned(raw_text, spec_pos + 1, j)
+                    if spec_text.contains("{") || spec_text.contains("}") {
+                        fail syntax("nested replacement fields in format specifier are not supported", line)
+                    }
+                    spec = pool_str(mut prog, spec_text)
+                    if has_conv && conv_pos < spec_pos {
+                        expr_end = conv_pos
+                        conv = raw_text.byte(conv_pos + 1)
+                    } else {
+                        expr_end = spec_pos
+                    }
+                } else if has_conv {
+                    expr_end = conv_pos
+                    conv = raw_text.byte(conv_pos + 1)
+                }
+                let expr_src = slice_owned(raw_text, expr_start, expr_end)
+                // Parse the embedded expression with a fresh sub-parser sharing the program.
+                let lx = lex(expr_src)?
+                let sp = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools }
+                let eid = parse_test(mut prog, mut sp)?
+                if cur_kind(sp) == .Newline { advance(mut sp) }
+                if cur_kind(sp) != .Eof {
+                    fail syntax("f-string: invalid expression", line)
+                }
+                parts.push(FPart.Expr { expr: eid, conv, spec })
+                i = j + 1
+            }
+        } else if c == '}' {
+            if i + 1 < raw_text.len() && raw_text.byte(i + 1) == '}' {
+                lit_run.push("}")
+                i += 2
+            } else {
+                fail syntax("f-string: single '}' is not allowed", line)
+            }
+        } else {
+            lit_run.push_scalar(c.to_u32())
+            i += 1
+        }
+    }
+    if lit_run.len() > 0 {
+        let decoded = decode_fstr_literal(lit_run, is_raw, line)?
+        let pid = pool_str(mut prog, decoded)
+        parts.push(FPart.Lit(pid))
+    }
+    parts
+}
+
+fn slice_owned(s: str, from: u64, to: u64) -> str {
+    let v: view str = s[from..to]
+    v.to_owned()
+}

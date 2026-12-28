@@ -1,0 +1,254 @@
+/// Arena-allocated Python AST. Statements and expressions are stored in flat
+/// `Vec` arenas on `Program` and referenced by `u32` ids; the evaluator borrows
+/// the program immutably while mutating the VM.
+namespace pythonplon.domain
+
+pub const NO_ID: u32 = std.u32.MAX
+
+@derive(Copy, std.Eq, std.Show)
+pub enum BinOp {
+    Add
+    Sub
+    Mul
+    Div
+    FloorDiv
+    Mod
+    Pow
+    MatMul
+    LShift
+    RShift
+    BitAnd
+    BitOr
+    BitXor
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum UnaryOp {
+    UAdd
+    USub
+    Invert
+    Not
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum CmpOp {
+    Eq
+    Ne
+    Lt
+    Le
+    Gt
+    Ge
+    Is
+    IsNot
+    In
+    NotIn
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum BoolOp {
+    And
+    Or
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum ParamKind {
+    Pos
+    VarArgs
+    KwOnly
+    KwArgs
+}
+
+/// A formal parameter. `default` is an expression id or `NO_ID`.
+@derive(Copy, std.Show)
+pub struct Param {
+    name: u32
+    kind: ParamKind
+    default: u32
+}
+
+/// A call argument: positional expr, `name=expr`, `*expr`, `**expr`.
+@derive(Copy, std.Show)
+pub enum CallArg {
+    Pos(u32)
+    Kw(u32, u32)
+    Star(u32)
+    KwStar(u32)
+}
+
+@derive(std.Show)
+pub struct CompFor {
+    target: u32
+    iter: u32
+    ifs: Vec<u32>
+}
+
+/// One piece of an f-string: literal text (pool id) or an expression with an
+/// optional conversion (`r`, `s`, `a`; 0 = none) and format spec (pool id).
+@derive(Copy, std.Show)
+pub enum FPart {
+    Lit(u32)
+    Expr { expr: u32, conv: u8, spec: u32 }
+}
+
+@derive(std.Show)
+pub enum ExprKind {
+    Const(u32)
+    Name(u32)
+    Bin { op: BinOp, left: u32, right: u32 }
+    Unary { op: UnaryOp, operand: u32 }
+    Bool { op: BoolOp, left: u32, right: u32 }
+    Compare { left: u32, ops: Vec<CmpOp>, comparators: Vec<u32> }
+    IfExp { cond: u32, body: u32, orelse: u32 }
+    Lambda { params: Vec<Param>, body: u32 }
+    Call { func: u32, args: Vec<CallArg> }
+    Attr { obj: u32, name: u32 }
+    Subscript { obj: u32, index: u32 }
+    Slice { lower: u32, upper: u32, step: u32 }
+    List(Vec<u32>)
+    Tuple(Vec<u32>)
+    Set(Vec<u32>)
+    Dict(Vec<(u32, u32)>)
+    ListComp { elt: u32, gens: Vec<CompFor> }
+    SetComp { elt: u32, gens: Vec<CompFor> }
+    DictComp { key: u32, value: u32, gens: Vec<CompFor> }
+    GenExp { elt: u32, gens: Vec<CompFor> }
+    NamedExpr { target: u32, value: u32 }
+    Starred(u32)
+    FStr(Vec<FPart>)
+    Yield(u32)
+    YieldFrom(u32)
+    Await(u32)
+    Ellipsis
+}
+
+pub struct Expr {
+    kind: ExprKind
+    line: u32
+}
+
+@derive(Copy, std.Show)
+pub struct ExceptHandler {
+    typ: u32
+    name: u32
+}
+
+@derive(Copy, std.Show)
+pub struct WithItem {
+    context: u32
+    target: u32
+}
+
+@derive(Copy, std.Show)
+pub struct ImportAlias {
+    name: u32
+    asname: u32
+}
+
+/// A block of statements is stored as (start, len) into `Program.stmt_blocks`
+/// so `StmtKind` stays copyable and compact.
+pub enum StmtKind {
+    Expr(u32)
+    Assign { targets: Vec<u32>, value: u32 }
+    AugAssign { target: u32, op: BinOp, value: u32 }
+    AnnAssign { target: u32, value: u32 }
+    Pass
+    Break
+    Continue
+    Return(u32)
+    Raise { exc: u32, cause: u32 }
+    Assert { cond: u32, msg: u32 }
+    Delete(Vec<u32>)
+    Global(Vec<u32>)
+    Nonlocal(Vec<u32>)
+    If { cond: u32, body: Block, orelse: Block }
+    While { cond: u32, body: Block, orelse: Block }
+    For { target: u32, iter: u32, body: Block, orelse: Block }
+    Try { body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block, finalbody: Block }
+    With { items: Vec<WithItem>, body: Block }
+    FuncDef { name: u32, params: Vec<Param>, body: Block, decorators: Vec<u32> }
+    ClassDef { name: u32, bases: Vec<u32>, keywords: Vec<CallArg>, body: Block, decorators: Vec<u32> }
+    Import { names: Vec<ImportAlias> }
+    ImportFrom { module: u32, level: u32, names: Vec<ImportAlias> }
+}
+
+@derive(Copy, std.Show)
+pub struct Block {
+    start: u32
+    len: u32
+}
+
+pub struct Stmt {
+    kind: StmtKind
+    line: u32
+}
+
+/// The compiled unit produced by the parser.
+pub struct Program {
+    exprs: Vec<Expr>
+    stmts: Vec<Stmt>
+    blocks: Vec<u32>
+    consts: Vec<Const>
+    str_pool: Vec<str>
+    str_map: Map<str, u32>
+    bytes_pool: Vec<Vec<u8>>
+    symbols: Vec<str>
+    sym_map: Map<str, u32>
+    body: Block
+    filename: str
+}
+
+pub fn empty_block() -> Block {
+    Block { start: 0, len: 0 }
+}
+
+/// Interns an identifier into the program symbol table.
+pub fn symbol_id(mut p: Program, name: str) -> u32 {
+    if p.sym_map.lookup_str(name) is .Some(id) {
+        return id
+    }
+    let id = p.symbols.len().to_u32()
+    p.symbols.push(name.clone())
+    p.sym_map.insert(name.clone(), id)
+    id
+}
+
+/// Interns a string into the program's deduplicated string pool.
+pub fn pool_str(mut p: Program, s: str) -> u32 {
+    if p.str_map.lookup_str(s) is .Some(id) {
+        return id
+    }
+    let id = p.str_pool.len().to_u32()
+    p.str_pool.push(s.clone())
+    p.str_map.insert(s.clone(), id)
+    id
+}
+
+pub fn pool_bytes(mut p: Program, move b: Vec<u8>) -> u32 {
+    let id = p.bytes_pool.len().to_u32()
+    p.bytes_pool.push(move b)
+    id
+}
+
+pub fn add_const(mut p: Program, c: Const) -> u32 {
+    let id = p.consts.len().to_u32()
+    p.consts.push(c)
+    id
+}
+
+pub fn add_expr(mut p: Program, move kind: ExprKind, line: u32) -> u32 {
+    let id = p.exprs.len().to_u32()
+    p.exprs.push(Expr { kind, line })
+    id
+}
+
+pub fn add_stmt(mut p: Program, move kind: StmtKind, line: u32) -> u32 {
+    let id = p.stmts.len().to_u32()
+    p.stmts.push(Stmt { kind, line })
+    id
+}
+
+pub fn make_block(mut p: Program, stmts: Vec<u32>) -> Block {
+    let start = p.blocks.len().to_u32()
+    for s in stmts { p.blocks.push(s) }
+    Block { start, len: stmts.len().to_u32() }
+}

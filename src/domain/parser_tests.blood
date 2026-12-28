@@ -1,0 +1,149 @@
+namespace pythonplon.domain
+
+fn parse_ok(src: str) -> Program fails { PyErr } {
+    parse_source(src, "<test>")?
+}
+
+fn top_stmt(p: Program, i: u64) -> u32 {
+    p.blocks[p.body.start.to_u64() + i]
+}
+
+fn eval_free_parse(src: str) -> u64 fails { PyErr } {
+    let p = parse_ok(src)?
+    p.exprs.len()
+}
+
+test "parse empty" {
+    let p = parse_ok("")?
+    assert p.body.len == 0
+}
+
+test "parse simple assignment" {
+    let p = parse_ok("x = 1 + 2 * 3\n")?
+    assert p.body.len == 1
+    assert p.stmts.len() == 1
+    assert match p.stmts[top_stmt(p, 0).to_u64()].kind {
+        .Assign { targets, value } => targets.len() == 1 && value != NO_ID
+        _ => false
+    }
+}
+
+test "parse precedence" {
+    // 1 + 2 * 3 => Bin(Add, 1, Bin(Mul, 2, 3))
+    let p = parse_ok("1 + 2 * 3")?
+    let e = p.stmts[top_stmt(p, 0).to_u64()]
+    assert match e.kind {
+        .Expr(id) => match p.exprs[id.to_u64()].kind {
+            .Bin { op, left, right } => op == .Add && match p.exprs[right.to_u64()].kind {
+                .Bin { op: rop, .. } => rop == .Mul
+                _ => false
+            }
+            _ => false
+        }
+        _ => false
+    }
+}
+
+test "parse power and unary" {
+    // -2 ** 2 == -(2 ** 2)
+    let p = parse_ok("-2 ** 2")?
+    assert match p.stmts[top_stmt(p, 0).to_u64()].kind {
+        .Expr(id) => match p.exprs[id.to_u64()].kind {
+            .Unary { op, operand } => op == .USub && match p.exprs[operand.to_u64()].kind {
+                .Bin { op: bop, .. } => bop == .Pow
+                _ => false
+            }
+            _ => false
+        }
+        _ => false
+    }
+}
+
+test "parse function definition" {
+    let p = parse_ok("def add(a, b=2):\n    return a + b\n")?
+    assert p.body.len == 1
+    assert match p.stmts[top_stmt(p, 0).to_u64()].kind {
+        .FuncDef { params, body, .. } => params.len() == 2 && body.len == 1
+        _ => false
+    }
+}
+
+test "parse if elif else" {
+    let p = parse_ok("if a:\n    x = 1\nelif b:\n    x = 2\nelse:\n    x = 3\n")?
+    assert p.body.len == 1
+    assert match p.stmts[top_stmt(p, 0).to_u64()].kind {
+        .If { body, orelse, .. } => body.len == 1 && orelse.len == 1 && match p.stmts[p.blocks[orelse.start.to_u64()].to_u64()].kind {
+            .If { .. } => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+test "parse for with else and break" {
+    let p = parse_ok("for i in range(3):\n    if i == 1:\n        break\nelse:\n    pass\n")?
+    assert match p.stmts[top_stmt(p, 0).to_u64()].kind {
+        .For { body, orelse, .. } => body.len == 1 && orelse.len == 1
+        _ => false
+    }
+}
+
+test "parse calls and attributes" {
+    let p = parse_ok("print(obj.method(1, 2, key=3))")?
+    assert p.exprs.len() > 0
+}
+
+test "parse list dict set comprehensions" {
+    let _ = eval_free_parse("[x * 2 for x in range(10) if x % 2 == 0]")?
+    let _ = eval_free_parse("{k: v for k, v in items}")?
+    let _ = eval_free_parse("{x for x in xs}")?
+    let _ = eval_free_parse("(x for x in xs)")?
+}
+
+test "parse strings and fstrings" {
+    let p = parse_ok("a = 'x' 'y'\nb = f'hello {name!r:>10} world'\nc = b'ab\\x00'\n")?
+    assert p.body.len == 3
+}
+
+test "parse try except finally with raise" {
+    let p = parse_ok("try:\n    raise ValueError('x')\nexcept ValueError as e:\n    print(e)\nelse:\n    pass\nfinally:\n    done()\n")?
+    assert match p.stmts[top_stmt(p, 0).to_u64()].kind {
+        .Try { handlers, orelse, finalbody, .. } => handlers.len() == 1 && orelse.len == 1 && finalbody.len == 1
+        _ => false
+    }
+}
+
+test "parse lambda and conditional" {
+    let _ = eval_free_parse("f = lambda x, y=1: x + y")?
+    let _ = eval_free_parse("a = 1 if b else 2")?
+}
+
+test "parse class with inheritance and decorators" {
+    let p = parse_ok("@deco\nclass C(Base, metaclass=M):\n    def m(self):\n        return 1\n")?
+    assert match p.stmts[top_stmt(p, 0).to_u64()].kind {
+        .ClassDef { bases, body, decorators, .. } => bases.len() == 1 && body.len == 1 && decorators.len() == 1
+        _ => false
+    }
+}
+
+test "parse slices" {
+    let _ = eval_free_parse("x = a[1:2:3]\ny = a[:]\nz = a[::-1]\nw = a[1:2, 3]")?
+}
+
+test "parse with statement" {
+    let _ = eval_free_parse("with open('f') as fh, other() as o:\n    pass\n")?
+}
+
+test "parse tuple unpacking" {
+    let _ = eval_free_parse("a, b = b, a\n(x, (y, z)) = t\nfirst, *rest = seq\n")?
+}
+
+test "syntax error reports line" {
+    let cls: u32 = try {
+        let _p = parse_source("x = (1 +\n", "<t>")?
+        0
+    } catch {
+        e => e.cls
+    }
+    assert cls == CLS_SYNTAX_ERROR
+}
