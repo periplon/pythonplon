@@ -114,6 +114,9 @@ pub struct Vm {
     lists: Vec<Vec<Value>>
     tuples: Vec<Vec<Value>>
     dicts: Vec<Vec<(Value, Value)>>
+    dict_index: Vec<Map<u64, u32>>
+    dict_next: Vec<Vec<u32>>
+    dict_hashes: Vec<Vec<u64>>
     sets: Vec<Vec<Value>>
     funcs: Vec<FuncObj>
     bigs: Vec<BigInt>
@@ -157,6 +160,9 @@ pub fn vm_init(prog: Program) -> Vm {
         lists: Vec.new(),
         tuples: Vec.new(),
         dicts: Vec.new(),
+        dict_index: Vec.new(),
+        dict_next: Vec.new(),
+        dict_hashes: Vec.new(),
         sets: Vec.new(),
         funcs: Vec.new(),
         bigs: Vec.new(),
@@ -546,6 +552,9 @@ pub fn dict_view_dict_id(vm: Vm, inst_id: u32) -> Option<u32> {
 pub fn new_dict_empty(mut vm: Vm) -> Value {
     let id = vm.dicts.len().to_u32()
     vm.dicts.push(Vec.new())
+    vm.dict_index.push(Map.new())
+    vm.dict_next.push(Vec.new())
+    vm.dict_hashes.push(Vec.new())
     .Dict(id)
 }
 

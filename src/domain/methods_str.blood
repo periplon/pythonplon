@@ -589,7 +589,7 @@ fn split_impl(prog: Program, mut vm: Vm, s: str, args: Vec<Value>, kwargs: Vec<(
 
 fn find_from_byte(s: str, needle: str, from: u64) -> Option<u64> {
     let pos: u64 = s.find_from(needle, from) catch {
-        _ => return Option.None
+        NotFound { .. } => return Option.None
     }
     Option.Some(pos)
 }

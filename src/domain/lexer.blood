@@ -140,7 +140,7 @@ fn strip_underscores(raw: str) -> str {
     let out: str = ""
     for i in 0..raw.len() {
         let c = raw.byte(i)
-        if c != '_' { out.push_byte(c) }
+        if c != '_' { out.push_scalar(c.to_u32()) }
     }
     out
 }

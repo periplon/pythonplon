@@ -147,15 +147,15 @@ pub fn mul_checked(a: i64, b: i64) -> Option<i64> {
 
 pub fn py_len(prog: Program, mut vm: Vm, v: Value) -> u64 fails { PyErr } {
     match v {
-        .Str(id) => str_char_len(str_content(vm, id)),
-        .Bytes(id) => (vm.bytes_objs.get_cloned(id.to_u64()) ?? Vec.new()).len(),
+        .Str(id) => str_char_len(vm.strings[id.to_u64()]),
+        .Bytes(id) => vm.bytes_objs[id.to_u64()].len(),
         .List(id) => vm.lists[id.to_u64()].len(),
         .Tuple(id) => vm.tuples[id.to_u64()].len(),
         .Dict(id) => vm.dicts[id.to_u64()].len(),
         .Set(id) => vm.sets[id.to_u64()].len(),
         .Range(id) => range_len(vm.ranges[id.to_u64()]),
         .Instance(_) => {
-            if bytearray_id(vm, v) is .Some(bid) { return (vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()).len() }
+            if bytearray_id(vm, v) is .Some(bid) { return vm.bytes_objs[bid.to_u64()].len() }
             if frozenset_id(vm, v) is .Some(fsid) { return vm.sets[fsid.to_u64()].len() }
             if v is .Instance(iid) {
                 let vcls = vm.instances[iid.to_u64()].class
@@ -182,14 +182,14 @@ pub fn truthy(prog: Program, mut vm: Vm, v: Value) -> bool fails { PyErr } {
         .Big(_) => true,
         .Range(id) => range_len(vm.ranges[id.to_u64()]) > 0,
         .Float(x) => x != 0.0,
-        .Str(id) => str_content(vm, id).len() > 0,
-        .Bytes(id) => (vm.bytes_objs.get_cloned(id.to_u64()) ?? Vec.new()).len() > 0,
-        .List(id) => (vm.lists.get_cloned(id.to_u64()) ?? Vec.new()).len() > 0,
-        .Tuple(id) => (vm.tuples.get_cloned(id.to_u64()) ?? Vec.new()).len() > 0,
-        .Dict(id) => (vm.dicts.get_cloned(id.to_u64()) ?? Vec.new()).len() > 0,
-        .Set(id) => (vm.sets.get_cloned(id.to_u64()) ?? Vec.new()).len() > 0,
+        .Str(id) => vm.strings[id.to_u64()].len() > 0,
+        .Bytes(id) => vm.bytes_objs[id.to_u64()].len() > 0,
+        .List(id) => vm.lists[id.to_u64()].len() > 0,
+        .Tuple(id) => vm.tuples[id.to_u64()].len() > 0,
+        .Dict(id) => vm.dicts[id.to_u64()].len() > 0,
+        .Set(id) => vm.sets[id.to_u64()].len() > 0,
         .Instance(_) => {
-            if bytearray_id(vm, v) is .Some(bid) { return (vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()).len() > 0 }
+            if bytearray_id(vm, v) is .Some(bid) { return vm.bytes_objs[bid.to_u64()].len() > 0 }
             if frozenset_id(vm, v) is .Some(fsid) { return vm.sets[fsid.to_u64()].len() > 0 }
             if get_dunder(mut vm, v, "__bool__") is .Some(m) {
                 let r = call_value(prog, mut vm, m, [], [])?
@@ -449,8 +449,6 @@ fn set_subset_of(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool fails { PyEr
 }
 
 fn set_order(prog: Program, mut vm: Vm, x: u32, y: u32, opname: str) -> i32 fails { PyErr } {
-    let xn = vm.sets.get_cloned(x.to_u64()) ?? Vec.new()
-    let yn = vm.sets.get_cloned(y.to_u64()) ?? Vec.new()
     let xy = set_subset_of(prog, mut vm, x, y)?
     let yx = set_subset_of(prog, mut vm, y, x)?
     if xy && yx { return 0 }
@@ -1278,8 +1276,8 @@ pub fn py_hash(prog: Program, mut vm: Vm, v: Value) -> i64 fails { PyErr } {
             if b.limbs.len() == 0 { 0 } else { b.limbs[0].to_i64() }
         }
         .Float(x) => if x == 0.0 { 0 } else { x.to_i64() },
-        .Str(id) => fnv1a_str(str_content(vm, id)),
-        .Bytes(id) => fnv1a_bytes(vm.bytes_objs.get_cloned(id.to_u64()) ?? Vec.new()),
+        .Str(id) => fnv1a_str(vm.strings[id.to_u64()]),
+        .Bytes(id) => fnv1a_bytes_ref(vm.bytes_objs[id.to_u64()]),
         .Tuple(id) => {
             let items = vm.tuples.get_cloned(id.to_u64()) ?? Vec.new()
             let h: u64 = 0x345678
@@ -1317,6 +1315,14 @@ fn fnv1a_str(s: str) -> i64 {
     let h: u64 = 0xcbf29ce484222325
     for i in 0..s.len() {
         h = (h ^ s.byte(i).to_u64()).wrapping_mul(0x100000001b3)
+    }
+    h.to_i64()
+}
+
+fn fnv1a_bytes_ref(bs: Vec<u8>) -> i64 {
+    let h: u64 = 0xcbf29ce484222325
+    for b in bs {
+        h = (h ^ b.to_u64()).wrapping_mul(0x100000001b3)
     }
     h.to_i64()
 }

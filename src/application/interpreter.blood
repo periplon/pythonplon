@@ -1,5 +1,7 @@
 /// Application use case: parse and execute Python source, returning captured
-/// standard streams and the process exit status. No host services are needed.
+/// standard streams and the process exit status. No host services are needed,
+/// so other Blood programs can embed the interpreter by calling these
+/// functions directly (see docs/EMBEDDING.md).
 namespace pythonplon.app
 
 pub struct Outcome {
@@ -8,8 +10,36 @@ pub struct Outcome {
     exit_code: u8 = 0
 }
 
+/// A host value that can be passed into or read back out of the interpreter.
+/// Only the four scalar types are bridged; richer values stay inside Python.
+pub enum Binding {
+    Str { value: str }
+    Int { value: i64 }
+    Float { value: f64 }
+    Bool { value: bool }
+}
+
+/// Result of an embedded execution: the captured streams/exit status plus the
+/// final module global variables that have scalar types.
+pub struct EmbeddedOutcome {
+    outcome: Outcome
+    globals: Vec<(str, Binding)>
+}
+
 /// Executes `source` under `filename` with the given `argv` (sys.argv).
 pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome {
+    run_with_bindings(source, filename, argv, Vec.new()).outcome
+}
+
+/// Convenience entry point for tests.
+pub fn run_string(source: str) -> Outcome {
+    run_source(source, "<string>", ["<string>"])
+}
+
+/// Executes `source` with host-provided globals (`bindings`) injected into the
+/// module namespace before the first statement runs, and returns the captured
+/// outcome together with scalar module globals read after execution.
+pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome {
     let prog: pythonplon.domain.Program = pythonplon.domain.parse_source(source, filename) catch {
         e => {
             let text: str = ""
@@ -17,28 +47,79 @@ pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome {
                 text.push("  File \"${filename}\", line ${e.line}\n")
             }
             text.push("SyntaxError: ${e.msg}\n")
-            return Outcome { stdout: "", stderr: text, exit_code: 1 }
+            return EmbeddedOutcome { outcome: Outcome { stdout: "", stderr: text, exit_code: 1 }, globals: Vec.new() }
         }
     }
     let vm = pythonplon.domain.vm_init(prog)
     vm.argv = argv.clone()
-    let flow = pythonplon.domain.exec_program(prog, mut vm) catch {
+    let dunder_name = pythonplon.domain.vm_intern(mut vm, "__name__")
+    let main_name = pythonplon.domain.new_str(mut vm, "__main__")
+    pythonplon.domain.env_define(mut vm, 0, dunder_name, main_name)
+    let dunder_file = pythonplon.domain.vm_intern(mut vm, "__file__")
+    let file_val = pythonplon.domain.new_str(mut vm, filename)
+    pythonplon.domain.env_define(mut vm, 0, dunder_file, file_val)
+    for entry in bindings {
+        let value = binding_to_value(mut vm, entry.1)
+        let sym = pythonplon.domain.vm_intern(mut vm, entry.0)
+        pythonplon.domain.env_define(mut vm, 0, sym, value)
+    }
+    let exec_result: u8 = try {
+        let _flow = pythonplon.domain.exec_program(prog, mut vm)?
+        0
+    } catch {
         e => {
             let code = uncaught_exit_code(mut vm, e)
             let text = format_uncaught(mut vm, e)
             let combined: str = ""
             combined.push(vm.err_out)
             combined.push(text)
-            return Outcome { stdout: vm.out, stderr: combined, exit_code: code }
+            let gs = extract_globals(vm)
+            return EmbeddedOutcome {
+                outcome: Outcome { stdout: vm.out, stderr: combined, exit_code: code },
+                globals: gs,
+            }
         }
     }
-    let _ = flow
-    Outcome { stdout: vm.out, stderr: vm.err_out, exit_code: 0 }
+    let _ = exec_result
+    let gs2 = extract_globals(vm)
+    EmbeddedOutcome {
+        outcome: Outcome { stdout: vm.out, stderr: vm.err_out, exit_code: 0 },
+        globals: gs2,
+    }
 }
 
-/// Convenience entry point for tests.
-pub fn run_string(source: str) -> Outcome {
-    run_source(source, "<string>", ["<string>"])
+/// Convenience wrapper for embedded use with no argv beyond the filename.
+pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome {
+    run_with_bindings(source, "<embedded>", ["<embedded>"], bindings)
+}
+
+fn binding_to_value(mut vm: pythonplon.domain.Vm, b: Binding) -> pythonplon.domain.Value {
+    match b {
+        .Str { value } => pythonplon.domain.new_str(mut vm, value),
+        .Int { value } => .Int(value),
+        .Float { value } => .Float(value),
+        .Bool { value } => .Bool(value),
+    }
+}
+
+fn extract_globals(vm: pythonplon.domain.Vm) -> Vec<(str, Binding)> {
+    let out: Vec<(str, Binding)> = Vec.new()
+    let vars = vm.envs[0].vars.clone()
+    for pair in vars {
+        let name = pythonplon.domain.sym_name(vm, pair.0)
+        let v = pair.1
+        if v is .Int(n) {
+            out.push((name, Binding.Int { value: n }))
+        } else if v is .Bool(bb) {
+            out.push((name, Binding.Bool { value: bb }))
+        } else if v is .Float(x) {
+            out.push((name, Binding.Float { value: x }))
+        } else if v is .Str(sid) {
+            let s = pythonplon.domain.str_content(vm, sid)
+            out.push((name, Binding.Str { value: s }))
+        }
+    }
+    out
 }
 
 fn format_uncaught(mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> str {
@@ -57,7 +138,7 @@ fn format_uncaught(mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> 
 }
 
 fn uncaught_exit_code(mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> u8 {
-    if pythonplon.domain.is_subclass(vm, e.cls, pythonplon.domain.CLS_SYSTEM_EXIT) catch { _ => false } {
+    if pythonplon.domain.is_subclass(vm, e.cls, pythonplon.domain.CLS_SYSTEM_EXIT) catch { pythonplon.domain.PyErr { .. } => false } {
         let inst = pythonplon.domain.materialize_err(mut vm, e)
         let args = pythonplon.domain.get_exc_args(vm, inst)
         if args.len() > 0 {

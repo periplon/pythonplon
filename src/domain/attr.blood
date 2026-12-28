@@ -23,41 +23,87 @@ pub fn ensure_hashable(vm: Vm, v: Value) -> () fails { PyErr } {
 
 pub fn dict_find(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<u64> fails { PyErr } {
     ensure_hashable(vm, key)?
-    let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
-    for i in 0..entries.len() {
-        if py_eq(prog, mut vm, entries[i].0, key)? { return .Some(i) }
+    let h = py_hash(prog, mut vm, key)?.to_u64()
+    let head = vm.dict_index[did.to_u64()].get_cloned(h)
+    match head {
+        .Some(h0) => {
+            let mut_idx = h0
+            while mut_idx != std.u32.MAX {
+                let k = vm.dicts[did.to_u64()][mut_idx.to_u64()].0
+                if py_eq(prog, mut vm, k, key)? { return .Some(mut_idx.to_u64()) }
+                mut_idx = vm.dict_next[did.to_u64()][mut_idx.to_u64()]
+            }
+            .None
+        }
+        .None => .None,
     }
-    .None
 }
 
 pub fn dict_get_with_key(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<Value> fails { PyErr } {
     let idx = dict_find(prog, mut vm, did, key)?
-    let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
     match idx {
-        .Some(i) => if i < entries.len() { .Some(entries[i].1) } else { .None }
+        .Some(i) => if i < vm.dicts[did.to_u64()].len() { .Some(vm.dicts[did.to_u64()][i].1) } else { .None }
         .None => .None
     }
 }
 
 pub fn dict_set(prog: Program, mut vm: Vm, did: u32, key: Value, val: Value) -> () fails { PyErr } {
-    let idx = dict_find(prog, mut vm, did, key)?
-    if idx is .Some(i) {
-        vm.dicts[did.to_u64()][i] = (key, val)
-    } else {
-        vm.dicts[did.to_u64()].push((key, val))
+    ensure_hashable(vm, key)?
+    let h = py_hash(prog, mut vm, key)?.to_u64()
+    let head = vm.dict_index[did.to_u64()].get_cloned(h)
+    match head {
+        .Some(h0) => {
+            let mut_idx = h0
+            while mut_idx != std.u32.MAX {
+                let k = vm.dicts[did.to_u64()][mut_idx.to_u64()].0
+                if py_eq(prog, mut vm, k, key)? {
+                    vm.dicts[did.to_u64()][mut_idx.to_u64()] = (key, val)
+                    return
+                }
+                mut_idx = vm.dict_next[did.to_u64()][mut_idx.to_u64()]
+            }
+        }
+        .None => {}
     }
+    let new_idx = vm.dicts[did.to_u64()].len().to_u32()
+    vm.dicts[did.to_u64()].push((key, val))
+    vm.dict_hashes[did.to_u64()].push(h)
+    let prev_head = vm.dict_index[did.to_u64()].get_cloned(h) ?? std.u32.MAX
+    vm.dict_next[did.to_u64()].push(prev_head)
+    vm.dict_index[did.to_u64()].insert(h, new_idx)
+}
+
+fn dict_rebuild_index(mut vm: Vm, did: u32) {
+    let n = vm.dicts[did.to_u64()].len()
+    let hashes = vm.dict_hashes.get_cloned(did.to_u64()) ?? Vec.new()
+    let mut_next: Vec<u32> = Vec.filled(n, std.u32.MAX)
+    let mut_index: Map<u64, u32> = Map.new()
+    for i in 0..n {
+        let h = hashes[i]
+        let prev = mut_index.get_cloned(h) ?? std.u32.MAX
+        mut_next[i] = prev
+        mut_index.insert(h, i.to_u32())
+    }
+    vm.dict_next[did.to_u64()] = mut_next
+    vm.dict_index[did.to_u64()] = mut_index
 }
 
 pub fn dict_delete(prog: Program, mut vm: Vm, did: u32, key: Value) -> bool fails { PyErr } {
-    ensure_hashable(vm, key)?
     let idx = dict_find(prog, mut vm, did, key)?
     if idx is .Some(i) {
         let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
+        let hashes = vm.dict_hashes.get_cloned(did.to_u64()) ?? Vec.new()
         let rebuilt: Vec<(Value, Value)> = Vec.new()
+        let new_hashes: Vec<u64> = Vec.new()
         for k in 0..entries.len() {
-            if k != i { rebuilt.push(entries[k]) }
+            if k != i {
+                rebuilt.push(entries[k])
+                new_hashes.push(hashes[k])
+            }
         }
         vm.dicts[did.to_u64()] = rebuilt
+        vm.dict_hashes[did.to_u64()] = new_hashes
+        dict_rebuild_index(mut vm, did)
         true
     } else {
         false
@@ -66,9 +112,10 @@ pub fn dict_delete(prog: Program, mut vm: Vm, did: u32, key: Value) -> bool fail
 
 pub fn set_index(prog: Program, mut vm: Vm, sid: u32, item: Value) -> Option<u64> fails { PyErr } {
     ensure_hashable(vm, item)?
-    let items = vm.sets.get_cloned(sid.to_u64()) ?? Vec.new()
-    for i in 0..items.len() {
-        if py_eq(prog, mut vm, items[i], item)? { return .Some(i) }
+    let n = vm.sets[sid.to_u64()].len()
+    for i in 0..n {
+        let x = vm.sets[sid.to_u64()][i]
+        if py_eq(prog, mut vm, x, item)? { return .Some(i) }
     }
     .None
 }
@@ -132,6 +179,53 @@ pub fn mro_best(vm: Vm, cls: u32) -> Vec<u32> {
         }
     }
     result
+}
+
+/// Finds an attribute declared directly on `cls` (no MRO allocation).
+pub fn lookup_own_class_attr_sym(vm: Vm, cls: u32, sym: u32) -> Option<Value> {
+    if cls.to_u64() >= vm.classes.len() { return .None }
+    let n = vm.classes[cls.to_u64()].attrs.len()
+    for i in 0..n {
+        if vm.classes[cls.to_u64()].attrs[i].0 == sym { return .Some(vm.classes[cls.to_u64()].attrs[i].1) }
+    }
+    .None
+}
+
+pub fn lookup_own_class_attr_name(vm: Vm, cls: u32, name: str) -> Option<Value> {
+    if cls.to_u64() >= vm.classes.len() { return .None }
+    let n = vm.classes[cls.to_u64()].attrs.len()
+    for i in 0..n {
+        if sym_name(vm, vm.classes[cls.to_u64()].attrs[i].0) == name { return .Some(vm.classes[cls.to_u64()].attrs[i].1) }
+    }
+    .None
+}
+
+/// Fast path for common single-inheritance hierarchies: check the class itself,
+/// then fall back to full MRO lookup only when bases exist beyond `object`.
+pub fn lookup_attr_fast_name(vm: Vm, cls: u32, name: str) -> Option<Value> {
+    match lookup_own_class_attr_name(vm, cls, name) {
+        .Some(v) => .Some(v),
+        .None => {
+            if cls.to_u64() >= vm.classes.len() { return .None }
+            let bases = vm.classes[cls.to_u64()].bases.clone()
+            if bases.len() == 0 { return .None }
+            if bases.len() == 1 && bases[0] == CLS_OBJECT { return .None }
+            lookup_class_attr(vm, cls, name)
+        }
+    }
+}
+
+pub fn lookup_attr_fast_sym(vm: Vm, cls: u32, sym: u32) -> Option<Value> {
+    match lookup_own_class_attr_sym(vm, cls, sym) {
+        .Some(v) => .Some(v),
+        .None => {
+            if cls.to_u64() >= vm.classes.len() { return .None }
+            let bases = vm.classes[cls.to_u64()].bases.clone()
+            if bases.len() == 0 { return .None }
+            if bases.len() == 1 && bases[0] == CLS_OBJECT { return .None }
+            lookup_class_attr_sym(vm, cls, sym)
+        }
+    }
 }
 
 pub fn lookup_class_attr(vm: Vm, cls: u32, name: str) -> Option<Value> {
@@ -201,30 +295,16 @@ fn unbound_builtin_method(cid: u32, name: str) -> Option<BuiltinId> {
     Option.None
 }
 
-pub fn attrs_to_dict_pub(mut vm: Vm, attrs: Vec<(u32, Value)>) -> Value {
-    attrs_to_dict(mut vm, attrs)
-}
-
-fn attrs_to_dict(mut vm: Vm, attrs: Vec<(u32, Value)>) -> Value {
+pub fn attrs_to_dict_pub(prog: Program, mut vm: Vm, attrs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let d = new_dict_empty(mut vm)
     if d is .Dict(did) {
         for pair in attrs {
             let nm = sym_name(vm, pair.0)
             let k = new_str(mut vm, nm)
-            // dict_set needs prog; inline insertion since keys are unique symbols
-            let found = dict_find_noprog(vm, did, k)
-            if found is .Some(i) { vm.dicts[did.to_u64()][i] = (k, pair.1) } else { vm.dicts[did.to_u64()].push((k, pair.1)) }
+            dict_set(prog, mut vm, did, k, pair.1)?
         }
     }
     d
-}
-
-fn dict_find_noprog(vm: Vm, did: u32, key: Value) -> Option<u64> {
-    let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
-    for i in 0..entries.len() {
-        if values_identical(entries[i].0, key) { return .Some(i) }
-    }
-    Option.None
 }
 
 pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value fails { PyErr } {
@@ -234,15 +314,18 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
     }
     match obj {
         .Instance(id) => {
-            let own = vm.instances[id.to_u64()].attrs.clone()
             if name == "__dict__" {
-                return attrs_to_dict(mut vm, own)
+                let own = vm.instances[id.to_u64()].attrs.clone()
+                return attrs_to_dict_pub(prog, mut vm, own)?
             }
-            for pair in own {
-                if pair.0 == name_sym { return pair.1 }
+            let nown = vm.instances[id.to_u64()].attrs.len()
+            for i in 0..nown {
+                if vm.instances[id.to_u64()].attrs[i].0 == name_sym {
+                    return vm.instances[id.to_u64()].attrs[i].1
+                }
             }
             let cls = vm.instances[id.to_u64()].class
-            if lookup_class_attr(vm, cls, name) is .Some(v) {
+            if lookup_attr_fast_sym(vm, cls, name_sym) is .Some(v) {
                 if v is .Instance(did) {
                     let dcls = vm.instances[did.to_u64()].class
                     if dcls == CLS_CLASSMETHOD {
@@ -322,7 +405,7 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
         .Class(cid) => {
             if name == "__dict__" {
                 let attrs = vm.classes[cid.to_u64()].attrs.clone()
-                return attrs_to_dict(mut vm, attrs)
+                return attrs_to_dict_pub(prog, mut vm, attrs)?
             }
             if name == "__name__" { return new_str(mut vm, class_name(vm, cid)) }
             if name == "__doc__" {
@@ -344,7 +427,7 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
                 for c in mro { vals.push(.Class(c)) }
                 return new_tuple(mut vm, move vals)
             }
-            if lookup_class_attr_sym(vm, cid, name_sym) is .Some(v) {
+            if lookup_attr_fast_sym(vm, cid, name_sym) is .Some(v) {
                 if v is .Instance(did) {
                     let dcls = vm.instances[did.to_u64()].class
                     if dcls == CLS_CLASSMETHOD {
@@ -399,7 +482,7 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
         .Module(id) => {
             let attrs = vm.modules[id.to_u64()].attrs.clone()
             if name == "__dict__" {
-                return attrs_to_dict(mut vm, attrs)
+                return attrs_to_dict_pub(prog, mut vm, attrs)?
             }
             for pair in attrs {
                 if pair.0 == name_sym { return pair.1 }
@@ -410,7 +493,7 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
         .Func(id) => {
             let fattrs = vm.funcs[id.to_u64()].attrs.clone()
             if name == "__dict__" {
-                return attrs_to_dict(mut vm, fattrs)
+                return attrs_to_dict_pub(prog, mut vm, fattrs)?
             }
             for pair in fattrs {
                 if pair.0 == name_sym { return pair.1 }
@@ -521,7 +604,7 @@ pub fn set_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32, val: Value
     match obj {
         .Instance(id) => {
             let cls = vm.instances[id.to_u64()].class
-            if lookup_class_attr_sym(vm, cls, name_sym) is .Some(cv) {
+            if lookup_attr_fast_sym(vm, cls, name_sym) is .Some(cv) {
                 if cv is .Instance(pid) {
                     let pcls = vm.instances[pid.to_u64()].class
                     if pcls == CLS_PROPERTY {
@@ -574,7 +657,7 @@ pub fn del_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> () fail
     match obj {
         .Instance(id) => {
             let icls = vm.instances[id.to_u64()].class
-            if lookup_class_attr_sym(vm, icls, name_sym) is .Some(cv) {
+            if lookup_attr_fast_sym(vm, icls, name_sym) is .Some(cv) {
                 if cv is .Instance(pid) {
                     let pcls = vm.instances[pid.to_u64()].class
                     if pcls == CLS_PROPERTY {

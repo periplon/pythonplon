@@ -1,0 +1,39 @@
+/// Example: embedding pythonplon inside a native Blood application.
+///
+/// Run with: `blood run pythonplon.examples.embed_demo.main`
+namespace pythonplon.examples.embed_demo
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let bindings: Vec<(str, pythonplon.app.Binding)> = [
+        ("tax_rate", pythonplon.app.Binding.Float { value: 0.2 }),
+        ("label", pythonplon.app.Binding.Str { value: "Total" }),
+    ]
+    let source = """
+price = 100
+total = price * (1 + tax_rate)
+print(f"{label}: {total:.2f}")
+last_total = total
+"""
+    let r = pythonplon.app.run_embedded(source, bindings)
+    if r.outcome.stdout.len() > 0 { std.sys.Stdio.write_out(r.outcome.stdout)? }
+    if r.outcome.stderr.len() > 0 { std.sys.Stdio.write_out(r.outcome.stderr)? }
+    // Read a scalar back out of the Python namespace.
+    for pair in r.globals {
+        if pair.0 == "last_total" {
+            match pair.1 {
+                .Float { value } => {
+                    if value == 120.0 { std.sys.Stdio.write_out("host saw last_total == 120.0\n")? }
+                }
+                _ => {}
+            }
+        }
+    }
+    r.outcome.exit_code
+}
+
+test "embedded demo outcome" {
+    let bindings: Vec<(str, pythonplon.app.Binding)> = [("tax_rate", pythonplon.app.Binding.Float { value: 0.2 }), ("label", pythonplon.app.Binding.Str { value: "Total" })]
+    let r = pythonplon.app.run_embedded("print(label, tax_rate * 2)\n", bindings)
+    assert r.outcome.exit_code == 0
+    assert r.outcome.stdout == "Total 0.4\n"
+}

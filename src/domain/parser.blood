@@ -1490,7 +1490,6 @@ fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32) 
                     conv = raw_text.byte(conv_pos + 1)
                 }
                 // Debug syntax `f"{expr=}"`: emit the source text up to '=' and use repr.
-                let has_debug = false
                 let trim_end = expr_end
                 let probe = trim_end
                 let probing = true
@@ -1502,7 +1501,6 @@ fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32) 
                     let eq_pos = probe - 1
                     let prev_ok = eq_pos == expr_start || !(raw_text.byte(eq_pos - 1) == '=' || raw_text.byte(eq_pos - 1) == '!' || raw_text.byte(eq_pos - 1) == '<' || raw_text.byte(eq_pos - 1) == '>')
                     if prev_ok {
-                        has_debug = true
                         let dbg_text = slice_owned(raw_text, expr_start, eq_pos + 1)
                         let dpid = pool_str(mut prog, dbg_text)
                         parts.push(FPart.Lit(dpid))

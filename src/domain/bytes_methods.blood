@@ -662,7 +662,7 @@ pub fn bytes_decode_impl(mut vm: Vm, args: Vec<Value>) -> Value fails { PyErr } 
             let t = std.text.from_utf8_slice(bs)?
             Option.Some(t)
         } catch {
-            _ => Option.None
+            std.Malformed { .. } => Option.None
         }
         match ok {
             .Some(t) => return new_str(mut vm, t),

@@ -31,7 +31,6 @@ pub fn exec_program(prog: Program, mut vm: Vm) -> Flow fails { PyErr } {
 }
 
 fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow fails { PyErr } {
-    let line = prog.stmts[sid.to_u64()].line
     match prog.stmts[sid.to_u64()].kind {
         .Expr(e) => {
             let _ = eval_expr(prog, mut vm, env, e)?
@@ -402,7 +401,7 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
         let bvals: Vec<Value> = Vec.new()
         for b in raw_bases { bvals.push(.Class(b)) }
         let bases_t = new_tuple(mut vm, move bvals)
-        let ns = attrs_to_dict_pub(mut vm, attrs)
+        let ns = attrs_to_dict_pub(prog, mut vm, attrs)?
         let margs: Vec<Value> = [name_val, bases_t, ns]
         let made = call_class(prog, mut vm, mut_meta, move margs, Vec.new())?
         let final2 = apply_decorators(prog, mut vm, decorators, env, made)?

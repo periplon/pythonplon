@@ -32,7 +32,10 @@ Dependencies point **inward** only:
 
 - `domain/` uses no `std.sys` service and performs no I/O. Every function is pure with respect to
   the outside world: output is captured in a `Bytes` buffer, errors are values (`PyErr`).
-- `application/` depends on `domain/` and defines the single use case `run_source`.
+- `application/` depends on `domain/` and exposes the pure embedding API (`Outcome`, `Binding`,
+  `run_source`, `run_string`, `run_embedded`, `run_with_bindings`). Nothing in `domain/` or
+  `application/` requires a Blood host service, so other Blood applications can embed the
+  interpreter directly (see `docs/EMBEDDING.md`).
 - `ports/` contains narrow traits (`SourceLoader`) that the outside world implements.
 - `adapters/` is the only place that touches `std.sys.{Fs, Stdio, Env}` and process exit codes.
 
@@ -46,14 +49,17 @@ Dependencies point **inward** only:
 | `domain/lexer.blood` | Python tokenizer: indentation, literals, operators, comments, line joins |
 | `domain/ast.blood` | arena node definitions (`Program`, `Expr`, `Stmt`, operator enums) |
 | `domain/parser.blood` | recursive-descent statements + Pratt expressions |
-| `domain/vm.blood` | heap arenas (`Vm`): strings, lists, tuples, dicts, sets, funcs, classes, instances, envs |
-| `domain/ops.blood` | Python semantics for arithmetic, comparison, indexing, slicing |
-| `domain/format.blood` | `repr`, `str`, float formatting (shortest round-trip) |
-| `domain/eval.blood` | evaluator: `exec_block` / `eval_expr`, control flow as `Flow` values |
-| `domain/builtins.blood` | builtin functions and exception hierarchy registration |
-| `domain/methods/*.blood` | builtin methods per receiver type (str, list, dict, set, tuple, int, object) |
-| `domain/iter.blood` | iteration protocol: `iter`/`next`, ranges, dict views, iterators |
-| `domain/modules/*.blood` | pure stdlib modules exposed as Python modules (`math`, `sys`) |
+| `domain/vm.blood` | heap arenas (`Vm`): strings, bytes, lists, tuples, dicts (+ hash index), sets, bigints, funcs, classes, instances, envs, supers, iterators |
+| `domain/bigint.blood` | arbitrary-precision signed integers (limbs, add/sub/mul, floor divmod, pow, shifts, bit ops, isqrt, conversions) |
+| `domain/ops.blood` | Python semantics for arithmetic (with bigint promotion), comparison, truthiness, membership, hashing |
+| `domain/attr.blood` | attribute/descriptor protocol, `super`, class MRO lookup, subscript/slice get/set/del, dict/set storage |
+| `domain/format.blood` | `repr`, `str`, float shortest round-trip, format-spec mini-language, `str.format`, `%` formatting |
+| `domain/eval.blood` | evaluator: `exec_block` / `eval_expr`, control flow as `Flow` values, locals analysis, exception chaining |
+| `domain/call.blood` | function/class invocation, argument binding, metaclass protocol, `__new__`/`__init__`, decorators |
+| `domain/builtins.blood` | builtin functions, class constructors, math builtins, exception hierarchy registration |
+| `domain/methods*.blood` | builtin methods per receiver type (`str`, `list`/`tuple`/`dict`/`set`/`int`/`float`, `bytes`/`bytearray`) and method tables |
+| `domain/iter.blood` | iteration protocol: `iter`/`next`, ranges, dict views, lazy `map`/`filter`/`zip`/`enumerate`, iterators |
+| `domain/modules.blood` | pure built-in modules exposed as Python modules (`math`, `sys`) |
 
 ## Key design decisions
 

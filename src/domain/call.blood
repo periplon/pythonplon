@@ -56,13 +56,17 @@ pub fn make_lambda(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Valu
 pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let name = vm.funcs[fid.to_u64()].name.clone()
     let params = vm.funcs[fid.to_u64()].params.clone()
-    let defaults = vm.funcs[fid.to_u64()].defaults.clone()
+    let ndefaults = vm.funcs[fid.to_u64()].defaults.len()
+    let defaults: Vec<Value> = if ndefaults > 0 { vm.funcs[fid.to_u64()].defaults.clone() } else { Vec.new() }
     let body = vm.funcs[fid.to_u64()].body
     let expr_body = vm.funcs[fid.to_u64()].expr_body
     let closure_env = vm.funcs[fid.to_u64()].closure_env
     let env = new_env(mut vm, closure_env, .Function)
-    let local_syms = vm.funcs[fid.to_u64()].locals.clone()
-    for sym in local_syms { env_define(mut vm, env, sym, Value.Unbound) }
+    let nlocals = vm.funcs[fid.to_u64()].locals.len()
+    if nlocals > 0 {
+        let local_syms = vm.funcs[fid.to_u64()].locals.clone()
+        for sym in local_syms { env_define(mut vm, env, sym, Value.Unbound) }
+    }
     let prev_env = vm.cur_env
     let prev_func = vm.cur_func
     let prev_owner = vm.cur_owner
@@ -225,7 +229,7 @@ pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value
     let cname = class_name(vm, cid)
     let is_exc = is_subclass(vm, cid, CLS_BASE_EXCEPTION)?
     let mut_inst = new_instance(mut vm, cid)
-    if lookup_class_attr(vm, cid, "__new__") is .Some(nf) {
+    if lookup_attr_fast_name(vm, cid, "__new__") is .Some(nf) {
         let new_args: Vec<Value> = Vec.new()
         new_args.push(.Class(cid))
         for a in args { new_args.push(a) }
@@ -244,7 +248,7 @@ pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value
         mut_inst = made
     }
     let inst = mut_inst
-    if lookup_class_attr(vm, cid, "__init__") is .Some(f) {
+    if lookup_attr_fast_name(vm, cid, "__init__") is .Some(f) {
         let m = bind_if_method(mut vm, f, inst)
         let r = call_value(prog, mut vm, m, move args, move kwargs) catch {
             e => {

@@ -319,6 +319,9 @@ fn dict_method(prog: Program, mut vm: Vm, b: BuiltinId, did: u32, args: Vec<Valu
         }
     } else if b is .DictClear {
         vm.dicts[did.to_u64()].truncate(0)
+        vm.dict_hashes[did.to_u64()].truncate(0)
+        vm.dict_next[did.to_u64()].truncate(0)
+        vm.dict_index[did.to_u64()].clear()
         .None
     } else if b is .DictCopy {
         let d = new_dict_empty(mut vm)

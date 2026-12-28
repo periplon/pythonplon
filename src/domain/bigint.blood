@@ -526,12 +526,12 @@ pub fn big_mag_base(a: BigInt, base: u32, upper: bool) -> str {
         let mut_d = mut_val
         if mut_d < 10 {
             let code_zero: u8 = '0'
-            out.push_byte((code_zero.to_u32() + mut_d).to_u8())
+            out.push_scalar(code_zero.to_u32() + mut_d)
         } else {
             let code_upper: u8 = 'A'
             let code_lower: u8 = 'a'
             let base_code: u32 = if upper { code_upper.to_u32() } else { code_lower.to_u32() }
-            out.push_byte((base_code + mut_d - 10).to_u8())
+            out.push_scalar(base_code + mut_d - 10)
         }
         mut_i -= 1
     }
