@@ -111,7 +111,7 @@ pub fn vm_thread_checkpoint(prog: Program, mut vm: Vm) needs { std.sys.Fs, std.s
 
 fn sym_allowed(syms: Vec<u32>, sym: u32, vm: Vm) -> bool {
     for s in syms { if s == sym { return true } }
-    if vm.builtin_vars.contains(sym) {
+    if builtin_vars_has(vm, sym) {
         let nm = sym_name(vm, sym)
         if nm == "open" || nm == "input" || nm == "eval" || nm == "exec" || nm == "compile" || nm == "__import__" || nm == "globals" || nm == "locals" || nm == "breakpoint" || nm == "exit" || nm == "help" {
             return false
@@ -258,7 +258,7 @@ fn ext_expr(prog: Program, vm: Vm, eid: u32) -> bool {
         .Call { func, args } => {
             let ok_fn = match prog.exprs[func.to_u64()].kind {
                 .Name(sym) => {
-                    vm.builtin_vars.contains(sym) && sym_name(vm, sym) != "open" && sym_name(vm, sym) != "input" && sym_name(vm, sym) != "eval" && sym_name(vm, sym) != "exec" && sym_name(vm, sym) != "compile" && sym_name(vm, sym) != "__import__" && sym_name(vm, sym) != "globals" && sym_name(vm, sym) != "locals" && sym_name(vm, sym) != "breakpoint" && sym_name(vm, sym) != "exit"
+                    builtin_vars_has(vm, sym) && sym_name(vm, sym) != "open" && sym_name(vm, sym) != "input" && sym_name(vm, sym) != "eval" && sym_name(vm, sym) != "exec" && sym_name(vm, sym) != "compile" && sym_name(vm, sym) != "__import__" && sym_name(vm, sym) != "globals" && sym_name(vm, sym) != "locals" && sym_name(vm, sym) != "breakpoint" && sym_name(vm, sym) != "exit"
                 }
                 .Attr { obj, name } => {
                     let mn = sym_name(vm, name)

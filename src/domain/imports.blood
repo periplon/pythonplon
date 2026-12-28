@@ -104,5 +104,54 @@ pub fn shim_has_dynamic(src: str) -> bool {
     if src.contains("__import__") { return true }
     if src.contains("importlib") { return true }
     if src.contains("import_module") { return true }
+    if src.contains("exec(") { return true }
+    if src.contains("eval(") { return true }
+    if src.contains("compile(") { return true }
     false
+}
+
+pub fn has_any_import(prog: Program, block: Block) -> bool {
+    for i in 0..block.len.to_u64() {
+        let sid = prog.blocks[block.start.to_u64() + i]
+        if stmt_has_import(prog, sid) { return true }
+    }
+    false
+}
+
+fn stmt_has_import(prog: Program, sid: u32) -> bool {
+    match prog.stmts[sid.to_u64()].kind {
+        .Import { .. } | .ImportFrom { .. } => true,
+        .If { body, orelse, .. } => has_any_import(prog, body) || has_any_import(prog, orelse),
+        .While { body, orelse, .. } => has_any_import(prog, body) || has_any_import(prog, orelse),
+        .For { body, orelse, .. } => has_any_import(prog, body) || has_any_import(prog, orelse),
+        .AsyncFor { body, orelse, .. } => has_any_import(prog, body) || has_any_import(prog, orelse),
+        .Try { body, handler_blocks, orelse, finalbody, .. } => {
+            if has_any_import(prog, body) { return true }
+            for hb in handler_blocks { if has_any_import(prog, hb) { return true } }
+            has_any_import(prog, orelse) || has_any_import(prog, finalbody)
+        }
+        .With { body, .. } => has_any_import(prog, body),
+        .AsyncWith { body, .. } => has_any_import(prog, body),
+        .FuncDef { body, .. } => has_any_import(prog, body),
+        .ClassDef { body, .. } => has_any_import(prog, body),
+        _ => false,
+    }
+}
+
+pub fn register_shim_module(mut prog: Program, name: str) {
+    if program_has_module(prog, name) { return () }
+    let shims = pythonplon.domain.shim_sources()
+    for sh in shims {
+        if sh.0 == name {
+            let parsed: Option<Block> = try {
+                .Some(parse_into(mut prog, sh.2, "<shim:${sh.0}>")?)
+            } catch {
+                _ => .None
+            }
+            if parsed is .Some(body) {
+                let _ = program_add_module(mut prog, sh.0, "<shim:${sh.0}>", sh.1, body)
+            }
+            return ()
+        }
+    }
 }

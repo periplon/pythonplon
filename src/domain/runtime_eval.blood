@@ -93,7 +93,7 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
         }
         if mut_val is .None {
             let vsym2 = vm_intern(mut vm, nm.clone())
-            if vm.builtin_vars.get_cloned(vsym2) is .Some(bv) { mut_val = .Some(bv) }
+            if builtin_vars_get(vm, vsym2) is .Some(bv) { mut_val = .Some(bv) }
         }
         if mut_val is .Some(v) { env_define(mut vm, env, i.to_u32(), v) }
     }

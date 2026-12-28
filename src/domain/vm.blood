@@ -165,7 +165,7 @@ pub struct Vm {
     err_out: str
     symbols: Vec<str>
     sym_map: Map<str, u32>
-    builtin_vars: Map<u32, Value>
+    builtin_vars: Vec<Option<Value>>
     const_strings: Vec<Value>
     const_bytes: Vec<Value>
     depth: u32
@@ -203,8 +203,8 @@ pub struct Vm {
 
 // ---- construction --------------------------------------------------------
 
-fn make_class(name: str, bases: Vec<u32>, builtin: bool) -> ClassObj {
-    ClassObj { name: name.clone(), bases: bases.clone(), attrs: Vec.new(), builtin, doc: Option.None, metaclass: CLS_TYPE, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false }
+fn make_class(move name: str, move bases: Vec<u32>, builtin: bool) -> ClassObj {
+    ClassObj { name, bases, attrs: Vec.new(), builtin, doc: Option.None, metaclass: CLS_TYPE, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false }
 }
 
 pub fn vm_init(prog: Program) -> Vm {
@@ -225,7 +225,7 @@ pub fn vm_init(prog: Program) -> Vm {
         funcs: Vec.new(),
         bigs: Vec.new(),
         complexes: Vec.new(),
-        classes: Vec.new(),
+        classes: Vec.with_capacity(140),
         instances: Vec.new(),
         bounds: Vec.new(),
         iters: Vec.new(),
@@ -234,13 +234,13 @@ pub fn vm_init(prog: Program) -> Vm {
         ranges: Vec.new(),
         seq_pool: Vec.new(),
         zip_pool: Vec.new(),
-        envs: Vec.new(),
+        envs: Vec.with_capacity(4),
         free_envs: Vec.new(),
         out: "",
         err_out: "",
-        symbols: Vec.new(),
+        symbols: Vec.with_capacity(300),
         sym_map: Map.new(),
-        builtin_vars: Map.new(),
+        builtin_vars: Vec.with_capacity(320),
         const_strings: Vec.new(),
         const_bytes: Vec.new(),
         depth: 0,
@@ -297,7 +297,7 @@ pub fn vm_init(prog: Program) -> Vm {
         vm.const_bytes.push(.Bytes(id))
     }
     init_classes(mut vm)
-    init_builtins(mut vm)
+    init_builtins(mut vm, prog.mod_infos.len() > 0)
     let glob = EnvObj {
         vars: Vec.new(),
         parent: NO_ENV,
@@ -436,7 +436,7 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         err_out: "",
         symbols: Vec.new(),
         sym_map: Map.new(),
-        builtin_vars: Map.new(),
+        builtin_vars: Vec.with_capacity(320),
         const_strings: Vec.new(),
         const_bytes: Vec.new(),
         depth: 0,
@@ -491,6 +491,11 @@ pub fn vm_take_blocking(holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>) -> 
 }
 
 pub fn vm_dispose(move vm: Vm) {
+    if !vm.has_threads {
+        std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
+        std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
+        return ()
+    }
     // Release the VM so worker threads can finish, then join them, then reclaim it.
     let ph = vm_placeholder(vm)
     let real = std.mem.replace(mut vm, move ph)
@@ -515,12 +520,12 @@ pub fn vm_dispose(move vm: Vm) {
     std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
 }
 
-fn add_class(mut vm: Vm, name: str, bases: Vec<u32>) {
-    vm.classes.push(make_class(name, bases, true))
+fn add_class(mut vm: Vm, move name: str, move bases: Vec<u32>) {
+    vm.classes.push(make_class(move name, move bases, true))
 }
 
-fn add_exc_class(mut vm: Vm, name: str, base: u32) {
-    vm.classes.push(make_class(name, [base], true))
+fn add_exc_class(mut vm: Vm, move name: str, base: u32) {
+    vm.classes.push(make_class(move name, [base], true))
 }
 
 fn init_classes(mut vm: Vm) {
@@ -643,59 +648,80 @@ fn init_classes(mut vm: Vm) {
     add_exc_class(mut vm, "TimeoutError", CLS_OS_ERROR)
 }
 
+pub fn builtin_vars_get(vm: Vm, sym: u32) -> Option<Value> {
+    if sym.to_u64() < vm.builtin_vars.len() {
+        return vm.builtin_vars[sym.to_u64()]
+    }
+    Option.None
+}
+
+pub fn builtin_vars_has(vm: Vm, sym: u32) -> bool {
+    builtin_vars_get(vm, sym) is .Some(_)
+}
+
+pub fn builtin_vars_set(mut vm: Vm, sym: u32, v: Value) {
+    let idx = sym.to_u64()
+    while vm.builtin_vars.len() <= idx {
+        vm.builtin_vars.push(Option.None)
+    }
+    vm.builtin_vars[idx] = .Some(v)
+}
+
 fn register_builtin(mut vm: Vm, name: str, f: BuiltinId) {
     let sym = vm_intern(mut vm, name)
-    vm.builtin_vars.insert(sym, .Builtin(f))
+    builtin_vars_set(mut vm, sym, .Builtin(f))
 }
 
 fn register_class_name(mut vm: Vm, name: str, cls: u32) {
     let sym = vm_intern(mut vm, name)
-    vm.builtin_vars.insert(sym, .Class(cls))
+    builtin_vars_set(mut vm, sym, .Class(cls))
 }
 
-fn init_builtins(mut vm: Vm) {
-    register_builtin(mut vm, "__pythonplon_time_monotonic", .TimeMonotonic)
-    register_builtin(mut vm, "__pythonplon_time_monotonic_ns", .TimeMonotonicNs)
-    register_builtin(mut vm, "__pythonplon_time_perf_counter", .TimePerfCounter)
-    register_builtin(mut vm, "__pythonplon_time_perf_counter_ns", .TimePerfCounterNs)
-    register_builtin(mut vm, "__pythonplon_time_time", .TimeTime)
-    register_builtin(mut vm, "__pythonplon_time_time_ns", .TimeTimeNs)
-    register_builtin(mut vm, "__pythonplon_time_sleep", .TimeSleep)
+fn init_builtins(mut vm: Vm, has_modules: bool) {
+    if has_modules {
+        register_builtin(mut vm, "__pythonplon_time_monotonic", .TimeMonotonic)
+        register_builtin(mut vm, "__pythonplon_time_monotonic_ns", .TimeMonotonicNs)
+        register_builtin(mut vm, "__pythonplon_time_perf_counter", .TimePerfCounter)
+        register_builtin(mut vm, "__pythonplon_time_perf_counter_ns", .TimePerfCounterNs)
+        register_builtin(mut vm, "__pythonplon_time_time", .TimeTime)
+        register_builtin(mut vm, "__pythonplon_time_time_ns", .TimeTimeNs)
+        register_builtin(mut vm, "__pythonplon_time_sleep", .TimeSleep)
+        register_builtin(mut vm, "__pythonplon_fs_readlink", .FsReadlink)
+        register_builtin(mut vm, "__pythonplon_fs_symlink", .FsSymlink)
+        register_builtin(mut vm, "__pythonplon_fs_utime", .FsUtime)
+        register_builtin(mut vm, "__pythonplon_proc_run", .ProcRun)
+        register_builtin(mut vm, "__pythonplon_proc_pid", .ProcPid)
+        register_builtin(mut vm, "__pythonplon_proc_kill", .ProcKill)
+        register_builtin(mut vm, "__pythonplon_env_vars", .EnvVars)
+        register_builtin(mut vm, "__pythonplon_net_connect", .NetConnect)
+        register_builtin(mut vm, "__pythonplon_net_listen", .NetListen)
+        register_builtin(mut vm, "__pythonplon_net_accept", .NetAccept)
+        register_builtin(mut vm, "__pythonplon_net_send", .NetSend)
+        register_builtin(mut vm, "__pythonplon_net_recv", .NetRecv)
+        register_builtin(mut vm, "__pythonplon_net_close", .NetClose)
+        register_builtin(mut vm, "__pythonplon_net_local_port", .NetLocalPort)
+        register_builtin(mut vm, "__pythonplon_net_accept_nonblock", .NetAcceptNonblock)
+        register_builtin(mut vm, "__pythonplon_net_set_nonblocking", .NetSetNonblocking)
+        register_builtin(mut vm, "__pythonplon_net_recv_nonblock", .NetRecvNonblock)
+        register_builtin(mut vm, "__pythonplon_random_bytes", .RandBytes)
+        register_builtin(mut vm, "__pythonplon_thread_start", .ThreadStart)
+        register_builtin(mut vm, "__pythonplon_thread_yield", .ThreadYield)
+        register_builtin(mut vm, "__pythonplon_thread_ident", .ThreadIdent)
+        register_builtin(mut vm, "__pythonplon_parallel_call", .ParallelCall)
+        register_builtin(mut vm, "__pythonplon_fs_resolve", .FsResolve)
+        register_builtin(mut vm, "__pythonplon_fs_makedirs", .FsMakedirs)
+        register_builtin(mut vm, "__pythonplon_fs_mkdir", .FsMkdir)
+        register_builtin(mut vm, "__pythonplon_fs_rename", .FsRename)
+        register_builtin(mut vm, "__pythonplon_fs_rmdir", .FsRmdir)
+        register_builtin(mut vm, "__pythonplon_fs_remove", .FsRemove)
+        register_builtin(mut vm, "__pythonplon_fs_stat", .FsStat)
+        register_builtin(mut vm, "__pythonplon_fs_lstat", .FsLstat)
+        register_builtin(mut vm, "__pythonplon_fs_list", .FsList)
+        register_builtin(mut vm, "__pythonplon_fs_exists", .FsExists)
+        register_builtin(mut vm, "__pythonplon_fs_write", .FsWrite)
+        register_builtin(mut vm, "__pythonplon_fs_read", .FsRead)
+    }
     register_builtin(mut vm, "open", .Open)
-    register_builtin(mut vm, "__pythonplon_fs_readlink", .FsReadlink)
-    register_builtin(mut vm, "__pythonplon_fs_symlink", .FsSymlink)
-    register_builtin(mut vm, "__pythonplon_fs_utime", .FsUtime)
-    register_builtin(mut vm, "__pythonplon_proc_run", .ProcRun)
-    register_builtin(mut vm, "__pythonplon_proc_pid", .ProcPid)
-    register_builtin(mut vm, "__pythonplon_proc_kill", .ProcKill)
-    register_builtin(mut vm, "__pythonplon_env_vars", .EnvVars)
-    register_builtin(mut vm, "__pythonplon_net_connect", .NetConnect)
-    register_builtin(mut vm, "__pythonplon_net_listen", .NetListen)
-    register_builtin(mut vm, "__pythonplon_net_accept", .NetAccept)
-    register_builtin(mut vm, "__pythonplon_net_send", .NetSend)
-    register_builtin(mut vm, "__pythonplon_net_recv", .NetRecv)
-    register_builtin(mut vm, "__pythonplon_net_close", .NetClose)
-    register_builtin(mut vm, "__pythonplon_net_local_port", .NetLocalPort)
-    register_builtin(mut vm, "__pythonplon_net_accept_nonblock", .NetAcceptNonblock)
-    register_builtin(mut vm, "__pythonplon_net_set_nonblocking", .NetSetNonblocking)
-    register_builtin(mut vm, "__pythonplon_net_recv_nonblock", .NetRecvNonblock)
-    register_builtin(mut vm, "__pythonplon_random_bytes", .RandBytes)
-    register_builtin(mut vm, "__pythonplon_thread_start", .ThreadStart)
-    register_builtin(mut vm, "__pythonplon_thread_yield", .ThreadYield)
-    register_builtin(mut vm, "__pythonplon_thread_ident", .ThreadIdent)
-    register_builtin(mut vm, "__pythonplon_parallel_call", .ParallelCall)
-    register_builtin(mut vm, "__pythonplon_fs_resolve", .FsResolve)
-    register_builtin(mut vm, "__pythonplon_fs_makedirs", .FsMakedirs)
-    register_builtin(mut vm, "__pythonplon_fs_mkdir", .FsMkdir)
-    register_builtin(mut vm, "__pythonplon_fs_rename", .FsRename)
-    register_builtin(mut vm, "__pythonplon_fs_rmdir", .FsRmdir)
-    register_builtin(mut vm, "__pythonplon_fs_remove", .FsRemove)
-    register_builtin(mut vm, "__pythonplon_fs_stat", .FsStat)
-    register_builtin(mut vm, "__pythonplon_fs_lstat", .FsLstat)
-    register_builtin(mut vm, "__pythonplon_fs_list", .FsList)
-    register_builtin(mut vm, "__pythonplon_fs_exists", .FsExists)
-    register_builtin(mut vm, "__pythonplon_fs_write", .FsWrite)
-    register_builtin(mut vm, "__pythonplon_fs_read", .FsRead)
     register_builtin(mut vm, "print", .Print)
     register_builtin(mut vm, "input", .Input)
     register_builtin(mut vm, "breakpoint", .Breakpoint)
@@ -817,9 +843,9 @@ fn init_builtins(mut vm: Vm) {
     register_class_name(mut vm, "MemoryError", CLS_MEMORY_ERROR)
     register_class_name(mut vm, "BufferError", CLS_BUFFER_ERROR)
     let ni_sym = vm_intern(mut vm, "NotImplemented")
-    vm.builtin_vars.insert(ni_sym, .NotImplemented)
+    builtin_vars_set(mut vm, ni_sym, .NotImplemented)
     let el_sym = vm_intern(mut vm, "Ellipsis")
-    vm.builtin_vars.insert(el_sym, .Ellipsis)
+    builtin_vars_set(mut vm, el_sym, .Ellipsis)
 }
 
 // ---- symbols and simple constructors ------------------------------------
@@ -1263,7 +1289,7 @@ pub fn module_env_root(vm: Vm, env_id: u32) -> u32 {
 
 /// Resolves a name in an environment chain, then the builtin namespace.
 pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
-    if env_id == NO_ENV { return vm.builtin_vars.get_cloned(sym) }
+    if env_id == NO_ENV { return builtin_vars_get(vm, sym) }
     let mut_e = env_id
     let guard: u64 = 0
     while mut_e != NO_ENV && guard < 10000 {
@@ -1274,7 +1300,7 @@ pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
             for pair in glob.vars {
                 if pair.0 == sym { return .Some(pair.1) }
             }
-            return vm.builtin_vars.get_cloned(sym)
+            return builtin_vars_get(vm, sym)
         }
         if frame.nonlocals_decl.len() > 0 && vec_has(frame.nonlocals_decl, sym) {
             return env_get_nonlocal(vm, frame.parent, sym)
@@ -1284,7 +1310,7 @@ pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
         }
         mut_e = frame.parent
     }
-    vm.builtin_vars.get_cloned(sym)
+    builtin_vars_get(vm, sym)
 }
 
 fn env_get_nonlocal(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {

@@ -145,6 +145,15 @@ Delta log (same machine, interleaved runs):
 - Rounds 4–8: all kernels improved from 1.3–2.4x slower to 0.5–0.8x of CPython; startup on a
   no-import script dropped from ~65 ms to a few milliseconds. All kernels produce byte-identical
   results to CPython (`SUMMARY outputs match`).
+- Round 9 — startup fast paths: the CLI reads argv through `std.sys.Env.arg` and avoids the
+  filtered-argv allocation on the common path; programs with no static imports, no dynamic
+  import/eval markers and no `open` skip module-root probing, environment snapshot, wall-clock
+  capture and shim loading; `open` seeds only the `io` shim; hidden host builtins are registered
+  only when modules/shims are present; `Vm` preallocates class/symbol/env arenas and moves class
+  metadata; no-thread `vm_dispose` skips the placeholder/mutex handoff; and `builtin_vars` is a
+  dense symbol-indexed vector instead of a hash map. Internal CLI startup for a one-line script
+  fell from ~138 µs to ~112 µs (~19% less) on top of the lazy-shim work; end-to-end wall time is
+  ~2.4 ms per process (mostly native exec/dyld overhead) versus ~20 ms for CPython 3.9.
 
 ## 4. Formal invariants and proofs
 

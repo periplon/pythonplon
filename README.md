@@ -60,7 +60,9 @@ $ ./pythonplon script.py arg1 arg2
 - **Performance**: benchmark kernels (`python3 bench/run_bench.py --runs 5`) run at **0.5x–0.8x**
   of CPython 3.9 wall time (including process startup): frame reuse and allocation-free call plans,
   direct local/attribute/loop fast paths, inline instance attributes, int-key dict/list/sort fast
-  paths, and lazy shim parsing. Outputs are checked byte-for-byte against CPython.
+  paths, lazy shim parsing, and a fast no-import CLI startup path (~0.1 ms internal work, a few ms
+  per process including native exec overhead vs ~20 ms for CPython 3.9). Outputs are checked
+  byte-for-byte against CPython.
 - **Embedding API**: `pythonplon.app.run_source`, `run_string`, `run_embedded`,
   `run_with_bindings` — execution functions declare `needs { std.sys.Fs, std.sys.Process,
   std.sys.Net, std.sys.Random, std.sys.Threads }` (auto-wired in a `main` entry point),

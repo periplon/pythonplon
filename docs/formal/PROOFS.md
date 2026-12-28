@@ -521,6 +521,13 @@ remains future work.
   type/shape preconditions and otherwise fall through to the generic operations; arithmetic checks
   overflow and falls back to the numeric tower. (d) Lazy shim loading parses the same embedded shim
   modules requested by statically reachable imports (transitively, including file modules); scripts
-  mentioning dynamic import mechanisms pre-load every shim, preserving runtime `__import__`/
-  `importlib` behavior. Differential conformance (39 files, ~2545 checks), vendored CPython tests
-  (15 files, 88 tests), and Blood tests remain the executable gate for these invariants.
+  mentioning dynamic import mechanisms (`__import__`, `importlib`, `import_module`, `exec(`,
+  `eval(`, `compile(`) pre-load every shim, and `open` seeds the `io` shim, preserving runtime
+  builtin behavior. A CLI script with no static imports, no dynamic markers and no `open` skips
+  module-root probing, shim loading, environment snapshot and wall-clock capture; hidden host
+  builtins are registered only when `prog.mod_infos` is non-empty (the public Python surface is
+  unchanged). `builtin_vars` is a dense `Vec<Option<Value>>` indexed by symbol with bounds-checked
+  misses, equivalent to the former map; no-thread `vm_dispose` releases the holder/registry
+  directly because no worker can hold a VM. Differential conformance (39 files, ~2545 checks),
+  vendored CPython tests (15 files, 88 tests), and Blood tests remain the executable gate for
+  these invariants.

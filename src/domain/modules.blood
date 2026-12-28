@@ -301,7 +301,7 @@ fn build_builtins_module(prog: Program, mut vm: Vm) -> Value needs {std.sys.Fs, 
     let n_syms = vm.symbols.len()
     for i in 0..n_syms {
         let sym = i.to_u32()
-        if vm.builtin_vars.get_cloned(sym) is .Some(v) {
+        if builtin_vars_get(vm, sym) is .Some(v) {
             attrs.push((sym, v))
         }
     }
