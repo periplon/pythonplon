@@ -46,21 +46,40 @@ pub fn big_from_i64(x: i64) -> BigInt {
 
 pub fn big_is_zero(a: BigInt) -> bool { a.limbs.len() == 0 }
 
-/// Parses a decimal literal (optional sign, underscores allowed).
-pub fn big_from_str(raw: str) -> BigInt {
+/// Parses an integer literal in `base` (0 auto-detects 0x/0o/0b prefixes,
+/// otherwise decimal). Optional sign and underscores are allowed.
+pub fn big_from_string(raw: str, base: i64) -> BigInt {
     let t = raw.trim()
     let neg = t.len() > 0 && t.byte(0) == '-'
     let mut_i: u64 = if t.len() > 0 && (t.byte(0) == '-' || t.byte(0) == '+') { 1 } else { 0 }
+    let mut_b: u32 = if base <= 0 { 10 } else { base.to_u32() }
+    if mut_i + 1 < t.len() && t.byte(mut_i) == '0' {
+        let c1 = t.byte(mut_i + 1)
+        let lc: u8 = if c1 >= 'A' && c1 <= 'Z' { c1 + 32 } else { c1 }
+        if lc == 'x' { mut_b = 16; mut_i += 2 }
+        else if lc == 'o' { mut_b = 8; mut_i += 2 }
+        else if lc == 'b' { mut_b = 2; mut_i += 2 }
+    }
     let acc = big_zero()
+    let mut_a = acc
     while mut_i < t.len() {
         let c = t.byte(mut_i)
-        if c != '_' && c >= '0' && c <= '9' {
-            acc = big_mul_small(acc, 10)
-            acc = big_add_small(acc, (c - '0').to_u32())
+        let lc: u8 = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        let d: i64 = if lc >= '0' && lc <= '9' { (lc - '0').to_i64() }
+            else if lc >= 'a' && lc <= 'z' { (lc - 'a' + 10).to_i64() }
+            else { -1 }
+        if d >= 0 && d < mut_b.to_i64() {
+            mut_a = big_mul_small(mut_a, mut_b)
+            mut_a = big_add_small(mut_a, d.to_u32())
         }
         mut_i += 1
     }
-    big_norm(BigInt { neg: if big_is_zero(acc) { false } else { neg }, limbs: acc.limbs.clone() })
+    big_norm(BigInt { neg: if big_is_zero(mut_a) { false } else { neg }, limbs: mut_a.limbs.clone() })
+}
+
+/// Parses a decimal literal (optional sign, underscores allowed).
+pub fn big_from_str(raw: str) -> BigInt {
+    big_from_string(raw, 10)
 }
 
 pub fn big_mul_small(a: BigInt, m: u32) -> BigInt {
@@ -536,6 +555,20 @@ pub fn big_mag_base(a: BigInt, base: u32, upper: bool) -> str {
         mut_i -= 1
     }
     out
+}
+
+pub fn big_div_small(a: BigInt, d: u32) -> BigInt {
+    if big_is_zero(a) { return big_zero() }
+    let out: Vec<u32> = Vec.filled(a.limbs.len(), 0)
+    let mut_r: u64 = 0
+    let mut_i: i64 = a.limbs.len().to_i64() - 1
+    while mut_i >= 0 {
+        let cur: u64 = (mut_r << 32) | a.limbs[mut_i.to_u64()].to_u64()
+        out[mut_i.to_u64()] = (cur / d.to_u64()).to_u32()
+        mut_r = cur % d.to_u64()
+        mut_i -= 1
+    }
+    big_norm(BigInt { neg: a.neg, limbs: out })
 }
 
 pub fn big_bit_count(a: BigInt) -> u64 {

@@ -31,6 +31,8 @@ pub struct FuncObj {
     doc: Option<str>
     owner_class: u32
     locals: Vec<u32>
+    globals_decl: Vec<u32>
+    nonlocals_decl: Vec<u32>
     attrs: Vec<(u32, Value)>
 }
 

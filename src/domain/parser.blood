@@ -1337,8 +1337,17 @@ fn decode_fstr_literal(text: str, raw: bool, line: u32) -> str fails { PyErr } {
     while i < text.len() {
         let c = text.byte(i)
         if c != '\\' {
-            out.push_scalar(c.to_u32())
-            i += 1
+            if c < 128 {
+                out.push_scalar(c.to_u32())
+                i += 1
+            } else {
+                let cp = utf8_decode_at(text, i) ?? 0xFFFD
+                let w = utf8_width_of(cp)
+                let stop = if i + w <= text.len() { i + w } else { text.len() }
+                let piece: view str = text[i..stop]
+                out.push(piece)
+                i = stop
+            }
         } else {
             i += 1
             if i >= text.len() {
@@ -1528,8 +1537,14 @@ fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32) 
                 fail syntax("f-string: single '}' is not allowed", line)
             }
         } else {
-            lit_run.push_scalar(c.to_u32())
-            i += 1
+            let w: u64 = if c < 128 { 1 } else {
+                let cp = utf8_decode_at(raw_text, i) ?? 0xFFFD
+                utf8_width_of(cp)
+            }
+            let stop = if i + w <= raw_text.len() { i + w } else { raw_text.len() }
+            let piece: view str = raw_text[i..stop]
+            lit_run.push(piece)
+            i += stop - i
         }
     }
     if lit_run.len() > 0 {

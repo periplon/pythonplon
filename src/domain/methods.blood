@@ -9,7 +9,7 @@ pub fn builtin_method_for(obj: Value, name: str) -> Option<BuiltinId> {
         .Tuple(_) => tuple_method_id(name),
         .Dict(_) => dict_method_id(name),
         .Set(_) => set_method_id(name),
-        .Int(_) | .Bool(_) => int_method_id(name),
+        .Int(_) | .Bool(_) | .Big(_) => int_method_id(name),
         .Float(_) => float_method_id(name),
         .Range(_) => range_method_id(name),
         _ => .None,

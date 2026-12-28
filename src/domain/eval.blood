@@ -187,7 +187,10 @@ fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Ve
     let fname = sym_name(vm, name)
     let doc = block_docstring(prog, body)
     let local_syms = compute_locals(prog, body)
-    make_function(mut vm, fname, params.clone(), defaults, body, mut_cenv, doc, local_syms)
+    let gdecls: Vec<u32> = Vec.new()
+    let ndecls: Vec<u32> = Vec.new()
+    scan_decls(prog, body, mut gdecls, mut ndecls)
+    make_function(mut vm, fname, params.clone(), defaults, body, mut_cenv, doc, local_syms, gdecls, ndecls)
 }
 
 fn add_target_names(prog: Program, tid: u32, mut out: Vec<u32>) {
@@ -804,6 +807,18 @@ fn unpack_assign(prog: Program, mut vm: Vm, env: u32, targets: Vec<u32>, value: 
 fn del_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> () fails { PyErr } {
     match prog.exprs[target.to_u64()].kind {
         .Name(sym) => {
+            match env_get(vm, env, sym) {
+                .Some(v) => {
+                    if v is .Unbound {
+                        let nm = sym_name(vm, sym)
+                        fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${nm}' referenced before assignment")
+                    }
+                }
+                .None => {
+                    let nm = sym_name(vm, sym)
+                    fail make_err(CLS_NAME_ERROR, "name '${nm}' is not defined")
+                }
+            }
             if !env_delete(mut vm, env, sym) {
                 let nm = sym_name(vm, sym)
                 fail make_err(CLS_NAME_ERROR, "name '${nm}' is not defined")
@@ -828,28 +843,41 @@ fn del_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> () fails { Py
     }
 }
 
-fn env_delete(mut vm: Vm, env: u32, sym: u32) -> bool {
-    let cur = env
-    let searching = true
-    while searching {
-        let vars = vm.envs[cur.to_u64()].vars.clone()
-        let mut_found: i64 = -1
-        for i in 0..vars.len() {
-            if vars[i].0 == sym { mut_found = i.to_i64() }
-        }
-        if mut_found >= 0 {
-            let kept: Vec<(u32, Value)> = Vec.new()
-            for i in 0..vars.len() {
-                if i.to_i64() != mut_found { kept.push(vars[i]) }
-            }
-            vm.envs[cur.to_u64()].vars = kept
-            return true
-        }
-        let p = vm.envs[cur.to_u64()].parent
-        if p == NO_ENV { return false }
-        return env_delete(mut vm, p, sym)
+fn remove_var_from_frame(mut vm: Vm, frame_id: u32, sym: u32) -> bool {
+    let vars = vm.envs[frame_id.to_u64()].vars.clone()
+    let mut_found: i64 = -1
+    for i in 0..vars.len() {
+        if vars[i].0 == sym { mut_found = i.to_i64() }
     }
+    if mut_found >= 0 {
+        let kept: Vec<(u32, Value)> = Vec.new()
+        for i in 0..vars.len() {
+            if i.to_i64() != mut_found { kept.push(vars[i]) }
+        }
+        vm.envs[frame_id.to_u64()].vars = kept
+        true
+    } else {
+        false
+    }
+}
+
+fn vec_has_u32(xs: Vec<u32>, item: u32) -> bool {
+    for x in xs { if x == item { return true } }
     false
+}
+
+fn env_delete(mut vm: Vm, env: u32, sym: u32) -> bool {
+    let gdecls = vm.envs[env.to_u64()].globals_decl.clone()
+    if vec_has_u32(gdecls, sym) {
+        return remove_var_from_frame(mut vm, 0, sym)
+    }
+    let ndecls = vm.envs[env.to_u64()].nonlocals_decl.clone()
+    if vec_has_u32(ndecls, sym) {
+        let target = find_nonlocal_frame(vm, vm.envs[env.to_u64()].parent, sym)
+        if target == NO_ENV { return false }
+        return remove_var_from_frame(mut vm, target, sym)
+    }
+    remove_var_from_frame(mut vm, env, sym)
 }
 
 fn inplace_dunder_name(op: BinOp) -> str {
@@ -1006,6 +1034,7 @@ fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails { PyE
                     let rhs = eval_expr(prog, mut vm, env, comparators[i])?
                     if !compare_op(prog, mut vm, ops[i], mut_prev, rhs)? {
                         result = false
+                        going = false
                     } else {
                         mut_prev = rhs
                     }
@@ -1172,7 +1201,7 @@ fn eval_const(prog: Program, mut vm: Vm, cid: u32) -> Value fails { PyErr } {
         .Int(n) => .Int(n),
         .BigInt(pid) => {
             let raw = prog.str_pool.get_cloned(pid.to_u64()) ?? "0"
-            big_to_value(mut vm, big_from_str(raw))
+            big_to_value(mut vm, big_from_string(raw, 0))
         }
         .Float(x) => .Float(x),
         .Str(pid) => vm.const_strings.get_cloned(pid.to_u64()) ?? .None,

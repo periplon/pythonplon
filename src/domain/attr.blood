@@ -289,7 +289,8 @@ fn unbound_builtin_method(cid: u32, name: str) -> Option<BuiltinId> {
     if cid == CLS_LIST { return list_method_id(name) }
     if cid == CLS_TUPLE { return tuple_method_id(name) }
     if cid == CLS_DICT { return dict_method_id(name) }
-    if cid == CLS_SET || cid == CLS_FROZENSET { return set_method_id(name) }
+    if cid == CLS_SET { return set_method_id(name) }
+    if cid == CLS_FROZENSET { return frozenset_method(name) }
     if cid == CLS_INT || cid == CLS_BOOL { return int_method_id(name) }
     if cid == CLS_FLOAT { return float_method_id(name) }
     Option.None
@@ -529,10 +530,10 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
             if name == "indices" { return new_bound(mut vm, .Builtin(.SliceIndices), obj) }
             fail make_err(CLS_ATTRIBUTE_ERROR, "'slice' object has no attribute '${name}'")
         }
-        .Str(_) | .Bytes(_) | .List(_) | .Tuple(_) | .Dict(_) | .Set(_) | .Int(_) | .Bool(_) | .Float(_) => {
+        .Str(_) | .Bytes(_) | .List(_) | .Tuple(_) | .Dict(_) | .Set(_) | .Int(_) | .Bool(_) | .Big(_) | .Float(_) => {
             if name == "real" || name == "imag" || name == "numerator" || name == "denominator" {
-                if obj is .Int(_) || obj is .Bool(_) {
-                    if name == "real" || name == "numerator" { return .Int(as_int(obj) ?? 0) }
+                if obj is .Int(_) || obj is .Bool(_) || obj is .Big(_) {
+                    if name == "real" || name == "numerator" { return if obj is .Big(_) { obj } else { .Int(as_int(obj) ?? 0) } }
                     if name == "imag" || name == "denominator" { return .Int(0) }
                 }
                 if obj is .Float(_) {
@@ -763,12 +764,17 @@ pub fn slice_bounds(vm: Vm, sid: u32, length: u64) -> (i64, i64, i64, u64) fails
             else if v >= len { len - 1 } else { v }
         }
     }
-    let count: u64 = if step > 0 {
-        if stop > start { ((stop - start + step - 1) / step).to_u64() } else { 0 }
+    let norm_stop: i64 = if step > 0 {
+        if stop < start { start } else { stop }
     } else {
-        if start > stop { ((start - stop + (-step) - 1) / (-step)).to_u64() } else { 0 }
+        if stop > start { start } else { stop }
     }
-    (start, stop, step, count)
+    let count: u64 = if step > 0 {
+        if norm_stop > start { ((norm_stop - start + step - 1) / step).to_u64() } else { 0 }
+    } else {
+        if start > norm_stop { ((start - norm_stop + (-step) - 1) / (-step)).to_u64() } else { 0 }
+    }
+    (start, norm_stop, step, count)
 }
 
 // ---- subscript -----------------------------------------------------------

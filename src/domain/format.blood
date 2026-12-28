@@ -437,6 +437,7 @@ pub fn format_value(prog: Program, mut vm: Vm, v: Value, spec: str) -> str fails
     }
     while i < spec_len && is_digit_byte(spec.byte(i)) {
         width = width * 10 + (spec.byte(i) - '0').to_u64()
+        if width > 1000000 { fail make_err(CLS_VALUE_ERROR, "format width too large") }
         i += 1
     }
     if i < spec_len && (spec.byte(i) == ',' || spec.byte(i) == '_') {

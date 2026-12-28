@@ -66,9 +66,14 @@ pub fn str_char_at(s: str, i: u64) -> Option<u32> {
 
 pub fn range_len(r: RangeObj) -> u64 {
     if r.step > 0 {
-        if r.start >= r.stop { 0 } else { ((r.stop - r.start - 1) / r.step + 1).to_u64() }
+        if r.start >= r.stop { return 0 }
+        let d = r.stop.to_u64().wrapping_sub(r.start.to_u64()).wrapping_sub(1)
+        d / r.step.to_u64() + 1
     } else {
-        if r.start <= r.stop { 0 } else { ((r.start - r.stop - 1) / (- r.step) + 1).to_u64() }
+        if r.start <= r.stop { return 0 }
+        let d = r.start.to_u64().wrapping_sub(r.stop.to_u64()).wrapping_sub(1)
+        let astep: u64 = if r.step == std.i64.MIN { 1u64 << 63 } else { (- r.step).to_u64() }
+        d / astep + 1
     }
 }
 
@@ -93,6 +98,46 @@ pub fn as_float(v: Value) -> Option<f64> {
 
 pub fn is_intlike(v: Value) -> bool { match v { .Int(_) | .Bool(_) | .Big(_) => true, _ => false } }
 pub fn is_numlike(v: Value) -> bool { match v { .Int(_) | .Bool(_) | .Big(_) | .Float(_) => true, _ => false } }
+
+fn big_from_f64_int(f: f64) -> BigInt {
+    let neg = f < 0.0
+    let ax = if neg { -f } else { f }
+    if ax < 9223372036854775808.0 {
+        let t = ax.to_i64()
+        return big_from_i64(if neg { -t } else { t })
+    }
+    let bits = std.f64.to_bits(ax)
+    let exp = ((bits >> 52) & 0x7FF).to_i64() - 1023
+    let frac = bits & ((1u64 << 52) - 1)
+    let mant: u64 = frac | (1u64 << 52)
+    let b = big_shl(big_from_u64(mant, false), exp - 52)
+    if neg { big_neg(b) } else { b }
+}
+
+fn eq_int_float(vm: Vm, iv: Value, f: f64) -> bool {
+    if std.f64.is_nan(f) || std.f64.is_infinite(f) { return false }
+    if f != std.f64.floor(f) { return false }
+    let bi = as_big(vm, iv) ?? big_zero()
+    big_cmp(bi, big_from_f64_int(f)) == 0
+}
+
+/// Exact comparison of an integer value against a float: -1, 0, 1 (0 for NaN).
+pub fn cmp_int_float(vm: Vm, iv: Value, f: f64) -> i32 {
+    if std.f64.is_nan(f) { return 0 }
+    let bi = as_big(vm, iv) ?? big_zero()
+    if f == std.f64.INFINITY { return -1 }
+    if f == std.f64.NEG_INFINITY { return 1 }
+    if f == std.f64.floor(f) {
+        return big_cmp(bi, big_from_f64_int(f))
+    }
+    let bfl = big_from_f64_int(std.f64.floor(f))
+    let c = big_cmp(bi, bfl)
+    if c > 0 { 1 } else { -1 }
+}
+
+fn is_nan_value(v: Value) -> bool {
+    if v is .Float(x) { std.f64.is_nan(x) } else { false }
+}
 
 /// Numeric value to f64 (big ints approximated by their leading limbs).
 pub fn num_to_f64(vm: Vm, v: Value) -> f64 {
@@ -250,6 +295,8 @@ pub fn py_eq(prog: Program, mut vm: Vm, a: Value, b: Value) -> bool fails { PyEr
             }
             return (as_int(a) ?? 0) == (as_int(b) ?? 0)
         }
+        if a is .Float(x) && is_intlike(b) { return eq_int_float(vm, b, x) }
+        if b is .Float(x) && is_intlike(a) { return eq_int_float(vm, a, x) }
         let fa = num_to_f64(vm, a)
         let fb = num_to_f64(vm, b)
         return fa == fb
@@ -400,6 +447,8 @@ pub fn py_order(prog: Program, mut vm: Vm, a: Value, b: Value, opname: str) -> i
                 let bb = as_big(vm, b) ?? big_zero()
                 return big_cmp(ba, bb)
             }
+            if a is .Float(x) && is_intlike(b) { return - cmp_int_float(vm, b, x) }
+            if b is .Float(x) && is_intlike(a) { return cmp_int_float(vm, a, x) }
             let fa = num_to_f64(vm, a)
             let fb = num_to_f64(vm, b)
             if fa < fb { return -1 }
@@ -599,10 +648,10 @@ pub fn compare_op(prog: Program, mut vm: Vm, op: CmpOp, a: Value, b: Value) -> b
         .IsNot => !values_identical(a, b),
         .In => py_contains(prog, mut vm, b, a)?,
         .NotIn => !py_contains(prog, mut vm, b, a)?,
-        .Lt => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Lt, a, b)? } else { py_order(prog, mut vm, a, b, "<")? < 0 },
-        .Le => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Le, a, b)? } else { py_order(prog, mut vm, a, b, "<=")? <= 0 },
-        .Gt => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Gt, a, b)? } else { py_order(prog, mut vm, a, b, ">")? > 0 },
-        .Ge => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Ge, a, b)? } else { py_order(prog, mut vm, a, b, ">=")? >= 0 },
+        .Lt => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Lt, a, b)? } else if is_nan_value(a) || is_nan_value(b) { false } else { py_order(prog, mut vm, a, b, "<")? < 0 },
+        .Le => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Le, a, b)? } else if is_nan_value(a) || is_nan_value(b) { false } else { py_order(prog, mut vm, a, b, "<=")? <= 0 },
+        .Gt => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Gt, a, b)? } else if is_nan_value(a) || is_nan_value(b) { false } else { py_order(prog, mut vm, a, b, ">")? > 0 },
+        .Ge => if (a is .Instance(_) || b is .Instance(_)) && setlike_id(vm, a) is .None && setlike_id(vm, b) is .None && byteslike_id(vm, a) is .None && byteslike_id(vm, b) is .None { rich_cmp(prog, mut vm, .Ge, a, b)? } else if is_nan_value(a) || is_nan_value(b) { false } else { py_order(prog, mut vm, a, b, ">=")? >= 0 },
     }
 }
 

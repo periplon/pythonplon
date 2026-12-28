@@ -41,15 +41,15 @@ fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>
 }
 
 /// Creates a function value from a `def` / `lambda` in the current environment.
-pub fn make_function(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, body: Block, closure_env: u32, doc: Option<str>, locals: Vec<u32>) -> Value {
+pub fn make_function(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, body: Block, closure_env: u32, doc: Option<str>, locals: Vec<u32>, globals_decl: Vec<u32>, nonlocals_decl: Vec<u32>) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, locals: locals.clone(), attrs: Vec.new() })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, locals: locals.clone(), globals_decl: globals_decl.clone(), nonlocals_decl: nonlocals_decl.clone(), attrs: Vec.new() })
     .Func(fid)
 }
 
 pub fn make_lambda(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, expr_body: u32, closure_env: u32) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, locals: Vec.new(), attrs: Vec.new() })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, locals: Vec.new(), globals_decl: Vec.new(), nonlocals_decl: Vec.new(), attrs: Vec.new() })
     .Func(fid)
 }
 
@@ -67,6 +67,10 @@ pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>,
         let local_syms = vm.funcs[fid.to_u64()].locals.clone()
         for sym in local_syms { env_define(mut vm, env, sym, Value.Unbound) }
     }
+    let fglobals = vm.funcs[fid.to_u64()].globals_decl.clone()
+    for sym in fglobals { env_declare_global(mut vm, env, sym) }
+    let fnonlocals = vm.funcs[fid.to_u64()].nonlocals_decl.clone()
+    for sym in fnonlocals { env_declare_nonlocal(mut vm, env, sym) }
     let prev_env = vm.cur_env
     let prev_func = vm.cur_func
     let prev_owner = vm.cur_owner

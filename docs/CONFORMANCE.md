@@ -134,3 +134,29 @@ python3 tests/tools/oracle.py --bin ./pythonplon
 python3 bench/run_bench.py --runs 5
 blood run pythonplon.examples.embed_demo.main
 ```
+
+## 6. Independent review and audit-driven fixes
+
+An independent formal-methods review produced `docs/formal/PROOFS.md` and an adversarial code
+audit surfaced edge-case defects. The following were fixed and re-verified with the full gates:
+
+- Comparison chaining now short-circuits (`1 < 0 < "x"` returns `False` without evaluating `"x"`).
+- Non-ASCII f-string literals decode correctly (`f"café"`).
+- Big-integer literals in hex/octal/binary and `int(s, base)` overflow paths parse exactly;
+  `abs(-2**63)` returns the BigInt `2**63`; BigInts expose `.bit_length()`, `.bit_count()`,
+  `.real`, `.imag`; `pow(2, 3, -5)` follows the divisor sign (returns `-2`).
+- `slice_bounds` clamps stop/start for reversed empty slices (no duplicated elements in slice
+  assignment).
+- `str.splitlines()` handles `\r\n` without keeping `\r`.
+- `frozenset` has no mutating class methods (`frozenset.add` is not exposed).
+- Mixed int/float comparisons are exact (`2**53 + 1 == float(2**53)` is `False`, `>` is `True`);
+  NaN ordering comparisons return `False`.
+- `global`/`nonlocal` declarations are collected statically and take effect for the whole
+  function frame; `del` of an unbound local raises `UnboundLocalError` and never walks parent
+  frames.
+- `math.comb`, `math.perm`, `math.gcd` handle arbitrary-size results without i64 overflow traps;
+  `len(range(10, 0, -2**63))` and huge format widths no longer trap.
+- Remaining documented limitations: `yield`/generators and `contextlib` module; complex numbers;
+  augmented-assignment target re-evaluation for subscript/attribute targets; walrus targets are
+  not statically pre-declared for `UnboundLocalError` checks; f-string sub-expression syntax
+  errors report relative line numbers.

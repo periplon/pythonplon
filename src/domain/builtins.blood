@@ -204,7 +204,7 @@ fn builtin_abs(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
     need_count("abs", args, 1, 1)?
     let v = args[0]
     match v {
-        .Int(n) => if n == std.i64.MIN { fail make_err(CLS_OVERFLOW_ERROR, "integer overflow") } else if n < 0 { .Int(- n) } else { .Int(n) },
+        .Int(n) => if n == std.i64.MIN { big_to_value(mut vm, big_neg(big_from_i64(n))) } else if n < 0 { .Int(- n) } else { .Int(n) },
         .Big(id) => {
             let b = vm.bigs.get_cloned(id.to_u64()) ?? big_zero()
             big_to_value(mut vm, BigInt { neg: false, limbs: b.limbs.clone() })
@@ -723,7 +723,11 @@ fn builtin_pow(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
         let inv = mod_inverse(base, md)?
         return mod_pow(inv, - exp, md)?
     }
-    mod_pow(base, exp, md)?
+    let pos = mod_pow(base, exp, md)?
+    if md < 0 {
+        if pos is .Int(r) && r != 0 { return .Int(r + md) }
+    }
+    pos
 }
 
 fn add_mod(a: i64, b: i64, m: i64) -> i64 {
@@ -1506,56 +1510,67 @@ fn math_factorial(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Va
 
 fn math_gcd(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let _ = kwargs
-    let g: i64 = 0
+    let acc = big_zero()
+    let mut_g = acc
     for a in args {
-        let mut_n = as_int(a) ?? fail make_err(CLS_TYPE_ERROR, "gcd() takes integer arguments")
-        if mut_n < 0 { mut_n = - mut_n }
-        let x = g
-        let y = mut_n
-        let mut_a = x
-        let mut_b = y
+        if !is_intlike(a) { fail make_err(CLS_TYPE_ERROR, "gcd() takes integer arguments") }
+        let mut_x = as_big(vm, a) ?? big_zero()
+        if mut_x.neg { mut_x = big_neg(mut_x) }
+        let mut_y = mut_g
         let going = true
         while going {
-            if mut_b == 0 { going = false } else {
-                let t = mut_a % mut_b
-                mut_a = mut_b
-                mut_b = t
+            if big_is_zero(mut_y) { going = false } else {
+                let (q, r) = big_divmod(mut_x, mut_y)
+                let _ = q
+                mut_x = mut_y
+                mut_y = r
             }
         }
-        g = mut_a
+        mut_g = mut_x
     }
-    .Int(g)
+    big_to_value(mut vm, mut_g)
 }
 
 fn math_comb(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
-    let _ = vm
     let _ = kwargs
     need_count("comb", args, 2, 2)?
-    let n = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "comb() takes integer arguments")
-    let k = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "comb() takes integer arguments")
+    if !is_intlike(args[0]) || !is_intlike(args[1]) { fail make_err(CLS_TYPE_ERROR, "comb() takes integer arguments") }
+    if args[0] is .Big(_) || args[1] is .Big(_) { fail make_err(CLS_OVERFLOW_ERROR, "comb() argument too large") }
+    let n = as_int(args[0]) ?? 0
+    let k = as_int(args[1]) ?? 0
     if n < 0 { fail make_err(CLS_VALUE_ERROR, "n must be a non-negative integer") }
     if k < 0 { fail make_err(CLS_VALUE_ERROR, "k must be a non-negative integer") }
     if k > n { return .Int(0) }
     let kk = if k > n - k { n - k } else { k }
-    let result: i64 = 1
+    let acc = big_one()
+    let mut_r = acc
     for i in 1..=kk {
-        result = result * (n - kk + i) / i
+        mut_r = big_mul(mut_r, big_from_i64(n - kk + i))
+        mut_r = big_div_small(mut_r, i.to_u32())
     }
-    .Int(result)
+    big_to_value(mut vm, mut_r)
 }
 
 fn math_perm(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
-    let _ = vm
     let _ = kwargs
     need_count("perm", args, 1, 2)?
-    let n = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "perm() takes integer arguments")
-    let k: i64 = if args.len() == 2 { as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "perm() takes integer arguments") } else { n }
+    if !is_intlike(args[0]) { fail make_err(CLS_TYPE_ERROR, "perm() takes integer arguments") }
+    if args[0] is .Big(_) { fail make_err(CLS_OVERFLOW_ERROR, "perm() argument too large") }
+    let n = as_int(args[0]) ?? 0
+    let k: i64 = if args.len() == 2 {
+        if !is_intlike(args[1]) { fail make_err(CLS_TYPE_ERROR, "perm() takes integer arguments") }
+        if args[1] is .Big(_) { fail make_err(CLS_OVERFLOW_ERROR, "perm() argument too large") }
+        as_int(args[1]) ?? 0
+    } else { n }
     if n < 0 { fail make_err(CLS_VALUE_ERROR, "n must be a non-negative integer") }
     if k < 0 { fail make_err(CLS_VALUE_ERROR, "k must be a non-negative integer") }
     if k > n { return .Int(0) }
-    let result: i64 = 1
-    for i in 0..k { result = result * (n - i) }
-    .Int(result)
+    let acc = big_one()
+    let mut_r = acc
+    for i in 0..k {
+        mut_r = big_mul(mut_r, big_from_i64(n - i))
+    }
+    big_to_value(mut vm, mut_r)
 }
 
 // ---- class constructors --------------------------------------------------
@@ -1717,7 +1732,7 @@ fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
                 Option.Some(parse_py_int(s, base)?)
             } catch {
                 e => {
-                    if e.cls == CLS_OVERFLOW_ERROR && (base == 10 || base == 0) {
+                    if e.cls == CLS_OVERFLOW_ERROR {
                         Option.None
                     } else {
                         fail e
@@ -1726,7 +1741,7 @@ fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
             }
             match parsed {
                 .Some(n) => .Int(n),
-                .None => big_to_value(mut vm, big_from_str(s.trim()))
+                .None => big_to_value(mut vm, big_from_string(s.trim(), base))
             }
         }
         .Bytes(bid) => {

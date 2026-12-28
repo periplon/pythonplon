@@ -613,13 +613,13 @@ fn splitlines_impl(prog: Program, mut vm: Vm, s: str, args: Vec<Value>) -> Value
     while mut_i < n {
         let c = s.byte(mut_i)
         if c == '\n' || c == '\r' {
+            let line_end = mut_i
             if c == '\r' && mut_i + 1 < n && s.byte(mut_i + 1) == '\n' { mut_i += 1 }
             let next_start = mut_i + 1
             if keepends {
                 parts.push(new_str(mut vm, part_str(s, mut_line_start, next_start)))
             } else {
-                let mut_end = if c == '\n' && mut_i > mut_line_start && s.byte(mut_i - 1) == '\r' { mut_i - 1 } else { mut_i }
-                parts.push(new_str(mut vm, part_str(s, mut_line_start, mut_end)))
+                parts.push(new_str(mut vm, part_str(s, mut_line_start, line_end)))
             }
             mut_line_start = next_start
         }
