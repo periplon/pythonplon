@@ -1,0 +1,88 @@
+/// Pure AST walker collecting import statements for ahead-of-time module
+/// loading, plus the registry hook for embedded Python shim modules.
+namespace pythonplon.domain
+
+pub struct ImportRef {
+    name: str
+    level: u32
+    is_from: bool
+    from_names: Vec<str>
+}
+
+fn str_of(prog: Program, id: u32) -> str {
+    prog.str_pool.get_cloned(id.to_u64()) ?? ""
+}
+
+fn collect_block(prog: Program, block: Block, mut out: Vec<ImportRef>) {
+    let i: u64 = 0
+    while i < block.len.to_u64() {
+        let sid = prog.blocks[block.start.to_u64() + i]
+        collect_stmt(prog, sid, mut out)
+        i += 1
+    }
+}
+
+fn collect_stmt(prog: Program, sid: u32, mut out: Vec<ImportRef>) {
+    match prog.stmts[sid.to_u64()].kind {
+        .Import { names } => {
+            for alias in names {
+                let nm = str_of(prog, alias.name)
+                let empty: Vec<str> = Vec.new()
+                out.push(ImportRef { name: nm, level: 0, is_from: false, from_names: empty })
+            }
+        }
+        .ImportFrom { module, level, names } => {
+            let nm = str_of(prog, module)
+            let fns: Vec<str> = Vec.new()
+            for alias in names {
+                fns.push(str_of(prog, alias.name))
+            }
+            out.push(ImportRef { name: nm, level, is_from: true, from_names: fns })
+        }
+        .If { body, orelse, .. } => {
+            collect_block(prog, body, mut out)
+            collect_block(prog, orelse, mut out)
+        }
+        .While { body, orelse, .. } => {
+            collect_block(prog, body, mut out)
+            collect_block(prog, orelse, mut out)
+        }
+        .For { body, orelse, .. } => {
+            collect_block(prog, body, mut out)
+            collect_block(prog, orelse, mut out)
+        }
+        .Try { body, handler_blocks, orelse, finalbody, .. } => {
+            collect_block(prog, body, mut out)
+            for hb in handler_blocks { collect_block(prog, hb, mut out) }
+            collect_block(prog, orelse, mut out)
+            collect_block(prog, finalbody, mut out)
+        }
+        .With { body, .. } => collect_block(prog, body, mut out),
+        .FuncDef { body, .. } => collect_block(prog, body, mut out),
+        .ClassDef { body, .. } => collect_block(prog, body, mut out),
+        _ => {}
+    }
+}
+
+pub fn collect_imports(prog: Program, block: Block) -> Vec<ImportRef> {
+    let out: Vec<ImportRef> = Vec.new()
+    collect_block(prog, block, mut out)
+    out
+}
+
+/// Registers embedded Python shim modules into `prog`. Parse errors are
+/// swallowed so a broken optional shim never prevents startup.
+pub fn register_shim_modules(mut prog: Program) {
+    let shims = pythonplon.domain.shim_sources()
+    for sh in shims {
+        if program_has_module(prog, sh.0) { continue }
+        let parsed: Option<Block> = try {
+            .Some(parse_into(mut prog, sh.2, "<shim:${sh.0}>")?)
+        } catch {
+            _ => .None
+        }
+        if parsed is .Some(body) {
+            let _ = program_add_module(mut prog, sh.0, "<shim:${sh.0}>", sh.1, body)
+        }
+    }
+}

@@ -148,6 +148,12 @@ pub enum BuiltinId {
     ByteArrayRemove
     ByteArrayReverse
     ByteArrayClear
+    ByteArrayCopy
+    ClassMethodGet
+    StaticMethodGet
+    PropertyGet
+    FunctionGet
+    TypeMro
     ListAppend
     ListExtend
     ListInsert
@@ -217,6 +223,54 @@ pub enum BuiltinId {
     ObjectInit
     ObjectNew
     ObjectSetattr
+    ObjectStr
+    Globals
+    DunderContains
+    DunderGetItem
+    DunderSetItem
+    DunderDelItem
+    StrDunder
+    StrMaketrans
+    CompileBuiltin
+    EvalBuiltin
+    ExecBuiltin
+    FuncDictUpdate
+    FuncDictGet
+    FuncDictKeys
+    FuncDictValues
+    FuncDictItems
+    FuncDictPop
+    FuncDictClear
+    FuncDictCopy
+    FuncDictSetdefault
+    FuncDictLen
+    FuncDictContains
+    FuncDictEq
+    FuncDictNe
+    ObjectEq
+    ObjectNe
+    ObjectLt
+    ObjectLe
+    ObjectGt
+    ObjectGe
+    Locals
+    ObjectRepr
+    ObjectHash
+    ImportBuiltin
+    SysGetDefaultEncoding
+    SysGetFilesystemEncoding
+    SysGetRecursionLimit
+    SysSetRecursionLimit
+    SysExcInfo
+    SysGetRefcount
+    SysIntern
+    StdoutWrite
+    StderrWrite
+    StdoutFlush
+    StdoutWritelines
+    StdinRead
+    NoopFalse
+    NoopEmptyList
     ObjectGetattribute
     TypeNew
     TypeCall

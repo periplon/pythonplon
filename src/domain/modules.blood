@@ -11,20 +11,311 @@ fn mod_fn(mut attrs: Vec<(u32, Value)>, mut vm: Vm, name: str, id: BuiltinId) {
 }
 
 pub fn import_module(prog: Program, mut vm: Vm, name: str) -> Value fails { PyErr } {
-    let _ = prog
+    import_module_scoped(prog, mut vm, name, 0, "")?
+}
+
+fn last_dot(s: str) -> u64 {
+    s.rfind(".") ?? std.u64.MAX
+}
+
+pub fn parent_name(s: str) -> str {
+    let d = last_dot(s)
+    if d == std.u64.MAX { "" } else { str_char_slice(s, 0, d) }
+}
+
+fn resolve_relative_name(name: str, level: u32, package: str) -> str {
+    let base = package.clone()
+    let mut_rounds: u32 = level - 1
+    while mut_rounds > 0 {
+        let d = last_dot(base)
+        if d == std.u64.MAX { base = "" } else { base = str_char_slice(base, 0, d) }
+        mut_rounds -= 1
+    }
+    if name.len() == 0 {
+        base
+    } else if base.len() == 0 {
+        name.clone()
+    } else {
+        "${base}.${name}"
+    }
+}
+
+fn find_loaded_module(vm: Vm, name: str) -> Option<Value> {
     for i in 0..vm.modules.len() {
-        if vm.modules[i].name == name { return .Module(i.to_u32()) }
+        if vm.modules[i].ok && vm.modules[i].name == name {
+            return .Some(.Module(i.to_u32()))
+        }
     }
-    if name == "math" {
-        return build_math_module(mut vm)
+    .None
+}
+
+fn register_loaded(prog: Program, mut vm: Vm, name: str, v: Value) {
+    if vm.sys_modules is .Dict(did) {
+        let k = new_str(mut vm, name)
+        let _ = dict_set(prog, mut vm, did, k, v) catch { _ => () }
     }
-    if name == "sys" {
-        return build_sys_module(mut vm)
+}
+
+fn unregister_loaded(prog: Program, mut vm: Vm, name: str) {
+    if vm.sys_modules is .Dict(did) {
+        let k = new_str(mut vm, name)
+        let _ = dict_delete(prog, mut vm, did, k) catch { _ => false }
     }
-    if name == "contextlib" {
-        return build_contextlib_module(mut vm)
+}
+
+fn path_parent(path: str) -> str {
+    let d = path.rfind("/") ?? std.u64.MAX
+    if d == std.u64.MAX { "." } else { str_char_slice(path, 0, d) }
+}
+
+fn env_lookup_sym(vm: Vm, env: u32, sym: u32) -> Option<Value> {
+    if env == NO_ENV { return .None }
+    let vars = vm.envs[env.to_u64()].vars.clone()
+    for pair in vars {
+        if pair.0 == sym { return .Some(pair.1) }
     }
-    fail make_err(CLS_MODULE_NOT_FOUND_ERROR, "No module named '${name}'")
+    .None
+}
+
+pub fn import_module_scoped(prog: Program, mut vm: Vm, name: str, level: u32, package: str) -> Value fails { PyErr } {
+    let full = if level > 0 { resolve_relative_name(name, level, package) } else { name.clone() }
+    if full.len() == 0 {
+        fail make_err(CLS_IMPORT_ERROR, "attempted relative import with no known parent package")
+    }
+    if find_loaded_module(vm, full.clone()) is .Some(m) { return m }
+    // Import parent packages first (for dotted names).
+    let dot = last_dot(full)
+    if dot != std.u64.MAX {
+        let parent = str_char_slice(full, 0, dot)
+        let pm = import_module_scoped(prog, mut vm, parent, 0, "")?
+        let _ = pm
+        if find_loaded_module(vm, full.clone()) is .Some(m) { return m }
+    }
+    if full == "builtins" { return build_builtins_module(prog, mut vm)? }
+    if full == "math" {
+        let mm = build_math_module(mut vm)
+        return finish_builtin(prog, mut vm, full, mm)
+    }
+    if full == "sys" {
+        let sm = build_sys_module(mut vm)
+        return finish_builtin(prog, mut vm, full, sm)
+    }
+    let found = program_find_module(prog, full)
+    if full == "contextlib" && found is .None {
+        let cm = build_contextlib_module(mut vm)
+        return finish_builtin(prog, mut vm, full, cm)
+    }
+    if found is .Some(idx) {
+        return load_program_module(prog, mut vm, idx)?
+    }
+    fail make_err(CLS_MODULE_NOT_FOUND_ERROR, "No module named '${full}'")
+}
+
+fn finish_builtin(prog: Program, mut vm: Vm, name: str, v: Value) -> Value {
+    register_loaded(prog, mut vm, name, v)
+    v
+}
+
+fn load_program_module(prog: Program, mut vm: Vm, idx: u32) -> Value fails { PyErr } {
+    let name = prog.mod_infos[idx.to_u64()].name.clone()
+    let path = prog.mod_infos[idx.to_u64()].path.clone()
+    let is_pkg = prog.mod_infos[idx.to_u64()].is_pkg
+    let body = prog.mod_infos[idx.to_u64()].body
+    let env = new_env(mut vm, NO_ENV, .Module)
+    let n_sym = vm_intern(mut vm, "__name__")
+    env_define(mut vm, env, n_sym, new_str(mut vm, name.clone()))
+    let f_sym = vm_intern(mut vm, "__file__")
+    env_define(mut vm, env, f_sym, new_str(mut vm, path.clone()))
+    let pkg = if is_pkg { name.clone() } else { parent_name(name.clone()) }
+    let p_sym = vm_intern(mut vm, "__package__")
+    env_define(mut vm, env, p_sym, new_str(mut vm, pkg))
+    let l_sym = vm_intern(mut vm, "__loader__")
+    env_define(mut vm, env, l_sym, .None)
+    let s_sym = vm_intern(mut vm, "__spec__")
+    env_define(mut vm, env, s_sym, .None)
+    if is_pkg {
+        let dir = path_parent(path.clone())
+        let items: Vec<Value> = [new_str(mut vm, dir)]
+        let plist = new_list(mut vm, move items)
+        let path_sym = vm_intern(mut vm, "__path__")
+        env_define(mut vm, env, path_sym, plist)
+    }
+    let modid = vm.modules.len().to_u32()
+    vm.modules.push(ModuleObj { name: name.clone(), attrs: Vec.new(), env, path: path.clone(), ok: true })
+    let mod_val: Value = .Module(modid)
+    register_loaded(prog, mut vm, name.clone(), mod_val)
+    let prev_ce = vm.cur_env
+    vm.cur_env = env
+    let res = exec_block(prog, mut vm, env, body) catch { e => {
+        vm.cur_env = prev_ce
+        let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj }
+        vm.modules[modid.to_u64()].ok = false
+        unregister_loaded(prog, mut vm, name.clone())
+        fail owned
+    }}
+    vm.cur_env = prev_ce
+    let _ = res
+    // Attach submodule to its parent package.
+    let pd = last_dot(name)
+    if pd != std.u64.MAX {
+        let pn = str_char_slice(name, 0, pd)
+        let cn = str_char_slice(name, pd + 1, str_char_len(name))
+        let csym = vm_intern(mut vm, cn)
+        if find_loaded_module(vm, pn) is .Some(.Module(pid)) {
+            let penv = vm.modules[pid.to_u64()].env
+            if penv != NO_ENV {
+                env_define(mut vm, penv, csym, mod_val)
+            } else {
+                vars_set_pub(mut vm.modules[pid.to_u64()].attrs, csym, mod_val)
+            }
+        }
+    }
+    mod_val
+}
+
+/// Names exported by a module for `from mod import *`.
+pub fn module_star_names(prog: Program, mut vm: Vm, m: Value) -> Vec<(u32, Value)> fails { PyErr } {
+    let result: Vec<(u32, Value)> = Vec.new()
+    let mid = match m { .Module(id) => id, _ => { fail make_err(CLS_TYPE_ERROR, "module expected") } }
+    let menv = vm.modules[mid.to_u64()].env
+    let attrs = vm.modules[mid.to_u64()].attrs.clone()
+    let all_sym = vm_intern(mut vm, "__all__")
+    let mut_all: Option<Value> = .None
+    if menv != NO_ENV {
+        mut_all = env_lookup_sym(vm, menv, all_sym)
+    }
+    if mut_all is .None {
+        for pair in attrs.clone() {
+            if pair.0 == all_sym { mut_all = .Some(pair.1) }
+        }
+    }
+    if mut_all is .Some(.List(lid)) {
+        let names = vm.lists[lid.to_u64()].clone()
+        for nmv in names {
+            if nmv is .Str(sid) {
+                let nm = str_content(vm, sid)
+                let sym = vm_intern(mut vm, nm.clone())
+                let v = get_attr(prog, mut vm, m, sym)?
+                result.push((sym, v))
+            }
+        }
+        return result
+    }
+    if mut_all is .Some(.Tuple(tid)) {
+        let names = vm.tuples[tid.to_u64()].clone()
+        for nmv in names {
+            if nmv is .Str(sid) {
+                let nm = str_content(vm, sid)
+                let sym = vm_intern(mut vm, nm.clone())
+                let v = get_attr(prog, mut vm, m, sym)?
+                result.push((sym, v))
+            }
+        }
+        return result
+    }
+    if menv != NO_ENV {
+        let evars = vm.envs[menv.to_u64()].vars.clone()
+        for pair in evars {
+            let nm = sym_name(vm, pair.0)
+            if !nm.starts_with("_") { result.push(pair) }
+        }
+    }
+    for pair in attrs {
+        let nm = sym_name(vm, pair.0)
+        if !nm.starts_with("_") { result.push(pair) }
+    }
+    result
+}
+
+pub fn current_package(mut vm: Vm, env: u32) -> str {
+    let ps = vm_intern(mut vm, "__package__")
+    if env_get(vm, env, ps) is .Some(.Str(sid)) {
+        let s = str_content(vm, sid)
+        if s.len() > 0 { return s }
+    }
+    ""
+}
+
+pub fn from_import_attr(prog: Program, mut vm: Vm, m: Value, modname: str, nm: str, level: u32, pkg: str) -> Value fails { PyErr } {
+    let sym = vm_intern(mut vm, nm.clone())
+    let got: Option<Value> = try {
+        .Some(get_attr(prog, mut vm, m, sym)?)
+    } catch {
+        e => {
+            if is_subclass(vm, e.cls, CLS_ATTRIBUTE_ERROR)? { .None } else { fail e }
+        }
+    }
+    if got is .Some(v) { return v }
+    let full = if level > 0 { resolve_relative_name(modname.clone(), level, pkg) } else { modname.clone() }
+    let sub = if full.len() == 0 { nm.clone() } else { "${full}.${nm}" }
+    let sv: Option<Value> = try {
+        .Some(import_module_scoped(prog, mut vm, sub, 0, "")?)
+    } catch {
+        e2 => {
+            if is_subclass(vm, e2.cls, CLS_MODULE_NOT_FOUND_ERROR)? { .None } else { fail e2 }
+        }
+    }
+    if sv is .Some(v2) { return v2 }
+    let disp = if full.len() == 0 { modname.clone() } else { full.clone() }
+    fail make_err(CLS_IMPORT_ERROR, "cannot import name '${nm}' from '${disp}'")
+}
+
+pub fn register_main_module(prog: Program, mut vm: Vm, filename: str) {
+    let mid = vm.modules.len().to_u32()
+    vm.modules.push(ModuleObj { name: "__main__", attrs: Vec.new(), env: 0, path: filename.clone(), ok: true })
+    let v = Value.Module(mid)
+    register_loaded(prog, mut vm, "__main__", v)
+}
+
+pub fn do_import_builtin(prog: Program, mut vm: Vm, name: str, fromlist: Vec<str>, level: u32, package: str) -> Value fails { PyErr } {
+    if fromlist.len() > 0 {
+        let full = import_module_scoped(prog, mut vm, name.clone(), level, package)?
+        let base = if level > 0 { resolve_relative_name(name.clone(), level, package) } else { name.clone() }
+        for sub in fromlist {
+            let cand = "${base}.${sub}"
+            let _ = import_module_scoped(prog, mut vm, cand, 0, "") catch { _ => Value.None }
+        }
+        full
+    } else if level > 0 {
+        import_module_scoped(prog, mut vm, name.clone(), level, package)?
+    } else {
+        let m = import_module_scoped(prog, mut vm, name.clone(), 0, "")?
+        let d = last_dot(name)
+        if d == std.u64.MAX {
+            m
+        } else {
+            let top = str_char_slice(name, 0, d)
+            import_module_scoped(prog, mut vm, top, 0, "")?
+        }
+    }
+}
+
+pub fn new_instance_attrs_pub(mut vm: Vm, class: u32, move attrs: Vec<(u32, Value)>) -> Value {
+    let id = vm.instances.len().to_u32()
+    vm.instances.push(InstObj { class, attrs })
+    .Instance(id)
+}
+
+fn build_builtins_module(prog: Program, mut vm: Vm) -> Value fails { PyErr } {
+    let attrs: Vec<(u32, Value)> = Vec.new()
+    let n_syms = vm.symbols.len()
+    for i in 0..n_syms {
+        let sym = i.to_u32()
+        if vm.builtin_vars.get_cloned(sym) is .Some(v) {
+            attrs.push((sym, v))
+        }
+    }
+    let nsym = vm_intern(mut vm, "__name__")
+    attrs.push((nsym, new_str(mut vm, "builtins")))
+    let dsym = vm_intern(mut vm, "__doc__")
+    attrs.push((dsym, new_str(mut vm, "Built-in functions, exceptions, and other objects.")))
+    let psym = vm_intern(mut vm, "__package__")
+    attrs.push((psym, new_str(mut vm, "")))
+    let id = vm.modules.len().to_u32()
+    vm.modules.push(ModuleObj { name: "builtins", attrs, env: NO_ENV, path: "", ok: true })
+    let v = .Module(id)
+    register_loaded(prog, mut vm, "builtins", v)
+    v
 }
 
 fn build_math_module(mut vm: Vm) -> Value {
@@ -75,7 +366,7 @@ fn build_math_module(mut vm: Vm) -> Value {
     mod_fn(mut attrs, mut vm, "modf", .MathModf)
     mod_fn(mut attrs, mut vm, "remainder", .MathRemainder)
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "math", attrs })
+    vm.modules.push(ModuleObj { name: "math", attrs, env: NO_ENV, path: "", ok: true })
     .Module(id)
 }
 
@@ -84,7 +375,7 @@ fn build_contextlib_module(mut vm: Vm) -> Value {
     mod_fn(mut attrs, mut vm, "contextmanager", .ContextManagerDeco)
     mod_fn(mut attrs, mut vm, "suppress", .SuppressCtor)
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "contextlib", attrs })
+    vm.modules.push(ModuleObj { name: "contextlib", attrs, env: NO_ENV, path: "", ok: true })
     .Module(id)
 }
 
@@ -107,7 +398,59 @@ fn build_sys_module(mut vm: Vm) -> Value {
     let plat = new_str(mut vm, "pythonplon")
     mod_attr(mut attrs, mut vm, "platform", plat)
     mod_fn(mut attrs, mut vm, "exit", .SysExit)
+    let path_items: Vec<Value> = Vec.new()
+    let paths_copy = vm.module_paths.clone()
+    for p in paths_copy { path_items.push(new_str(mut vm, p)) }
+    let path_list = new_list(mut vm, move path_items)
+    mod_attr(mut attrs, mut vm, "path", path_list)
+    let sysmods = vm.sys_modules
+    mod_attr(mut attrs, mut vm, "modules", sysmods)
+    let hexv: i64 = 0x030906f0
+    mod_attr(mut attrs, mut vm, "hexversion", .Int(hexv))
+    let enc = new_str(mut vm, "utf-8")
+    mod_attr(mut attrs, mut vm, "defaultencoding", enc)
+    mod_attr(mut attrs, mut vm, "getdefaultencoding", .Builtin(.SysGetDefaultEncoding))
+    mod_attr(mut attrs, mut vm, "getfilesystemencoding", .Builtin(.SysGetFilesystemEncoding))
+    mod_attr(mut attrs, mut vm, "getrecursionlimit", .Builtin(.SysGetRecursionLimit))
+    mod_attr(mut attrs, mut vm, "setrecursionlimit", .Builtin(.SysSetRecursionLimit))
+    mod_attr(mut attrs, mut vm, "exc_info", .Builtin(.SysExcInfo))
+    mod_attr(mut attrs, mut vm, "getrefcount", .Builtin(.SysGetRefcount))
+    mod_attr(mut attrs, mut vm, "intern", .Builtin(.SysIntern))
+    let byteorder = new_str(mut vm, "little")
+    mod_attr(mut attrs, mut vm, "byteorder", byteorder)
+    let maxunicode: i64 = 1114111
+    mod_attr(mut attrs, mut vm, "maxunicode", .Int(maxunicode))
+    // sys.implementation
+    let iattrs: Vec<(u32, Value)> = Vec.new()
+    let iname_s = new_str(mut vm, "cpython")
+    mod_attr(mut iattrs, mut vm, "name", iname_s)
+    let cache_tag = new_str(mut vm, "cpython-39")
+    mod_attr(mut iattrs, mut vm, "cache_tag", cache_tag)
+    mod_attr(mut iattrs, mut vm, "hexversion", .Int(hexv))
+    let fin2 = new_str(mut vm, "final")
+    let iver: Vec<Value> = [.Int(3), .Int(9), .Int(6), fin2, .Int(0)]
+    let ivt = new_tuple(mut vm, move iver)
+    mod_attr(mut iattrs, mut vm, "version", ivt)
+    let impl = new_instance_attrs_pub(mut vm, CLS_OBJECT, move iattrs)
+    mod_attr(mut attrs, mut vm, "implementation", impl)
+    let stdout_o = new_instance_attrs_pub(mut vm, CLS_STDOUT, Vec.new())
+    mod_attr(mut attrs, mut vm, "stdout", stdout_o)
+    let stderr_o = new_instance_attrs_pub(mut vm, CLS_STDERR, Vec.new())
+    mod_attr(mut attrs, mut vm, "stderr", stderr_o)
+    let stdin_o = new_instance_attrs_pub(mut vm, CLS_STDIN, Vec.new())
+    mod_attr(mut attrs, mut vm, "stdin", stdin_o)
+    mod_attr(mut attrs, mut vm, "dont_write_bytecode", .Bool(true))
+    let wo = new_list(mut vm, Vec.new())
+    mod_attr(mut attrs, mut vm, "warnoptions", wo)
+    let bmods_items: Vec<Value> = Vec.new()
+    for bn in ["sys", "builtins", "math", "time", "itertools", "gc", "_thread", "_weakref", "_abc", "_collections", "_io", "marshal", "errno", "posix"] {
+        bmods_items.push(new_str(mut vm, bn))
+    }
+    let bmods = new_tuple(mut vm, move bmods_items)
+    mod_attr(mut attrs, mut vm, "builtin_module_names", bmods)
+    let flags_o = new_instance_attrs_pub(mut vm, CLS_OBJECT, Vec.new())
+    mod_attr(mut attrs, mut vm, "flags", flags_o)
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "sys", attrs })
+    vm.modules.push(ModuleObj { name: "sys", attrs, env: NO_ENV, path: "", ok: true })
     .Module(id)
 }

@@ -1195,6 +1195,7 @@ fn float_bin(prog: Program, mut vm: Vm, op: BinOp, x: f64, y: f64) -> Value fail
             if y < 0.0 && r != 0.0 { .Float(r - ay) } else { .Float(r) }
         }
         .Pow => {
+            if x == 0.0 && y < 0.0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "0.0 cannot be raised to a negative power") }
             if x < 0.0 && std.f64.is_finite(y) && y != std.f64.floor(y) {
                 // Python returns a complex number here; pythonplon has no complex type yet.
                 return .Float(std.f64.NAN)

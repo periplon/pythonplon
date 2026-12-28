@@ -52,17 +52,33 @@ fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>
 /// Creates a function value from a `def` / `lambda` in the current environment.
 pub fn make_function(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, body: Block, closure_env: u32, doc: Option<str>, locals: Vec<u32>, globals_decl: Vec<u32>, nonlocals_decl: Vec<u32>) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: locals.clone(), globals_decl: globals_decl.clone(), nonlocals_decl: nonlocals_decl.clone(), attrs: Vec.new() })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: locals.clone(), globals_decl: globals_decl.clone(), nonlocals_decl: nonlocals_decl.clone(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog })
     .Func(fid)
 }
 
 pub fn make_lambda(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, expr_body: u32, closure_env: u32) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: Vec.new(), globals_decl: Vec.new(), nonlocals_decl: Vec.new(), attrs: Vec.new() })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: Vec.new(), globals_decl: Vec.new(), nonlocals_decl: Vec.new(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog })
     .Func(fid)
 }
 
 pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let dyn_idx = vm.funcs[fid.to_u64()].dyn_prog
+    if dyn_idx >= 0 {
+        let dp = vm.dyn_progs[dyn_idx.to_u64()].clone()
+        let prev_dp = vm.cur_dyn_prog
+        vm.cur_dyn_prog = dyn_idx
+        let res = call_function_in_prog(dp, mut vm, fid, move args, move kwargs) catch { e => {
+            vm.cur_dyn_prog = prev_dp
+            fail e
+        }}
+        vm.cur_dyn_prog = prev_dp
+        return res
+    }
+    call_function_in_prog(prog, mut vm, fid, move args, move kwargs)?
+}
+
+fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let name = vm.funcs[fid.to_u64()].name.clone()
     let params = vm.funcs[fid.to_u64()].params.clone()
     let ndefaults = vm.funcs[fid.to_u64()].defaults.len()
@@ -274,7 +290,9 @@ pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value
     let cname = class_name(vm, cid)
     let is_exc = is_subclass(vm, cid, CLS_BASE_EXCEPTION)?
     let mut_inst = new_instance(mut vm, cid)
+    let mut_custom_new = false
     if lookup_attr_fast_name(vm, cid, "__new__") is .Some(nf) {
+        mut_custom_new = true
         let new_args: Vec<Value> = Vec.new()
         new_args.push(.Class(cid))
         for a in args { new_args.push(a) }
@@ -313,7 +331,7 @@ pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value
             let sym = pair.0
             if inst is .Instance(iid) { vars_set_pub(mut vm.instances[iid.to_u64()].attrs, sym, pair.1) }
         }
-    } else if args.len() > 0 || kwargs.len() > 0 {
+    } else if (args.len() > 0 || kwargs.len() > 0) && !mut_custom_new {
         fail make_err(CLS_TYPE_ERROR, "${cname}() takes no arguments")
     }
     inst
@@ -338,12 +356,15 @@ pub fn set_exc_args(mut vm: Vm, inst: Value, move args: Vec<Value>) -> () {
 
 /// Applies decorators bottom-up to a function or class value.
 pub fn apply_decorators(prog: Program, mut vm: Vm, decorators: Vec<u32>, env: u32, init: Value) -> Value fails { PyErr } {
+    let decs: Vec<Value> = Vec.new()
+    for dexpr in decorators {
+        decs.push(eval_expr(prog, mut vm, env, dexpr)?)
+    }
     let cur = init
-    let n = decorators.len()
+    let n = decs.len()
     let mut_i: i64 = n.to_i64() - 1
     while mut_i >= 0 {
-        let dexpr = decorators[mut_i.to_u64()]
-        let dec = eval_expr(prog, mut vm, env, dexpr)?
+        let dec = decs[mut_i.to_u64()]
         let one: Vec<Value> = [cur]
         cur = call_value(prog, mut vm, dec, move one, Vec.new())?
         mut_i -= 1

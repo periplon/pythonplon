@@ -18,10 +18,16 @@ pub fn builtin_method_for(obj: Value, name: str) -> Option<BuiltinId> {
 
 pub fn builtin_class_method(cid: u32, name: str) -> Option<BuiltinId> {
     if cid == CLS_DICT && name == "fromkeys" { return .Some(.DictFromkeys) }
+    if cid == CLS_STR && name == "maketrans" { return .Some(.StrMaketrans) }
     if cid == CLS_BYTES && name == "fromhex" { return .Some(.BytesFromHex) }
     if cid == CLS_FLOAT && name == "fromhex" { return .Some(.FloatFromHex) }
     if cid == CLS_TYPE && name == "__new__" { return .Some(.TypeNew) }
     if cid == CLS_TYPE && name == "__call__" { return .Some(.TypeCall) }
+    if cid == CLS_OBJECT && name == "__init__" { return .Some(.ObjectInit) }
+    if cid == CLS_OBJECT && name == "__new__" { return .Some(.ObjectNew) }
+    if cid == CLS_OBJECT && name == "__str__" { return .Some(.ObjectStr) }
+    if cid == CLS_OBJECT && name == "__repr__" { return .Some(.ObjectRepr) }
+    if cid == CLS_OBJECT && name == "__hash__" { return .Some(.ObjectHash) }
     if cid == CLS_OBJECT && name == "__setattr__" { return .Some(.ObjectSetattr) }
     if cid == CLS_OBJECT && name == "__getattribute__" { return .Some(.ObjectGetattribute) }
     .None
@@ -118,6 +124,7 @@ fn bytes_method_id(name: str) -> Option<BuiltinId> {
     else if name == "remove" { .Some(.ByteArrayRemove) }
     else if name == "reverse" { .Some(.ByteArrayReverse) }
     else if name == "clear" { .Some(.ByteArrayClear) }
+    else if name == "copy" { .Some(.ByteArrayCopy) }
     else { .None }
 }
 

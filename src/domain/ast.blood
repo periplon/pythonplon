@@ -165,7 +165,7 @@ pub enum StmtKind {
     For { target: u32, iter: u32, body: Block, orelse: Block }
     Try { body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block, finalbody: Block }
     With { items: Vec<WithItem>, body: Block }
-    FuncDef { name: u32, params: Vec<Param>, body: Block, decorators: Vec<u32> }
+    FuncDef { name: u32, params: Vec<Param>, body: Block, decorators: Vec<u32>, is_async: bool }
     ClassDef { name: u32, bases: Vec<u32>, keywords: Vec<CallArg>, body: Block, decorators: Vec<u32> }
     Import { names: Vec<ImportAlias> }
     ImportFrom { module: u32, level: u32, names: Vec<ImportAlias> }
@@ -182,6 +182,14 @@ pub struct Stmt {
     line: u32
 }
 
+/// A parsed module registered in the program (file or built-in shim).
+pub struct ModuleInfo {
+    name: str
+    path: str
+    is_pkg: bool
+    body: Block
+}
+
 /// The compiled unit produced by the parser.
 pub struct Program {
     exprs: Vec<Expr>
@@ -195,6 +203,29 @@ pub struct Program {
     sym_map: Map<str, u32>
     body: Block
     filename: str
+    mod_infos: Vec<ModuleInfo>
+    module_paths: Vec<str>
+}
+
+pub fn program_find_module(prog: Program, name: str) -> Option<u32> {
+    for i in 0..prog.mod_infos.len() {
+        if prog.mod_infos[i].name == name { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+pub fn program_has_module(prog: Program, name: str) -> bool {
+    program_find_module(prog, name) is .Some(_)
+}
+
+pub fn program_add_module(mut prog: Program, name: str, path: str, is_pkg: bool, body: Block) -> u32 {
+    let id = prog.mod_infos.len().to_u32()
+    prog.mod_infos.push(ModuleInfo { name: name.clone(), path: path.clone(), is_pkg, body })
+    id
+}
+
+pub fn program_add_path(mut prog: Program, move path: str) {
+    prog.module_paths.push(path)
 }
 
 pub fn empty_block() -> Block {

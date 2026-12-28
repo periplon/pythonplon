@@ -190,6 +190,10 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         vm.bytes_objs[bid.to_u64()].truncate(0)
         return .None
     }
+    if b is .ByteArrayCopy {
+        let cp = bs.clone()
+        return new_bytearray(mut vm, move cp)
+    }
     // Non-mutating methods (available on bytes and bytearray).
     if b is .BytesUpper || b is .BytesLower || b is .BytesCapitalize || b is .BytesTitle {
         let out: Vec<u8> = Vec.new()

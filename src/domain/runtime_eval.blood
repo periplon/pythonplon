@@ -1,0 +1,134 @@
+/// Runtime `eval()`/`exec()` support: parses dynamic source into a program
+/// stored on the VM and executes it against namespace dictionaries or the
+/// caller's environment.
+namespace pythonplon.domain
+
+fn code_attr(vm: Vm, iid: u32, name: str) -> Option<Value> {
+    for pair in vm.instances[iid.to_u64()].attrs {
+        if sym_name(vm, pair.0) == name { return .Some(pair.1) }
+    }
+    .None
+}
+
+fn dict_lookup_name(prog: Program, mut vm: Vm, did: u32, name: str) -> Option<Value> fails { PyErr } {
+    let k = new_str(mut vm, name)
+    dict_get_with_key(prog, mut vm, did, k)?
+}
+
+pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Vec<(u32, Value)>, is_exec: bool) -> Value fails { PyErr } {
+    let _ = kwargs
+    if args.len() < 1 {
+        fail make_err(CLS_TYPE_ERROR, "eval/exec expected at least 1 argument")
+    }
+    let mut_src = ""
+    let mut_mode: str = if is_exec { "exec" } else { "eval" }
+    let mut_fname = "<string>"
+    match args[0] {
+        .Str(sid) => { mut_src = str_content(vm, sid) }
+        .Instance(iid) => {
+            if code_attr(vm, iid, "co_source") is .Some(.Str(sid)) { mut_src = str_content(vm, sid) }
+            else { fail make_err(CLS_TYPE_ERROR, "eval/exec arg 1 must be a string or code object") }
+            if code_attr(vm, iid, "co_mode") is .Some(.Str(msid)) { mut_mode = str_content(vm, msid) }
+            if code_attr(vm, iid, "co_filename") is .Some(.Str(fsid)) { mut_fname = str_content(vm, fsid) }
+        }
+        _ => fail make_err(CLS_TYPE_ERROR, "eval/exec arg 1 must be a string or code object")
+    }
+    let mut_globals: Option<u32> = .None
+    if args.len() >= 2 && args[1] is .Dict(gid) { mut_globals = .Some(gid) }
+    let mut_locals: Option<u32> = .None
+    if args.len() >= 3 && args[2] is .Dict(lid) { mut_locals = .Some(lid) }
+    let wrapped = if mut_mode == "eval" { "__eval_result__ = (${mut_src})" } else { mut_src.clone() }
+    let dp: Program = prog.clone()
+    // Align dynamic symbol ids with VM symbol ids so name lookup and env
+    // bindings share the same numeric ids.
+    let vsyms = vm.symbols.clone()
+    let base_len = dp.symbols.len()
+    while base_len < vsyms.len() {
+        let nm = vsyms[base_len].clone()
+        dp.symbols.push(nm.clone())
+        dp.sym_map.insert(nm, base_len.to_u32())
+        base_len += 1
+    }
+    let body = parse_into(mut dp, wrapped, mut_fname)?
+    let new_i = vsyms.len()
+    while new_i < dp.symbols.len() {
+        let nm2 = dp.symbols[new_i].clone()
+        let _ = vm_intern(mut vm, nm2)
+        new_i += 1
+    }
+    let dp_idx = vm.dyn_progs.len().to_i64()
+    vm.dyn_progs.push(dp.clone())
+    let mut_eid: u32 = NO_ID
+    if mut_mode == "eval" {
+        if body.len > 0 {
+            let sid0 = dp.blocks[body.start.to_u64()]
+            match dp.stmts[sid0.to_u64()].kind {
+                .Assign { value, .. } => { mut_eid = value }
+                _ => {}
+            }
+        }
+    }
+    let nsyms = dp.symbols.len()
+    let env = new_env(mut vm, NO_ENV, .Module)
+    let call_env = vm.cur_env
+    for i in 0..nsyms {
+        let nm = dp.symbols[i].clone()
+        let mut_val: Option<Value> = .None
+        if mut_locals is .Some(lid) {
+            mut_val = dict_lookup_name(dp, mut vm, lid, nm.clone())?
+        }
+        if mut_val is .None {
+            if mut_globals is .Some(gid) {
+                mut_val = dict_lookup_name(dp, mut vm, gid, nm.clone())?
+            }
+        }
+        if mut_val is .None && mut_globals is .None && mut_locals is .None && call_env != NO_ENV {
+            let vsym = vm_intern(mut vm, nm.clone())
+            match env_get(vm, call_env, vsym) {
+                .Some(v) => { mut_val = .Some(v) }
+                .None => {}
+            }
+        }
+        if mut_val is .None {
+            let vsym2 = vm_intern(mut vm, nm.clone())
+            if vm.builtin_vars.get_cloned(vsym2) is .Some(bv) { mut_val = .Some(bv) }
+        }
+        if mut_val is .Some(v) { env_define(mut vm, env, i.to_u32(), v) }
+    }
+    let prev_dp = vm.cur_dyn_prog
+    vm.cur_dyn_prog = dp_idx
+    let mut_result: Value = .None
+    if mut_mode == "eval" {
+        if mut_eid != NO_ID {
+            let r = eval_expr(dp, mut vm, env, mut_eid) catch { e => {
+                vm.cur_dyn_prog = prev_dp
+                fail e
+            }}
+            mut_result = r
+        }
+    } else {
+        let flow = exec_block(dp, mut vm, env, body) catch { e => {
+            vm.cur_dyn_prog = prev_dp
+            fail e
+        }}
+        let _ = flow
+        // Write back to globals/locals dictionaries when supplied.
+        let mut_target: Option<u32> = .None
+        if mut_locals is .Some(lid) { mut_target = .Some(lid) }
+        if mut_target is .None {
+            if mut_globals is .Some(gid) { mut_target = .Some(gid) }
+        }
+        if mut_target is .Some(target) {
+            let evars = vm.envs[env.to_u64()].vars.clone()
+            for pair in evars {
+                let nm = sym_name(vm, pair.0)
+                let k = new_str(mut vm, nm)
+                dict_set(dp, mut vm, target, k, pair.1)?
+            }
+        }
+    }
+    vm.cur_dyn_prog = prev_dp
+    let _ = prog
+    let _ = dp
+    mut_result
+}

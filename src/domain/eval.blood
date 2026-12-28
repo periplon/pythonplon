@@ -116,8 +116,8 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow fails { PyEr
             exec_try(prog, mut vm, env, body, handlers, handler_blocks, orelse, finalbody)?
         }
         .With { items, body } => exec_with(prog, mut vm, env, items, 0, body)?,
-        .FuncDef { name, params, body, decorators } => {
-            let fn_val = make_user_function(prog, mut vm, env, name, params, body)?
+        .FuncDef { name, params, body, decorators, is_async } => {
+            let fn_val = make_user_function(prog, mut vm, env, name, params, body, is_async)?
             let final = apply_decorators(prog, mut vm, decorators.clone(), env, fn_val)?
             env_define(mut vm, env, name, final)
             .Normal
@@ -129,16 +129,16 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow fails { PyEr
         .Import { names } => {
             for alias in names {
                 let modname = prog.str_pool.get_cloned(alias.name.to_u64()) ?? ""
-                let m = import_module(prog, mut vm, modname)?
+                let m = import_module_scoped(prog, mut vm, modname.clone(), 0, "")?
                 if alias.asname != NO_ID {
                     env_define(mut vm, env, alias.asname, m)
                 } else {
                     let dot = modname.find(".") ?? modname.len()
                     let top = str_char_slice(modname, 0, dot)
-                    let sym = vm_intern(mut vm, top)
+                    let sym = vm_intern(mut vm, top.clone())
                     if top == modname { env_define(mut vm, env, sym, m) }
                     else {
-                        let topm = import_module(prog, mut vm, top)?
+                        let topm = import_module_scoped(prog, mut vm, top, 0, "")?
                         env_define(mut vm, env, sym, topm)
                     }
                 }
@@ -146,22 +146,17 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow fails { PyEr
             .Normal
         }
         .ImportFrom { module, level, names } => {
-            let _ = level
             let modname = prog.str_pool.get_cloned(module.to_u64()) ?? ""
-            let m = import_module(prog, mut vm, modname)?
+            let pkg = current_package(mut vm, env)
+            let m = import_module_scoped(prog, mut vm, modname.clone(), level, pkg.clone())?
             for alias in names {
                 let nm = prog.str_pool.get_cloned(alias.name.to_u64()) ?? ""
                 if nm == "*" {
-                    let mut_m = m
-                    if mut_m is .Module(mid) {
-                        let attrs = vm.modules[mid.to_u64()].attrs.clone()
-                        for pair in attrs { env_define(mut vm, env, pair.0, pair.1) }
-                    }
+                    let pairs = module_star_names(prog, mut vm, m)?
+                    for pair in pairs { env_define(mut vm, env, pair.0, pair.1) }
                 } else {
-                    let sym = vm_intern(mut vm, nm)
-                    let v = get_attr(prog, mut vm, m, sym) catch {
-                        _ => fail make_err(CLS_IMPORT_ERROR, "cannot import name '${nm}' from '${modname}'")
-                    }
+                    let sym = vm_intern(mut vm, nm.clone())
+                    let v = from_import_attr(prog, mut vm, m, modname.clone(), nm, level, pkg.clone())?
                     let bind_sym = if alias.asname != NO_ID { alias.asname } else { sym }
                     env_define(mut vm, env, bind_sym, v)
                 }
@@ -185,7 +180,7 @@ fn block_docstring(prog: Program, block: Block) -> Option<str> {
     Option.None
 }
 
-fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Vec<Param>, body: Block) -> Value fails { PyErr } {
+fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Vec<Param>, body: Block, is_async: bool) -> Value fails { PyErr } {
     // Methods defined in a class body must not capture the class namespace.
     let cenv = env
     let mut_cenv = cenv
@@ -207,7 +202,7 @@ fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Ve
     scan_decls(prog, body, mut gdecls, mut ndecls)
     let fval = make_function(mut vm, fname, params.clone(), defaults, body, mut_cenv, doc, local_syms, gdecls, ndecls)
     if fval is .Func(fid) {
-        vm.funcs[fid.to_u64()].is_gen = block_has_yield(prog, body)
+        vm.funcs[fid.to_u64()].is_gen = block_has_yield(prog, body) || is_async
     }
     fval
 }
@@ -1098,7 +1093,11 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value fails
                     defaults.push(.None)
                 }
             }
-            make_lambda(mut vm, "<lambda>", params.clone(), defaults, body, mut_cenv)
+            let lv = make_lambda(mut vm, "<lambda>", params.clone(), defaults, body, mut_cenv)
+            if lv is .Func(lfid) {
+                if expr_has_yield(prog, body) { vm.funcs[lfid.to_u64()].is_gen = true }
+            }
+            lv
         }
         .Call { func, args } => eval_call(prog, mut vm, env, func, args)?,
         .Attr { obj, name } => {

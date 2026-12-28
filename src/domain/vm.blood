@@ -36,6 +36,8 @@ pub struct FuncObj {
     globals_decl: Vec<u32>
     nonlocals_decl: Vec<u32>
     attrs: Vec<(u32, Value)>
+    dict_obj: u32
+    dyn_prog: i64
 }
 
 pub struct ClassObj {
@@ -61,6 +63,9 @@ pub struct BoundObj {
 pub struct ModuleObj {
     name: str
     attrs: Vec<(u32, Value)>
+    env: u32
+    path: str
+    ok: bool
 }
 
 @derive(Copy)
@@ -160,6 +165,10 @@ pub struct Vm {
     gens: Vec<GenObj>
     genexp_codes: Map<u32, u32>
     last_stop_value: Value
+    module_paths: Vec<str>
+    sys_modules: Value
+    dyn_progs: Vec<Program>
+    cur_dyn_prog: i64
 }
 
 // ---- construction --------------------------------------------------------
@@ -214,7 +223,14 @@ pub fn vm_init(prog: Program) -> Vm {
         gens: Vec.new(),
         genexp_codes: Map.new(),
         last_stop_value: .None,
+        module_paths: Vec.new(),
+        sys_modules: .None,
+        dyn_progs: Vec.new(),
+        cur_dyn_prog: -1,
     }
+    for p in prog.module_paths { vm.module_paths.push(p.clone()) }
+    let sysmods = new_dict_empty(mut vm)
+    vm.sys_modules = sysmods
     for s in prog.symbols {
         vm.symbols.push(s.clone())
         let id = (vm.symbols.len() - 1).to_u32()
@@ -342,6 +358,14 @@ fn init_classes(mut vm: Vm) {
     add_class(mut vm, "suppress", [CLS_OBJECT])
     add_class(mut vm, "generator_context_manager", [CLS_OBJECT])
     add_class(mut vm, "contextmanager_wrapper", [CLS_OBJECT])
+    add_class(mut vm, "TextIOWrapper", [CLS_OBJECT])
+    add_class(mut vm, "TextIOWrapper", [CLS_OBJECT])
+    add_class(mut vm, "TextIOWrapper", [CLS_OBJECT])
+    add_class(mut vm, "traceback", [CLS_OBJECT])
+    add_class(mut vm, "frame", [CLS_OBJECT])
+    add_class(mut vm, "GenericAlias", [CLS_OBJECT])
+    add_class(mut vm, "memoryview", [CLS_OBJECT])
+    add_class(mut vm, "complex", [CLS_OBJECT])
 }
 
 fn register_builtin(mut vm: Vm, name: str, f: BuiltinId) {
@@ -356,6 +380,7 @@ fn register_class_name(mut vm: Vm, name: str, cls: u32) {
 
 fn init_builtins(mut vm: Vm) {
     register_builtin(mut vm, "print", .Print)
+    register_builtin(mut vm, "__import__", .ImportBuiltin)
     register_builtin(mut vm, "len", .Len)
     register_builtin(mut vm, "abs", .Abs)
     register_builtin(mut vm, "min", .Min)
@@ -394,6 +419,13 @@ fn init_builtins(mut vm: Vm) {
     register_builtin(mut vm, "super", .Super)
     register_builtin(mut vm, "dir", .Dir)
     register_builtin(mut vm, "vars", .Vars)
+    register_builtin(mut vm, "compile", .CompileBuiltin)
+    register_builtin(mut vm, "eval", .EvalBuiltin)
+    register_builtin(mut vm, "exec", .ExecBuiltin)
+    register_builtin(mut vm, "globals", .Globals)
+    register_builtin(mut vm, "locals", .Locals)
+    register_class_name(mut vm, "memoryview", CLS_MEMORYVIEW)
+    register_class_name(mut vm, "complex", CLS_COMPLEX)
     register_class_name(mut vm, "classmethod", CLS_CLASSMETHOD)
     register_class_name(mut vm, "staticmethod", CLS_STATICMETHOD)
     register_class_name(mut vm, "property", CLS_PROPERTY)
@@ -589,6 +621,21 @@ pub fn new_set_empty(mut vm: Vm) -> Value {
     let id = vm.sets.len().to_u32()
     vm.sets.push(Vec.new())
     .Set(id)
+}
+
+pub fn new_generic_alias(prog: Program, mut vm: Vm, origin: Value, args_val: Value) -> Value fails { PyErr } {
+    let id = vm.instances.len().to_u32()
+    let attrs: Vec<(u32, Value)> = Vec.new()
+    let osym = vm_intern(mut vm, "__origin__")
+    attrs.push((osym, origin))
+    let asym = vm_intern(mut vm, "__args__")
+    let args_tuple = if args_val is .Tuple(_) { args_val } else { new_tuple(mut vm, [args_val]) }
+    attrs.push((asym, args_tuple))
+    let psym = vm_intern(mut vm, "__parameters__")
+    let empty: Vec<Value> = Vec.new()
+    attrs.push((psym, new_tuple(mut vm, move empty)))
+    vm.instances.push(InstObj { class: CLS_GENERIC_ALIAS, attrs })
+    .Instance(id)
 }
 
 pub fn new_instance(mut vm: Vm, class: u32) -> Value {

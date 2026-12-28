@@ -65,20 +65,26 @@ src/
     methods*.blood            Builtin methods for str, list/tuple/dict/set/int/float, bytes
     generators.blood          Generator bytecode compiler + resumable execution (yield/send/throw/close/yield from)
     contextlib.blood          Built-in contextlib support (contextmanager, suppress)
-    modules.blood             Built-in `math`, `sys` and `contextlib` modules
+    modules.blood             Built-in `math`, `sys`, `builtins`, module importer and `sys.modules`
+    imports.blood             Pure AST import collector + shim-module registry
+    runtime_eval.blood        Dynamic `eval`/`exec` over cloned/merged program arenas
+    shims.blood               Embedded Python shims (`itertools`, `collections.namedtuple`, `unittest`, ...)
   application/
     interpreter.blood         Use cases: run_source / run_string / run_embedded / run_with_bindings
     interpreter_tests.blood   Embedding tests
   ports/
     source_loader.blood       Port: SourceLoader service (load(path) -> str)
   adapters/
-    cli.blood                 CLI adapter (argv, stdin? no, files, stdio, -c)
+    cli.blood                 CLI adapter (argv, files, stdio, -c, stdlib path discovery)
     loaders.blood             Live SourceLoader adapter using std.sys.Fs
+    stdlib_loader.blood       Recursive .py loader parsing stdlib modules into Program
 examples/
   embed_demo.blood            Example host application embedding pythonplon
 tests/
   tools/oracle.py             Differential conformance runner (CPython vs pythonplon)
+  tools/cpython_tests.py      Runs the vendored CPython v3.9.6 test subset
   conformance/                35-file corpus (~2282 checks) with expected transcripts
+  cpython/                    15 CPython v3.9.6 unittest files (88 tests)
 bench/
   benchmarks.py               Pure-Python benchmark kernels
   run_bench.py                Timing harness comparing against CPython
@@ -97,11 +103,12 @@ rules and key decisions.
 Requires Blood 0.0.25 (or compatible) and Clang 16+.
 
 ```sh
-blood test                      # Blood unit tests (43 tests across lexer/parser/embedding/demo)
+blood test                      # Blood unit tests (46 tests across lexer/parser/embedding/demo)
 blood check                     # type/ownership/failure checking
-blood lint                      # 0 errors, 0 warnings
+blood lint                      # 0 errors
 blood build pythonplon.cli.main -o ./pythonplon
 python3 tests/tools/oracle.py --bin ./pythonplon      # differential conformance vs CPython 3.9
+python3 tests/tools/cpython_tests.py --bin ./pythonplon # CPython v3.9.6 test subset
 python3 tests/tools/oracle.py --write-expected        # regenerate expected transcripts (oracle)
 python3 bench/run_bench.py --runs 5                   # performance comparison vs CPython
 blood run pythonplon.examples.embed_demo.main         # embedding demo
@@ -112,13 +119,22 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
 - Differential conformance: **35 / 35** corpus files pass (~2282 individual checks): all tier-1
   (15/15), tier-2 (12/12) and tier-3 (8/8) files, including generators (`yield`, `send`, `throw`,
   `close`, `yield from`, lazy generator expressions) and `contextlib` (`contextmanager`, `suppress`).
-- Not implemented: complex numbers (`(-1.0) ** 0.5` evaluates to NaN instead of a complex value),
-  `async`/`await`, `exec`/`eval`, file I/O builtins (`open`), stdlib modules beyond `math`, `sys`
-  and `contextlib`, garbage collection (execution is bounded by process lifetime; arenas are
-  append-only), full Unicode case-fold/category tables (ASCII + common ranges implemented),
-  recursion limit around ~900 Python frames, and a handful of minor edge semantics listed at the
-  end of `docs/CONFORMANCE.md` (augmented-assignment target re-evaluation, positional-only `/`
-  parameters, `round` on BigInt with `ndigits`, f-string sub-expression error line offsets).
+- Standard library: the CLI discovers the host Python 3.9 `Lib/` tree (or `PYTHONPLON_PATH` /
+  `PYTHONPLON_STDLIB`), recursively parses imported `.py` files into the shared arena, and runs
+  real stdlib modules such as `functools`, `copy`, `types`, `abc`, `weakref`, `reprlib`, `heapq`,
+  `bisect`, `operator`, `keyword`, `__future__`, `collections` internals and `contextlib`. Missing
+  C-backed or platform modules are replaced by embedded Python shims (`itertools`, `_thread`,
+  `_weakref`, `_abc`, `_collections`, `collections.namedtuple`, `gc`, a `unittest` test harness,
+  and a small `test.support`). `eval`/`exec`/`compile`, relative/package imports, `sys.path`,
+  `sys.modules`, `__import__`, star imports and `__main__` module registration are implemented.
+- CPython tests: **15 / 15** vendored CPython v3.9.6 test files pass (88 test methods).
+- Not implemented: full complex numbers (a `complex` class exists, but `1j` literals evaluate as
+  floats and arithmetic is not complex), full `async`/`await` semantics (async defs parse and
+  behave as generators), file I/O builtins (`open`), C extensions and modules needing them
+  (`_io`, `_sre`/`re`, `_struct`/`struct`, `os`, `array`, `zlib`, ...), garbage collection
+  (arenas are append-only), full Unicode case-fold/category tables (ASCII + common ranges
+  implemented), recursion limit around ~900 Python frames, and a handful of minor edge semantics
+  listed at the end of `docs/CONFORMANCE.md`.
 - See `docs/CONFORMANCE.md` for exact numbers and `docs/formal/PROOFS.md` for formally stated
   invariants and proof sketches.
 

@@ -70,6 +70,8 @@ pub fn parse_source(source: str, filename: str) -> Program fails { PyErr } {
         sym_map: Map.new(),
         body: empty_block(),
         filename: filename.clone(),
+        mod_infos: Vec.new(),
+        module_paths: Vec.new(),
     }
     let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0 }
     parse_module(mut prog, mut p)?
@@ -89,7 +91,39 @@ fn parse_module(mut prog: Program, mut p: Parser) fails { PyErr } {
     prog.body = b
 }
 
+/// Parses `source` into the shared `Program` arenas and returns its body block.
+/// Used to append imported modules to the single program arena.
+pub fn parse_into(mut prog: Program, source: str, filename: str) -> Block fails { PyErr } {
+    let _ = filename
+    let lx = lex(source)?
+    let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0 }
+    let stmts: Vec<u32> = Vec.new()
+    while cur_kind(p) != .Eof {
+        if cur_kind(p) == .Newline {
+            advance(mut p)
+        } else {
+            parse_statement_into(mut prog, mut p, mut stmts)?
+        }
+    }
+    make_block(mut prog, stmts)
+}
+
 // ---- statements ----------------------------------------------------------
+
+
+fn is_valid_assign_target(prog: Program, eid: u32) -> bool {
+    match prog.exprs[eid.to_u64()].kind {
+        .Name(_) | .Attr { .. } | .Subscript { .. } => true,
+        .Tuple(items) | .List(items) => {
+            for it in items {
+                if !is_valid_assign_target(prog, it) { return false }
+            }
+            true
+        }
+        .Starred(inner) => is_valid_assign_target(prog, inner),
+        _ => false
+    }
+}
 
 fn parse_statement_into(mut prog: Program, mut p: Parser, mut out: Vec<u32>) fails { PyErr } {
     let k = cur_kind(p)
@@ -100,7 +134,20 @@ fn parse_statement_into(mut prog: Program, mut p: Parser, mut out: Vec<u32>) fai
         let s = parse_compound(mut prog, mut p)?
         out.push(s)
     } else if k == .KwAsync {
-        fail syntax("async is not supported", cur(p).line)
+        advance(mut p)
+        let k2 = cur_kind(p)
+        if k2 == .KwDef {
+            let s = parse_def(mut prog, mut p, Vec.new(), true)?
+            out.push(s)
+        } else if k2 == .KwFor {
+            let s = parse_for(mut prog, mut p)?
+            out.push(s)
+        } else if k2 == .KwWith {
+            let s = parse_with(mut prog, mut p)?
+            out.push(s)
+        } else {
+            fail syntax("invalid syntax", cur(p).line)
+        }
     } else {
         let line = cur(p).line
         let stmts = parse_simple_line(mut prog, mut p)?
@@ -119,7 +166,7 @@ fn parse_compound(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     if k == .KwFor { return parse_for(mut prog, mut p)? }
     if k == .KwTry { return parse_try(mut prog, mut p)? }
     if k == .KwWith { return parse_with(mut prog, mut p)? }
-    if k == .KwDef { return parse_def(mut prog, mut p, Vec.new())? }
+    if k == .KwDef { return parse_def(mut prog, mut p, Vec.new(), false)? }
     if k == .KwClass { return parse_class(mut prog, mut p, Vec.new())? }
     fail syntax("invalid syntax", cur(p).line)
 }
@@ -133,7 +180,11 @@ fn parse_decorated(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
         if cur_kind(p) == .Newline { advance(mut p) }
     }
     let k = cur_kind(p)
-    if k == .KwDef { parse_def(mut prog, mut p, move decorators)? }
+    if k == .KwDef { parse_def(mut prog, mut p, move decorators, false)? }
+    else if k == .KwAsync {
+        advance(mut p)
+        parse_def(mut prog, mut p, move decorators, true)?
+    }
     else if k == .KwClass { parse_class(mut prog, mut p, move decorators)? }
     else { fail syntax("invalid syntax", cur(p).line) }
 }
@@ -255,7 +306,7 @@ fn parse_with(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     add_stmt(mut prog, move StmtKind.With { items, body }, line)
 }
 
-fn parse_def(mut prog: Program, mut p: Parser, move decorators: Vec<u32>) -> u32 fails { PyErr } {
+fn parse_def(mut prog: Program, mut p: Parser, move decorators: Vec<u32>, is_async: bool) -> u32 fails { PyErr } {
     let line = cur(p).line
     advance(mut p)
     let nt = expect_name(mut p)?
@@ -269,7 +320,7 @@ fn parse_def(mut prog: Program, mut p: Parser, move decorators: Vec<u32>) -> u32
     }
     expect(mut p, .Colon)?
     let body = parse_suite_body(mut prog, mut p)?
-    add_stmt(mut prog, move StmtKind.FuncDef { name, params, body, decorators }, line)
+    add_stmt(mut prog, move StmtKind.FuncDef { name, params, body, decorators, is_async }, line)
 }
 
 fn parse_class(mut prog: Program, mut p: Parser, move decorators: Vec<u32>) -> u32 fails { PyErr } {
@@ -485,6 +536,7 @@ fn parse_simple_stmt(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     let lhs = parse_star_expr_list(mut prog, mut p)?
     let k2 = cur_kind(p)
     if k2 == .Assign {
+        if !is_valid_assign_target(prog, lhs) { fail syntax("cannot assign to expression here", line) }
         let targets: Vec<u32> = Vec.new()
         targets.push(lhs)
         let value = NO_ID
@@ -493,6 +545,7 @@ fn parse_simple_stmt(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
             advance(mut p)
             let rhs = parse_star_expr_list(mut prog, mut p)?
             if cur_kind(p) == .Assign {
+                if !is_valid_assign_target(prog, rhs) { fail syntax("cannot assign to expression here", line) }
                 targets.push(rhs)
             } else {
                 value = rhs
@@ -513,6 +566,11 @@ fn parse_simple_stmt(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
         return add_stmt(mut prog, move StmtKind.AnnAssign { target: lhs, value }, line)
     }
     if is_augassign(k2) {
+        let is_valid = match prog.exprs[lhs.to_u64()].kind {
+            .Name(_) | .Attr { .. } | .Subscript { .. } => true,
+            _ => false
+        }
+        if !is_valid { fail syntax("illegal expression for augmented assignment", line) }
         let op = aug_op(k2)
         advance(mut p)
         let value = parse_expr_list(mut prog, mut p)?

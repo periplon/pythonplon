@@ -253,6 +253,12 @@ fn scan_number(src: str, mut st: LexState) -> Token fails { PyErr } {
             }
         }
     }
+    let num_end = st.pos
+    let jb = byte_at(src, st.pos)
+    if jb == 'j' || jb == 'J' {
+        adv(mut st, 1)
+        is_float = true
+    }
     // A number may not be immediately followed by a non-keyword identifier.
     let tail = byte_at(src, st.pos)
     if is_ident_start(tail) {
@@ -271,7 +277,7 @@ fn scan_number(src: str, mut st: LexState) -> Token fails { PyErr } {
         }
     }
     let raw = own_slice(src, start, st.pos)
-    let clean = strip_underscores(own_slice(src, parse_start, st.pos))
+    let clean = strip_underscores(own_slice(src, parse_start, num_end))
     if is_float {
         let fv = std.num.parse_f64(clean) ?? 0.0
         st.strings.push(raw)

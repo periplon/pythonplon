@@ -61,7 +61,11 @@ Dependencies point **inward** only:
 | `domain/iter.blood` | iteration protocol: `iter`/`next`, ranges, dict views, lazy `map`/`filter`/`zip`/`enumerate`, iterators |
 | `domain/generators.blood` | generator AST compiler (`GenCode`/`Op`), resumable stack machine (`GenObj`, `gen_resume`), `send`/`throw`/`close`, `yield from`, lazy genexprs |
 | `domain/contextlib.blood` | `contextlib.contextmanager` decorator and `suppress` built-ins |
-| `domain/modules.blood` | pure built-in modules exposed as Python modules (`math`, `sys`, `contextlib`) |
+| `domain/modules.blood` | pure built-in modules (`math`, `sys`, `builtins`), file-module importer (`__import__`, relative/star imports, live module envs, `sys.modules`) |
+| `domain/imports.blood` | pure AST walker collecting static imports; embedded shim module registry |
+| `domain/runtime_eval.blood` | runtime `eval`/`exec`: parses dynamic source into a cloned/extended program arena stored on `Vm` |
+| `domain/shims.blood` | embedded Python sources for C-backed/standard shims (`itertools`, `_collections`, `unittest`, ...) |
+| `adapters/stdlib_loader.blood` | filesystem BFS loader that parses imported stdlib `.py` files into the `Program` arena |
 
 ## Key design decisions
 

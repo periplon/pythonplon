@@ -52,8 +52,16 @@ pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: V
             return EmbeddedOutcome { outcome: Outcome { stdout: "", stderr: text, exit_code: 1 }, globals: Vec.new() }
         }
     }
+    pythonplon.domain.register_shim_modules(mut prog)
+    run_parsed_with_bindings(prog, filename, argv, bindings)
+}
+
+/// Executes an already-parsed program (with any preloaded file modules in
+/// `prog.mod_infos`) and optional host bindings.
+pub fn run_parsed_with_bindings(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome {
     let vm = pythonplon.domain.vm_init(prog)
     vm.argv = argv.clone()
+    pythonplon.domain.register_main_module(prog, mut vm, filename)
     let dunder_name = pythonplon.domain.vm_intern(mut vm, "__name__")
     let main_name = pythonplon.domain.new_str(mut vm, "__main__")
     pythonplon.domain.env_define(mut vm, 0, dunder_name, main_name)
@@ -89,6 +97,11 @@ pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: V
         outcome: Outcome { stdout: vm.out, stderr: vm.err_out, exit_code: 0 },
         globals: gs2,
     }
+}
+
+/// Executes a parsed program with no host bindings.
+pub fn run_program(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>) -> Outcome {
+    run_parsed_with_bindings(prog, filename, argv, Vec.new()).outcome
 }
 
 /// Convenience wrapper for embedded use with no argv beyond the filename.

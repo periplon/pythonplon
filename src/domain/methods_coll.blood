@@ -50,6 +50,231 @@ pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value
     if b is .ObjectInit {
         return Value.None
     }
+    if b is .ObjectStr {
+        need_count("__str__", args, 1, 1)?
+        let st = py_str(prog, mut vm, args[0])?
+        return new_str(mut vm, st)
+    }
+    if b is .ClassMethodGet {
+        if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "__get__ expected self") }
+        let f = desc_get(vm, args[0], "func") ?? Value.None
+        if args.len() >= 3 && args[2] is .Class(owner_c) {
+            return bind_if_method(mut vm, f, .Class(owner_c))
+        }
+        if args.len() >= 2 { return bind_if_method(mut vm, f, args[1]) }
+        return f
+    }
+    if b is .StaticMethodGet {
+        if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "__get__ expected self") }
+        return desc_get(vm, args[0], "func") ?? Value.None
+    }
+    if b is .PropertyGet {
+        if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "__get__ expected self") }
+        let f = desc_get(vm, args[0], "fget") ?? Value.None
+        if args.len() >= 2 && !(args[1] is .None) {
+            let m = bind_if_method(mut vm, f, args[1])
+            return call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+        }
+        return args[0]
+    }
+    if b is .FunctionGet {
+        if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "__get__ expected self") }
+        let f = args[0]
+        if args.len() >= 2 && !(args[1] is .None) { return bind_if_method(mut vm, f, args[1]) }
+        return f
+    }
+    if b is .FuncDictUpdate {
+        if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "update expected self") }
+        let fid = func_dict_fid(vm, args[0]) ?? fail make_err(CLS_TYPE_ERROR, "expected function dict")
+        if args.len() >= 2 {
+            let other = args[1]
+            if other is .Dict(did) {
+                let es = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
+                for en in es {
+                    if en.0 is .Str(sid) {
+                        let nm = str_content(vm, sid)
+                        let sym = vm_intern(mut vm, nm)
+                        vars_set_pub(mut vm.funcs[fid.to_u64()].attrs, sym, en.1)
+                    }
+                }
+            } else if func_dict_fid(vm, other) is .Some(ofid) {
+                let pairs = vm.funcs[ofid.to_u64()].attrs.clone()
+                for pair in pairs { vars_set_pub(mut vm.funcs[fid.to_u64()].attrs, pair.0, pair.1) }
+            } else {
+                let it = py_iter(prog, mut vm, other)?
+                loop {
+                    match py_next(prog, mut vm, it)? {
+                        .Some(pairv) => {
+                            let vals = collect_iter(prog, mut vm, pairv)?
+                            if vals.len() == 2 && vals[0] is .Str(sid) {
+                                let sym = vm_intern(mut vm, str_content(vm, sid))
+                                vars_set_pub(mut vm.funcs[fid.to_u64()].attrs, sym, vals[1])
+                            }
+                        }
+                        .None => break
+                    }
+                }
+            }
+        }
+        for pair in kwargs {
+            vars_set_pub(mut vm.funcs[fid.to_u64()].attrs, pair.0, pair.1)
+        }
+        return Value.None
+    }
+    if b is .FuncDictGet {
+        need_self(args, "get")?
+        let fid = func_dict_fid(vm, args[0]) ?? fail make_err(CLS_TYPE_ERROR, "expected function dict")
+        if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "get expected key") }
+        let key_s = match args[1] { .Str(sid) => str_content(vm, sid), _ => fail key_error(mut vm, args[1]) }
+        for pair in vm.funcs[fid.to_u64()].attrs.clone() {
+            if sym_name(vm, pair.0) == key_s { return pair.1 }
+        }
+        if args.len() >= 3 { return args[2] }
+        return Value.None
+    }
+    if b is .FuncDictKeys || b is .FuncDictValues || b is .FuncDictItems {
+        need_self(args, "keys")?
+        let fid = func_dict_fid(vm, args[0]) ?? fail make_err(CLS_TYPE_ERROR, "expected function dict")
+        let attrs = vm.funcs[fid.to_u64()].attrs.clone()
+        let out: Vec<Value> = Vec.new()
+        for pair in attrs {
+            let nm = sym_name(vm, pair.0)
+            let k = new_str(mut vm, nm)
+            if b is .FuncDictKeys {
+                out.push(k)
+            } else if b is .FuncDictValues {
+                out.push(pair.1)
+            } else {
+                let tup: Vec<Value> = [k, pair.1]
+                out.push(new_tuple(mut vm, move tup))
+            }
+        }
+        return new_list(mut vm, move out)
+    }
+    if b is .FuncDictPop {
+        need_self(args, "pop")?
+        let fid = func_dict_fid(vm, args[0]) ?? fail make_err(CLS_TYPE_ERROR, "expected function dict")
+        if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "pop expected key") }
+        let key_s = match args[1] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }
+        let attrs = vm.funcs[fid.to_u64()].attrs.clone()
+        let kept: Vec<(u32, Value)> = Vec.new()
+        let mut_val: Option<Value> = .None
+        for pair in attrs {
+            if sym_name(vm, pair.0) == key_s { mut_val = .Some(pair.1) } else { kept.push(pair) }
+        }
+        if mut_val is .Some(v) {
+            vm.funcs[fid.to_u64()].attrs = kept
+            return v
+        }
+        if args.len() >= 3 { return args[2] }
+        fail key_error(mut vm, args[1])
+    }
+    if b is .FuncDictClear {
+        need_self(args, "clear")?
+        let fid = func_dict_fid(vm, args[0]) ?? fail make_err(CLS_TYPE_ERROR, "expected function dict")
+        vm.funcs[fid.to_u64()].attrs = Vec.new()
+        return Value.None
+    }
+    if b is .FuncDictCopy {
+        need_self(args, "copy")?
+        let fid = func_dict_fid(vm, args[0]) ?? fail make_err(CLS_TYPE_ERROR, "expected function dict")
+        let d = new_dict_empty(mut vm)
+        let did = match d { .Dict(i) => i, _ => 0 }
+        for pair in vm.funcs[fid.to_u64()].attrs.clone() {
+            let k = new_str(mut vm, sym_name(vm, pair.0))
+            dict_set(prog, mut vm, did, k, pair.1)?
+        }
+        return d
+    }
+    if b is .FuncDictSetdefault {
+        need_self(args, "setdefault")?
+        let fid = func_dict_fid(vm, args[0]) ?? fail make_err(CLS_TYPE_ERROR, "expected function dict")
+        if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "setdefault expected key") }
+        let key_s = match args[1] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }
+        for pair in vm.funcs[fid.to_u64()].attrs.clone() {
+            if sym_name(vm, pair.0) == key_s { return pair.1 }
+        }
+        let dv: Value = if args.len() >= 3 { args[2] } else { Value.None }
+        let sym = vm_intern(mut vm, key_s)
+        vars_set_pub(mut vm.funcs[fid.to_u64()].attrs, sym, dv)
+        return dv
+    }
+    if b is .FuncDictLen {
+        need_self(args, "len")?
+        let fid = func_dict_fid(vm, args[0]) ?? fail make_err(CLS_TYPE_ERROR, "expected function dict")
+        return .Int(vm.funcs[fid.to_u64()].attrs.len().to_i64())
+    }
+    if b is .FuncDictContains {
+        need_self(args, "contains")?
+        let fid = func_dict_fid(vm, args[0]) ?? fail make_err(CLS_TYPE_ERROR, "expected function dict")
+        if args.len() < 2 || !(args[1] is .Str(_)) { return .Bool(false) }
+        let key_s = if args[1] is .Str(sid) { str_content(vm, sid) } else { "" }
+        for pair in vm.funcs[fid.to_u64()].attrs.clone() {
+            if sym_name(vm, pair.0) == key_s { return .Bool(true) }
+        }
+        return .Bool(false)
+    }
+    if b is .FuncDictEq || b is .FuncDictNe {
+        need_self(args, "eq")?
+        let fid = func_dict_fid(vm, args[0]) ?? fail make_err(CLS_TYPE_ERROR, "expected function dict")
+        if args.len() < 2 { return .Bool(false) }
+        let other = args[1]
+        let mut_eq = false
+        if other is .Dict(did) {
+            let es = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
+            let attrs = vm.funcs[fid.to_u64()].attrs.clone()
+            if es.len() == attrs.len() {
+                mut_eq = true
+                for pair in attrs {
+                    let nm = sym_name(vm, pair.0)
+                    let mut_found = false
+                    for en in es.clone() {
+                        if en.0 is .Str(sid) && str_content(vm, sid) == nm {
+                            mut_found = true
+                            if !(rich_cmp(prog, mut vm, .Eq, pair.1, en.1)?) { mut_eq = false }
+                        }
+                    }
+                    if !mut_found { mut_eq = false }
+                }
+            }
+        }
+        if b is .FuncDictNe { return .Bool(!mut_eq) }
+        return .Bool(mut_eq)
+    }
+    if b is .ObjectEq {
+        need_count("__eq__", args, 2, 2)?
+        return .Bool(rich_cmp(prog, mut vm, .Eq, args[0], args[1])?)
+    }
+    if b is .ObjectNe {
+        need_count("__ne__", args, 2, 2)?
+        return .Bool(rich_cmp(prog, mut vm, .Ne, args[0], args[1])?)
+    }
+    if b is .ObjectLt {
+        need_count("__lt__", args, 2, 2)?
+        return .Bool(rich_cmp(prog, mut vm, .Lt, args[0], args[1])?)
+    }
+    if b is .ObjectLe {
+        need_count("__le__", args, 2, 2)?
+        return .Bool(rich_cmp(prog, mut vm, .Le, args[0], args[1])?)
+    }
+    if b is .ObjectGt {
+        need_count("__gt__", args, 2, 2)?
+        return .Bool(rich_cmp(prog, mut vm, .Gt, args[0], args[1])?)
+    }
+    if b is .ObjectGe {
+        need_count("__ge__", args, 2, 2)?
+        return .Bool(rich_cmp(prog, mut vm, .Ge, args[0], args[1])?)
+    }
+    if b is .ObjectRepr {
+        need_count("__repr__", args, 1, 1)?
+        let rp = py_repr(prog, mut vm, args[0])?
+        return new_str(mut vm, rp)
+    }
+    if b is .ObjectHash {
+        need_count("__hash__", args, 1, 1)?
+        let h = py_hash(prog, mut vm, args[0])?
+        return .Int(h)
+    }
     if b is .ObjectSetattr {
         need_count("__setattr__", args, 3, 3)?
         let nm = match args[1] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }

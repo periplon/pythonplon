@@ -1,0 +1,1167 @@
+/// Sources of stdlib modules that CPython implements in C but that we provide
+/// as embedded Python shims parsed into the same program arena.
+namespace pythonplon.domain
+
+pub fn shim_sources() -> Vec<(str, bool, str)> {
+    let out: Vec<(str, bool, str)> = Vec.new()
+    out.push(("_thread", false, """
+RLock = None
+Lock = None
+
+class _Lock:
+    def __init__(self):
+        self._owned = False
+    def acquire(self, blocking=True, timeout=-1):
+        self._owned = True
+        return True
+    def release(self):
+        self._owned = False
+    def locked(self):
+        return self._owned
+    def __enter__(self):
+        self.acquire()
+        return self
+    def __exit__(self, *args):
+        self.release()
+        return False
+
+RLock = _Lock
+Lock = _Lock
+LockType = _Lock
+
+def allocate_lock():
+    return _Lock()
+
+def get_ident():
+    return 1
+
+def get_native_id():
+    return 1
+
+TIMEOUT_MAX = 9223372036.0
+
+def stack_size(size=0):
+    return 0
+
+def _is_main_interpreter():
+    return True
+"""))
+    out.push(("_weakref", false, """
+class ref:
+    def __init__(self, obj, callback=None):
+        self._obj = obj
+        self._callback = callback
+    def __call__(self):
+        return self._obj
+    def __hash__(self):
+        return hash(self._obj)
+    def __eq__(self, other):
+        if isinstance(other, ref):
+            return self._obj == other()
+        return self._obj == other
+    def __repr__(self):
+        return "<weakref>"
+
+ReferenceType = ref
+
+class proxy:
+    def __init__(self, obj, callback=None):
+        object.__setattr__(self, "_obj", obj)
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, "_obj"), name)
+    def __repr__(self):
+        return repr(object.__getattribute__(self, "_obj"))
+    def __hash__(self):
+        return hash(object.__getattribute__(self, "_obj"))
+    def __eq__(self, other):
+        return object.__getattribute__(self, "_obj") == other
+
+ProxyType = proxy
+CallableProxyType = proxy
+
+def getweakrefcount(obj):
+    return 0
+
+def getweakrefs(obj):
+    return []
+
+def _remove_dead_weakref(d, key):
+    pass
+"""))
+    out.push(("_abc", false, """
+def get_cache_token():
+    return 0
+
+def _abc_init(cls):
+    pass
+
+def _abc_register(cls, subclass):
+    reg = getattr(cls, "_abc_registry_list", None)
+    if reg is None:
+        cls._abc_registry_list = [subclass]
+    else:
+        reg.append(subclass)
+    return subclass
+
+def _abc_subclasscheck(cls, subclass):
+    if subclass is cls:
+        return True
+    if not isinstance(subclass, type):
+        return False
+    bases = getattr(subclass, "__bases__", ())
+    for b in bases:
+        if b is cls:
+            return True
+        if _abc_subclasscheck(cls, b):
+            return True
+    reg = getattr(cls, "_abc_registry_list", None)
+    if reg is not None:
+        for r in reg:
+            if r is subclass:
+                return True
+            if _abc_subclasscheck(r, subclass):
+                return True
+    hook = getattr(cls, "__subclasshook__", None)
+    if hook is not None:
+        res = hook(subclass)
+        if res is not NotImplemented:
+            return res
+    return False
+
+def _abc_instancecheck(cls, instance):
+    return _abc_subclasscheck(cls, type(instance))
+
+def _get_dump(cls):
+    return (None, None, None, 0)
+
+def _reset_registry(cls):
+    pass
+
+def _reset_caches(cls):
+    pass
+"""))
+    out.push(("itertools", false, """
+__all__ = ["chain", "count", "cycle", "repeat", "islice", "starmap", "tee",
+           "product", "permutations", "combinations",
+           "combinations_with_replacement", "zip_longest", "accumulate",
+           "filterfalse", "takewhile", "dropwhile", "compress", "groupby"]
+
+def chain(*iterables):
+    for it in iterables:
+        for element in it:
+            yield element
+
+def _chain_from_iterable(iterables):
+    for it in iterables:
+        for element in it:
+            yield element
+
+chain.from_iterable = _chain_from_iterable
+
+def repeat(obj, times=None):
+    if times is None:
+        while True:
+            yield obj
+    else:
+        i = 0
+        while i < times:
+            yield obj
+            i += 1
+
+def count(start=0, step=1):
+    n = start
+    while True:
+        yield n
+        n += step
+
+def cycle(iterable):
+    saved = []
+    for element in iterable:
+        yield element
+        saved.append(element)
+    while saved:
+        for element in saved:
+            yield element
+
+def islice(iterable, *args):
+    if len(args) == 1:
+        start = 0
+        stop = args[0]
+        step = 1
+    elif len(args) == 2:
+        start = args[0]
+        stop = args[1]
+        step = 1
+    else:
+        start = args[0]
+        stop = args[1]
+        step = args[2]
+    i = 0
+    for x in iterable:
+        if stop is not None and i >= stop:
+            break
+        if i >= start and (i - start) % step == 0:
+            yield x
+        i += 1
+
+def starmap(function, iterable):
+    for args in iterable:
+        yield function(*args)
+
+def tee(iterable, n=2):
+    items = list(iterable)
+    return tuple(iter(items) for _ in range(n))
+
+def product(*iterables, repeat=1):
+    pools = [tuple(p) for p in iterables] * repeat
+    result = [()]
+    for pool in pools:
+        result = [x + (y,) for x in result for y in pool]
+    for prod in result:
+        yield prod
+
+def permutations(iterable, r=None):
+    pool = tuple(iterable)
+    n = len(pool)
+    if r is None:
+        r = n
+    if r > n:
+        return
+    indices = list(range(n))
+    cycles = list(range(n, n - r, -1))
+    yield tuple(pool[i] for i in indices[:r])
+    while n > 0:
+        found = False
+        for i in range(r - 1, -1, -1):
+            cycles[i] -= 1
+            if cycles[i] == 0:
+                indices[i:] = indices[i + 1:] + indices[i:i + 1]
+                cycles[i] = n - i
+            else:
+                j = cycles[i]
+                indices[i], indices[-j] = indices[-j], indices[i]
+                yield tuple(pool[i] for i in indices[:r])
+                found = True
+                break
+        if not found:
+            break
+
+def combinations(iterable, r):
+    pool = tuple(iterable)
+    n = len(pool)
+    if r > n:
+        return
+    indices = list(range(r))
+    yield tuple(pool[i] for i in indices)
+    while True:
+        for i in reversed(range(r)):
+            if indices[i] != i + n - r:
+                break
+        else:
+            return
+        indices[i] += 1
+        for j in range(i + 1, r):
+            indices[j] = indices[j - 1] + 1
+        yield tuple(pool[i] for i in indices)
+
+def combinations_with_replacement(iterable, r):
+    pool = tuple(iterable)
+    n = len(pool)
+    if r > n:
+        return
+    indices = [0] * r
+    yield tuple(pool[i] for i in indices)
+    while True:
+        for i in reversed(range(r)):
+            if indices[i] != n - 1:
+                break
+        else:
+            return
+        indices[i] += 1
+        for j in range(i + 1, r):
+            indices[j] = indices[i]
+        yield tuple(pool[i] for i in indices)
+
+def zip_longest(*iterables, fillvalue=None):
+    iters = [iter(it) for it in iterables]
+    active = len(iters)
+    while active > 0:
+        values = []
+        active = 0
+        for it in iters:
+            try:
+                values.append(next(it))
+                active += 1
+            except StopIteration:
+                values.append(fillvalue)
+        if active > 0:
+            yield tuple(values)
+
+def accumulate(iterable, func=None, initial=None):
+    it = iter(iterable)
+    if initial is None:
+        try:
+            total = next(it)
+        except StopIteration:
+            return
+    else:
+        total = initial
+    yield total
+    for element in it:
+        if func is None:
+            total = total + element
+        else:
+            total = func(total, element)
+        yield total
+
+def filterfalse(predicate, iterable):
+    if predicate is None:
+        predicate = bool
+    for x in iterable:
+        if not predicate(x):
+            yield x
+
+def takewhile(predicate, iterable):
+    for x in iterable:
+        if predicate(x):
+            yield x
+        else:
+            break
+
+def dropwhile(predicate, iterable):
+    it = iter(iterable)
+    for x in it:
+        if not predicate(x):
+            yield x
+            break
+    for x in it:
+        yield x
+
+def compress(data, selectors):
+    for d, s in zip(data, selectors):
+        if s:
+            yield d
+
+class groupby:
+    def __init__(self, iterable, key=None):
+        self._it = iter(iterable)
+        self._key = key
+        self._cur = None
+        self._curkey = None
+        self._value = None
+        self._exhausted = False
+        self._advance()
+    def _advance(self):
+        try:
+            self._value = next(self._it)
+            if self._key is None:
+                self._curkey = self._value
+            else:
+                self._curkey = self._key(self._value)
+        except StopIteration:
+            self._exhausted = True
+    def __iter__(self):
+        return self
+    def __next__(self):
+        if self._exhausted:
+            raise StopIteration
+        k = self._curkey
+        g = self._grouper(k)
+        return (k, g)
+    def _grouper(self, tgtkey):
+        while not self._exhausted and self._curkey == tgtkey:
+            v = self._value
+            self._advance()
+            yield v
+"""))
+    out.push(("collections", false, """
+try:
+    from _collections_impl import *
+    from _collections_impl import __all__ as _base_all
+except ImportError:
+    from _collections import deque, defaultdict
+    _base_all = ["namedtuple", "deque", "defaultdict"]
+try:
+    from keyword import iskeyword as _iskeyword
+except ImportError:
+    _kwlist = ['False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await', 'break', 'class', 'continue', 'def', 'del', 'elif', 'else', 'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in', 'is', 'lambda', 'nonlocal', 'not', 'or', 'pass', 'raise', 'return', 'try', 'while', 'with', 'yield']
+    def _iskeyword(s):
+        return s in _kwlist
+
+def namedtuple(typename, field_names, *, rename=False, defaults=None, module=None):
+    if isinstance(field_names, str):
+        field_names = field_names.replace(',', ' ').split()
+    field_names = list(map(str, field_names))
+    typename = str(typename)
+    if rename:
+        seen = set()
+        for index in range(len(field_names)):
+            nm = field_names[index]
+            if (not nm.isidentifier()) or _iskeyword(nm) or nm.startswith('_') or nm in seen:
+                field_names[index] = '_' + str(index)
+            seen.add(nm)
+    for nm in [typename] + field_names:
+        if type(nm) is not str:
+            raise TypeError('Type names and field names must be strings')
+        if not nm.isidentifier():
+            raise ValueError('Type names and field names must be valid identifiers: ' + repr(nm))
+        if _iskeyword(nm):
+            raise ValueError('Type names and field names cannot be a keyword: ' + repr(nm))
+    seen = set()
+    for nm in field_names:
+        if nm.startswith('_') and not rename:
+            raise ValueError('Field names cannot start with an underscore: ' + repr(nm))
+        if nm in seen:
+            raise ValueError('Encountered duplicate field name: ' + repr(nm))
+        seen.add(nm)
+    field_defaults = {}
+    if defaults is not None:
+        defaults = tuple(defaults)
+        if len(defaults) > len(field_names):
+            raise TypeError('Got more default values than field names')
+        for i in range(len(defaults)):
+            fi = len(field_names) - len(defaults) + i
+            field_defaults[field_names[fi]] = defaults[i]
+    names_t = tuple(field_names)
+    nfields = len(field_names)
+    def __new__(cls, *args, **kwargs):
+        self = object.__new__(cls)
+        if len(args) > nfields:
+            raise TypeError('__new__() takes ' + str(nfields) + ' positional arguments but ' + str(len(args)) + ' were given')
+        vals = list(args)
+        for i in range(len(args), nfields):
+            nm = field_names[i]
+            if nm in kwargs:
+                vals.append(kwargs[nm])
+            elif nm in field_defaults:
+                vals.append(field_defaults[nm])
+            else:
+                raise TypeError('missing required argument: ' + nm)
+        for i in range(nfields):
+            setattr(self, field_names[i], vals[i])
+        return self
+    def __repr__(self):
+        parts = []
+        for nm in field_names:
+            parts.append(nm + '=' + repr(getattr(self, nm)))
+        return typename + '(' + ', '.join(parts) + ')'
+    def _asdict(self):
+        d = {}
+        for nm in field_names:
+            d[nm] = getattr(self, nm)
+        return d
+    def _replace(self, **kwds):
+        vals = []
+        for nm in field_names:
+            if nm in kwds:
+                vals.append(kwds[nm])
+            else:
+                vals.append(getattr(self, nm))
+        return type(self)(*vals)
+    def __iter__(self):
+        vals = []
+        for nm in field_names:
+            vals.append(getattr(self, nm))
+        return iter(vals)
+    def __len__(self):
+        return nfields
+    def __getitem__(self, idx):
+        vals = []
+        for nm in field_names:
+            vals.append(getattr(self, nm))
+        return vals[idx]
+    def __eq__(self, other):
+        if isinstance(other, tuple):
+            return tuple(self) == other
+        if type(other) is not type(self):
+            return NotImplemented
+        for nm in field_names:
+            if getattr(self, nm) != getattr(other, nm):
+                return False
+        return True
+    def __ne__(self, other):
+        r = self.__eq__(other)
+        if r is NotImplemented:
+            return NotImplemented
+        return not r
+    def __hash__(self):
+        return hash(tuple(self))
+    def _make(cls, iterable):
+        vals = tuple(iterable)
+        if len(vals) != nfields:
+            raise TypeError('Expected ' + str(nfields) + ' arguments, got ' + str(len(vals)))
+        return cls(*vals)
+    def __getnewargs__(self):
+        return tuple(self)
+    ns = {
+        '__doc__': typename + '(' + ', '.join(field_names) + ')',
+        '_fields': names_t,
+        '_field_defaults': field_defaults,
+        '__new__': __new__,
+        '__repr__': __repr__,
+        '_asdict': _asdict,
+        '_replace': _replace,
+        '__iter__': __iter__,
+        '__len__': __len__,
+        '__getitem__': __getitem__,
+        '__eq__': __eq__,
+        '__ne__': __ne__,
+        '__hash__': __hash__,
+        '__getnewargs__': __getnewargs__,
+    }
+    result = type(typename, (object,), ns)
+    result._make = classmethod(_make)
+    if module is not None:
+        result.__module__ = module
+    return result
+
+__all__ = _base_all
+"""))
+    out.push(("_collections", false, """
+class deque:
+    def __init__(self, iterable=(), maxlen=None):
+        self._data = []
+        self._maxlen = maxlen
+        if maxlen is not None and maxlen < 0:
+            raise ValueError('maxlen must be non-negative')
+        for item in iterable:
+            self.append(item)
+    def append(self, x):
+        if self._maxlen is not None and len(self._data) >= self._maxlen:
+            if self._maxlen == 0:
+                return
+            self._data.pop(0)
+        self._data.append(x)
+    def appendleft(self, x):
+        if self._maxlen is not None and len(self._data) >= self._maxlen:
+            if self._maxlen == 0:
+                return
+            self._data.pop()
+        self._data.insert(0, x)
+    def pop(self):
+        if len(self._data) == 0:
+            raise IndexError('pop from an empty deque')
+        return self._data.pop()
+    def popleft(self):
+        if len(self._data) == 0:
+            raise IndexError('pop from an empty deque')
+        return self._data.pop(0)
+    def extend(self, iterable):
+        for x in iterable:
+            self.append(x)
+    def extendleft(self, iterable):
+        for x in iterable:
+            self.appendleft(x)
+    def clear(self):
+        self._data.clear()
+    def copy(self):
+        return deque(self._data, self._maxlen)
+    def count(self, x):
+        return self._data.count(x)
+    def index(self, x, start=0, stop=None):
+        if stop is None:
+            return self._data.index(x, start)
+        return self._data.index(x, start, stop)
+    def insert(self, i, x):
+        if self._maxlen is not None and len(self._data) >= self._maxlen:
+            raise IndexError('deque already at its maximum size')
+        self._data.insert(i, x)
+    def remove(self, value):
+        self._data.remove(value)
+    def reverse(self):
+        self._data.reverse()
+    def rotate(self, n=1):
+        if len(self._data) == 0:
+            return
+        n = n % len(self._data)
+        if n > 0:
+            self._data[:] = self._data[-n:] + self._data[:-n]
+        elif n < 0:
+            self._data[:] = self._data[-n:] + self._data[:-n]
+    @property
+    def maxlen(self):
+        return self._maxlen
+    def __len__(self):
+        return len(self._data)
+    def __iter__(self):
+        return iter(self._data)
+    def __getitem__(self, i):
+        return self._data[i]
+    def __setitem__(self, i, v):
+        self._data[i] = v
+    def __delitem__(self, i):
+        del self._data[i]
+    def __contains__(self, x):
+        return x in self._data
+    def __bool__(self):
+        return len(self._data) > 0
+    def __eq__(self, other):
+        if isinstance(other, deque):
+            return self._data == other._data
+        return NotImplemented
+    def __ne__(self, other):
+        r = self.__eq__(other)
+        if r is NotImplemented:
+            return NotImplemented
+        return not r
+    def __add__(self, other):
+        if not isinstance(other, deque):
+            return NotImplemented
+        return deque(self._data + other._data, self._maxlen)
+    def __iadd__(self, other):
+        self.extend(other)
+        return self
+    def __repr__(self):
+        if self._maxlen is None:
+            return 'deque(' + repr(self._data) + ')'
+        return 'deque(' + repr(self._data) + ', maxlen=' + str(self._maxlen) + ')'
+
+class defaultdict:
+    def __init__(self, factory=None, *args, **kwargs):
+        self.default_factory = factory
+        self._data = {}
+        if len(args) > 0:
+            self._data.update(args[0])
+        if len(kwargs) > 0:
+            self._data.update(kwargs)
+    def __missing__(self, key):
+        if self.default_factory is None:
+            raise KeyError(key)
+        val = self.default_factory()
+        self._data[key] = val
+        return val
+    def __getitem__(self, key):
+        if key in self._data:
+            return self._data[key]
+        return self.__missing__(key)
+    def __setitem__(self, key, val):
+        self._data[key] = val
+    def __delitem__(self, key):
+        del self._data[key]
+    def __contains__(self, key):
+        return key in self._data
+    def __iter__(self):
+        return iter(self._data)
+    def __len__(self):
+        return len(self._data)
+    def __eq__(self, other):
+        if isinstance(other, defaultdict):
+            return self._data == other._data
+        if isinstance(other, dict):
+            return self._data == other
+        return NotImplemented
+    def get(self, key, default=None):
+        return self._data.get(key, default)
+    def keys(self):
+        return self._data.keys()
+    def values(self):
+        return self._data.values()
+    def items(self):
+        return self._data.items()
+    def pop(self, key, *args):
+        return self._data.pop(key, *args)
+    def popitem(self):
+        return self._data.popitem()
+    def update(self, *args, **kwargs):
+        self._data.update(*args, **kwargs)
+    def clear(self):
+        self._data.clear()
+    def setdefault(self, key, default=None):
+        if key in self._data:
+            return self._data[key]
+        self._data[key] = default
+        return default
+    def copy(self):
+        return defaultdict(self.default_factory, self._data)
+    def __repr__(self):
+        return 'defaultdict(' + repr(self.default_factory) + ', ' + repr(self._data) + ')'
+
+class _tuplegetter:
+    def __init__(self, index, doc):
+        self.index = index
+        self.__doc__ = doc
+    def __get__(self, obj, cls=None):
+        if obj is None:
+            return self
+        return obj[self.index]
+
+def _count_elements(mapping, iterable):
+    mapping_get = mapping.get
+    for elem in iterable:
+        mapping[elem] = mapping_get(elem, 0) + 1
+"""))
+    out.push(("unittest", false, """
+import sys
+
+class SkipTest(Exception):
+    pass
+
+class _AssertRaisesContext:
+    def __init__(self, expected, regexp=None):
+        self.expected = expected
+        self.regexp = regexp
+        self.exception = None
+    def __enter__(self):
+        return self
+    def __exit__(self, typ, val, tb):
+        if typ is None:
+            raise AssertionError('exception not raised')
+        if isinstance(typ, type) and issubclass(typ, self.expected):
+            self.exception = val
+            if self.regexp is not None and self.regexp not in str(val):
+                raise AssertionError('regex not found in ' + str(val))
+            return True
+        return False
+
+class _DummyCM:
+    def __enter__(self):
+        return self
+    def __exit__(self, typ, val, tb):
+        return False
+
+class _WarnsContext:
+    def __init__(self):
+        self.warnings = []
+    def __enter__(self):
+        return self
+    def __exit__(self, typ, val, tb):
+        return False
+
+def skip(reason):
+    def deco(item):
+        item.__unittest_skip__ = True
+        item.__unittest_skip_why__ = reason
+        return item
+    return deco
+
+def skipIf(condition, reason):
+    if condition:
+        return skip(reason)
+    return lambda item: item
+
+def skipUnless(condition, reason):
+    if not condition:
+        return skip(reason)
+    return lambda item: item
+
+def expectedFailure(func):
+    func.__unittest_expecting_failure__ = True
+    return func
+
+class TestCase:
+    def __init__(self, methodName='runTest'):
+        self._testMethodName = methodName
+        self._cleanups = []
+    def addCleanup(self, function, *args, **kwargs):
+        self._cleanups.append((function, args, kwargs))
+    def doCleanups(self):
+        n = len(self._cleanups)
+        i = n - 1
+        while i >= 0:
+            item = self._cleanups[i]
+            item[0](*item[1], **item[2])
+            i -= 1
+        self._cleanups = []
+    def setUp(self):
+        pass
+    def tearDown(self):
+        pass
+    @classmethod
+    def setUpClass(cls):
+        pass
+    @classmethod
+    def tearDownClass(cls):
+        pass
+    def skipTest(self, reason):
+        raise SkipTest(reason)
+    def fail(self, msg=None):
+        if msg is None:
+            msg = 'test failure'
+        raise AssertionError(msg)
+    def assertEqual(self, first, second, msg=None):
+        if not (first == second):
+            raise AssertionError(msg or (repr(first) + ' != ' + repr(second)))
+    def assertNotEqual(self, first, second, msg=None):
+        if first == second:
+            raise AssertionError(msg or (repr(first) + ' == ' + repr(second)))
+    def assertTrue(self, expr, msg=None):
+        if not expr:
+            raise AssertionError(msg or repr(expr) + ' is not true')
+    def assertFalse(self, expr, msg=None):
+        if expr:
+            raise AssertionError(msg or repr(expr) + ' is not false')
+    def assertIs(self, a, b, msg=None):
+        if not (a is b):
+            raise AssertionError(msg or (repr(a) + ' is not ' + repr(b)))
+    def assertIsNot(self, a, b, msg=None):
+        if a is b:
+            raise AssertionError(msg or (repr(a) + ' is ' + repr(b)))
+    def assertIsNone(self, x, msg=None):
+        if x is not None:
+            raise AssertionError(msg or repr(x) + ' is not None')
+    def assertIsNotNone(self, x, msg=None):
+        if x is None:
+            raise AssertionError(msg or 'unexpectedly None')
+    def assertIn(self, member, container, msg=None):
+        if member not in container:
+            raise AssertionError(msg or (repr(member) + ' not found in ' + repr(container)))
+    def assertNotIn(self, member, container, msg=None):
+        if member in container:
+            raise AssertionError(msg or (repr(member) + ' unexpectedly found in ' + repr(container)))
+    def assertIsInstance(self, obj, cls, msg=None):
+        if not isinstance(obj, cls):
+            raise AssertionError(msg or (repr(obj) + ' is not an instance of ' + repr(cls)))
+    def assertNotIsInstance(self, obj, cls, msg=None):
+        if isinstance(obj, cls):
+            raise AssertionError(msg or (repr(obj) + ' is an instance of ' + repr(cls)))
+    def assertRaises(self, expected, *args, **kwargs):
+        if len(args) == 0:
+            return _AssertRaisesContext(expected)
+        func = args[0]
+        rest = list(args[1:])
+        try:
+            func(*rest, **kwargs)
+        except expected:
+            return None
+        except BaseException as e:
+            raise AssertionError('wrong exception: ' + repr(e))
+        raise AssertionError(expected.__name__ + ' not raised')
+    def assertRaisesRegex(self, expected, regexp, *args, **kwargs):
+        if len(args) == 0:
+            return _AssertRaisesContext(expected, regexp)
+        func = args[0]
+        rest = list(args[1:])
+        try:
+            func(*rest, **kwargs)
+        except expected as e:
+            if regexp not in str(e):
+                raise AssertionError('regex not found in ' + str(e))
+            return None
+        except BaseException as e2:
+            raise AssertionError('wrong exception: ' + repr(e2))
+        raise AssertionError(expected.__name__ + ' not raised')
+    def assertWarns(self, expected, *args, **kwargs):
+        if len(args) == 0:
+            return _WarnsContext()
+        func = args[0]
+        rest = list(args[1:])
+        func(*rest, **kwargs)
+        return _WarnsContext()
+    def assertAlmostEqual(self, first, second, places=7, msg=None, delta=None):
+        if delta is not None:
+            if not (abs(first - second) <= delta):
+                raise AssertionError(msg or 'not almost equal')
+        else:
+            if round(first - second, places) != 0:
+                raise AssertionError(msg or (repr(first) + ' != ' + repr(second)))
+    def assertNotAlmostEqual(self, first, second, places=7, msg=None, delta=None):
+        if delta is not None:
+            if abs(first - second) <= delta:
+                raise AssertionError(msg or 'almost equal')
+        else:
+            if round(first - second, places) == 0:
+                raise AssertionError(msg or (repr(first) + ' == ' + repr(second)))
+    def assertGreater(self, a, b, msg=None):
+        if not (a > b):
+            raise AssertionError(msg or 'not greater')
+    def assertGreaterEqual(self, a, b, msg=None):
+        if not (a >= b):
+            raise AssertionError(msg or 'not greater or equal')
+    def assertLess(self, a, b, msg=None):
+        if not (a < b):
+            raise AssertionError(msg or 'not less')
+    def assertLessEqual(self, a, b, msg=None):
+        if not (a <= b):
+            raise AssertionError(msg or 'not less or equal')
+    def assertCountEqual(self, first, second, msg=None):
+        a = list(first)
+        b = list(second)
+        if len(a) != len(b):
+            raise AssertionError(msg or 'count differs')
+        used = [False] * len(b)
+        for x in a:
+            found = False
+            for i in range(len(b)):
+                if not used[i] and b[i] == x:
+                    used[i] = True
+                    found = True
+                    break
+            if not found:
+                raise AssertionError(msg or ('missing element ' + repr(x)))
+    def assertListEqual(self, first, second, msg=None):
+        if list(first) != list(second):
+            raise AssertionError(msg or (repr(first) + ' != ' + repr(second)))
+    def assertTupleEqual(self, first, second, msg=None):
+        if tuple(first) != tuple(second):
+            raise AssertionError(msg or (repr(first) + ' != ' + repr(second)))
+    def assertSequenceEqual(self, first, second, msg=None):
+        if list(first) != list(second):
+            raise AssertionError(msg or (repr(first) + ' != ' + repr(second)))
+    def assertDictEqual(self, first, second, msg=None):
+        if first != second:
+            raise AssertionError(msg or (repr(first) + ' != ' + repr(second)))
+    def assertSetEqual(self, first, second, msg=None):
+        if set(first) != set(second):
+            raise AssertionError(msg or (repr(first) + ' != ' + repr(second)))
+    def assertMultiLineEqual(self, first, second, msg=None):
+        if first != second:
+            raise AssertionError(msg or ('strings differ'))
+    def assertRegex(self, text, expected_regex, msg=None):
+        if expected_regex not in text:
+            raise AssertionError(msg or ('regex not found in ' + repr(text)))
+    def assertNotRegex(self, text, expected_regex, msg=None):
+        if expected_regex in text:
+            raise AssertionError(msg or ('regex found in ' + repr(text)))
+    def assertRaisesRegexp(self, expected, regexp, *args, **kwargs):
+        return self.assertRaisesRegex(expected, regexp, *args, **kwargs)
+    def assertDictContainsSubset(self, subset, dictionary, msg=None):
+        for k in subset:
+            if k not in dictionary or dictionary[k] != subset[k]:
+                raise AssertionError(msg or 'subset mismatch')
+    def subTest(self, **params):
+        return _DummyCM()
+
+assertEquals = TestCase.assertEqual
+assertNotEquals = TestCase.assertNotEqual
+failUnlessEqual = TestCase.assertEqual
+failIfEqual = TestCase.assertNotEqual
+failUnless = TestCase.assertTrue
+failIf = TestCase.assertFalse
+failUnlessRaises = TestCase.assertRaises
+assert_ = TestCase.assertTrue
+assertRaisesRegexp = TestCase.assertRaisesRegex
+
+def _collect_methods(cls):
+    seen = {}
+    names = []
+    for base in cls.__mro__:
+        d = base.__dict__
+        for k in d:
+            if k.startswith('test') and k not in seen:
+                seen[k] = True
+                names.append(k)
+    return names
+
+def _run_class(cls, counts):
+    skip_cls = getattr(cls, '__unittest_skip__', False)
+    for name in _collect_methods(cls):
+        counts[0] += 1
+        if skip_cls:
+            counts[3] += 1
+            continue
+        inst = None
+        try:
+            inst = cls(name)
+            meth = getattr(inst, name)
+            if getattr(meth, '__unittest_skip__', False):
+                counts[3] += 1
+                continue
+            expecting = getattr(meth, '__unittest_expecting_failure__', False)
+            try:
+                inst.setUp()
+                meth()
+            except SkipTest:
+                counts[3] += 1
+            except BaseException as e:
+                if expecting:
+                    counts[4] += 1
+                else:
+                    counts[1] += 1
+                    print('FAIL: ' + cls.__name__ + '.' + name + ': ' + type(e).__name__ + ': ' + str(e))
+            else:
+                if expecting:
+                    counts[1] += 1
+                    print('FAIL: ' + cls.__name__ + '.' + name + ': expected failure')
+            if inst is not None:
+                try:
+                    inst.tearDown()
+                except BaseException as e2:
+                    counts[1] += 1
+                    print('ERROR: tearDown ' + cls.__name__ + '.' + name + ': ' + str(e2))
+                try:
+                    inst.doCleanups()
+                except BaseException as e4:
+                    counts[1] += 1
+                    print('ERROR: cleanup ' + cls.__name__ + '.' + name + ': ' + str(e4))
+        except BaseException as e3:
+            counts[2] += 1
+            print('ERROR: ' + cls.__name__ + '.' + name + ': ' + type(e3).__name__ + ': ' + str(e3))
+
+def _run_classes(classes):
+    counts = [0, 0, 0, 0, 0]
+    for cls in classes:
+        _run_class(cls, counts)
+    return counts
+
+def _report(counts):
+    print('Ran ' + str(counts[0]) + ' tests')
+    if counts[1] > 0 or counts[2] > 0:
+        print('FAILED (failures=' + str(counts[1]) + ', errors=' + str(counts[2]) + ', skipped=' + str(counts[3]) + ', expected failures=' + str(counts[4]) + ')')
+        return 1
+    if counts[3] > 0:
+        print('OK (skipped=' + str(counts[3]) + ')')
+    else:
+        print('OK')
+    return 0
+
+class TestSuite:
+    def __init__(self, tests=None):
+        self.tests = list(tests) if tests else []
+    def addTest(self, t):
+        self.tests.append(t)
+    def addTests(self, ts):
+        for t in ts:
+            self.tests.append(t)
+    def countTestCases(self):
+        return len(self.tests)
+    def __iter__(self):
+        return iter(self.tests)
+
+class TestLoader:
+    def loadTestsFromModule(self, module):
+        d = module.__dict__
+        classes = []
+        for k in d:
+            v = d[k]
+            if isinstance(v, type) and issubclass(v, TestCase) and v is not TestCase:
+                classes.append(v)
+        return classes
+    def loadTestsFromTestCase(self, cls):
+        return [cls]
+    def loadTestsFromName(self, name, module=None):
+        return []
+
+defaultTestLoader = TestLoader()
+
+class TextTestRunner:
+    def __init__(self, stream=None, verbosity=1, failfast=False, buffer=False, resultclass=None):
+        self.verbosity = verbosity
+    def run(self, suite):
+        classes = []
+        if isinstance(suite, list):
+            for c in suite:
+                classes.append(c)
+        else:
+            for c in suite:
+                classes.append(c)
+        counts = _run_classes(classes)
+        _report(counts)
+        return counts
+
+def main(*args, **kwargs):
+    mod = None
+    if len(args) > 0:
+        mod = args[0]
+    if 'module' in kwargs:
+        mod = kwargs['module']
+    if mod is None:
+        import __main__ as mod2
+        mod = mod2
+    exit_flag = kwargs.get('exit', True)
+    d = mod.__dict__
+    classes = []
+    for k in d:
+        v = d[k]
+        if isinstance(v, type) and issubclass(v, TestCase) and v is not TestCase:
+            classes.append(v)
+    counts = _run_classes(classes)
+    code = _report(counts)
+    if code != 0 and exit_flag:
+        sys.exit(code)
+    return counts
+"""))
+    out.push(("test", true, """
+"""))
+    out.push(("test.support", false, """
+import sys
+verbose = False
+def use_old_parser():
+    return True
+def import_fresh_module(name, fresh=(), blocked=()):
+    return __import__(name)
+is_jython = False
+is_android = False
+is_emscripten = False
+is_freebsd = False
+is_ios = False
+is_wasi = False
+is_alpine = False
+def is_resource_enabled(resource):
+    return True
+def requires(resource, msg=None):
+    return lambda f: f
+def requires_gil_enabled(f):
+    return f
+def cpython_only(f):
+    return f
+def impl_detail(*args, **kwargs):
+    return lambda f: f
+def run_unittest(*classes):
+    import unittest
+    counts = unittest._run_classes(classes)
+    code = unittest._report(counts)
+    if code != 0:
+        sys.exit(code)
+    return counts
+def gc_collect():
+    pass
+def unlink(filename):
+    pass
+def find_unused_port():
+    return 0
+def check_syntax_error(testcase, statement):
+    try:
+        compile(statement, '<test>', 'exec')
+    except SyntaxError:
+        return
+    raise AssertionError('SyntaxError not raised')
+def check_syntax_warning(testcase, statement):
+    compile(statement, '<test>', 'exec')
+def assert_no_gc_cycles(*args, **kwargs):
+    pass
+def run_with_tz(*args, **kwargs):
+    pass
+class _TempDir:
+    def __init__(self):
+        self.name = '.'
+    def __enter__(self):
+        return self.name
+    def __exit__(self, typ, val, tb):
+        return False
+def temp_dir(*args, **kwargs):
+    return _TempDir()
+"""))
+    out.push(("gc", false, """
+callbacks = []
+garbage = []
+def collect(generation=2):
+    return 0
+def enable():
+    pass
+def disable():
+    pass
+def isenabled():
+    return False
+def is_tracked(obj):
+    return False
+def get_objects(generation=None):
+    return []
+def get_referrers(*args):
+    return []
+def get_referents(*args):
+    return []
+def get_count():
+    return (0, 0, 0)
+def get_debug():
+    return None
+def set_debug(flags):
+    pass
+def freeze():
+    pass
+def unfreeze():
+    pass
+def get_freeze_count():
+    return 0
+"""))
+    out
+}

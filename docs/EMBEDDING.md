@@ -122,6 +122,15 @@ Arena AST and is borrowed immutably during evaluation. A host can inject globals
 `vm_intern` + `env_define(0, sym, value)` before calling `exec_program`, and read the captured
 output from `vm.out` / `vm.err_out`.
 
+Embedded executions automatically register the pure embedded shim modules (`itertools`,
+`collections` fallback/namedtuple, `_thread`, `_weakref`, `_abc`, `_collections`, `gc`,
+`unittest`). Filesystem standard-library loading is an adapter concern: the CLI uses
+`adapters/stdlib_loader.blood` to parse system `.py` files with `parse_into` +
+`program_add_module` before calling `pythonplon.app.run_program` (or
+`run_parsed_with_bindings`). A host can do the same to provide its own module tree without
+granting filesystem capabilities to the pure application layer. `eval`/`exec` work in embedded
+code by parsing dynamic source into a cloned/extended arena owned by the `Vm`.
+
 ## Embedding tests
 
 `src/application/interpreter_tests.blood` and `examples/embed_demo.blood` cover: stdout capture,

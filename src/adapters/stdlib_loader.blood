@@ -1,0 +1,111 @@
+/// Recursive loader for standard-library `.py` files. Reads sources via the
+/// host filesystem and parses each module into the shared `Program` arena so
+/// the pure domain importer can execute them at runtime.
+namespace pythonplon.adapters
+
+fn join_path(a: str, b: str) -> str {
+    if a.len() == 0 { return b.clone() }
+    if a.byte(a.len() - 1) == 47 { return "${a}${b}" }
+    "${a}/${b}"
+}
+
+fn find_module_file(roots: Vec<str>, name: str) -> Option<(str, bool)> needs { std.sys.Fs } {
+    let rel = if name == "_collections_impl" { "collections" } else { name.replace(".", "/") }
+    for root in roots {
+        let base = join_path(root, rel)
+        let init_py = "${base}/__init__.py"
+        if std.sys.Fs.exists(init_py) ?? false {
+            return .Some((init_py, true))
+        }
+        let mod_py = "${base}.py"
+        if std.sys.Fs.exists(mod_py) ?? false {
+            return .Some((mod_py, false))
+        }
+    }
+    .None
+}
+
+fn resolve_rel(name: str, level: u32, package: str) -> str {
+    let base = package.clone()
+    let mut_rounds: u32 = level - 1
+    while mut_rounds > 0 {
+        let d = base.rfind(".") ?? std.u64.MAX
+        if d == std.u64.MAX { base = "" } else { base = str_char_slice_pub(base, 0, d) }
+        mut_rounds -= 1
+    }
+    if name.len() == 0 {
+        base
+    } else if base.len() == 0 {
+        name.clone()
+    } else {
+        "${base}.${name}"
+    }
+}
+
+fn str_char_slice_pub(s: str, start: u64, end: u64) -> str {
+    let a = s.floor_char_boundary(start)
+    let b = s.floor_char_boundary(end)
+    let v: view str = s[a..b]
+    v.to_owned()
+}
+
+fn enqueue(mut queue: Vec<str>, mut queued: Map<str, bool>, name: str) {
+    if name.len() == 0 || queued.contains(name) { return }
+    let d = name.rfind(".") ?? std.u64.MAX
+    if d != std.u64.MAX {
+        let parent = str_char_slice_pub(name, 0, d)
+        enqueue(mut queue, mut queued, parent)
+    }
+    queued.insert(name.clone(), true)
+    queue.push(name.clone())
+}
+
+fn enqueue_block_imports(mut prog: pythonplon.domain.Program, block: pythonplon.domain.Block, package: str, mut queue: Vec<str>, mut queued: Map<str, bool>) {
+    let refs = pythonplon.domain.collect_imports(prog, block)
+    for r in refs {
+        if r.is_from {
+            let base = if r.level > 0 { resolve_rel(r.name, r.level, package) } else { r.name.clone() }
+            if base.len() > 0 { enqueue(mut queue, mut queued, base) }
+            for nm in r.from_names {
+                if nm == "*" { continue }
+                let cand = if base.len() == 0 { nm.clone() } else { "${base}.${nm}" }
+                enqueue(mut queue, mut queued, cand)
+            }
+        } else {
+            enqueue(mut queue, mut queued, r.name)
+        }
+    }
+}
+
+pub fn load_module_tree(mut prog: pythonplon.domain.Program, roots: Vec<str>) needs { std.sys.Fs } {
+    let queue: Vec<str> = Vec.new()
+    let queued: Map<str, bool> = Map.new()
+    enqueue_block_imports(mut prog, prog.body, "", mut queue, mut queued)
+    let n_known = prog.mod_infos.len()
+    for mi in 0..n_known {
+        let mname = prog.mod_infos[mi].name.clone()
+        let mbody = prog.mod_infos[mi].body
+        let mpkg = if prog.mod_infos[mi].is_pkg { mname } else { pythonplon.domain.parent_name(prog.mod_infos[mi].name.clone()) }
+        enqueue_block_imports(mut prog, mbody, mpkg, mut queue, mut queued)
+    }
+    let qi: u64 = 0
+    while qi < queue.len() {
+        let name = queue[qi].clone()
+        qi += 1
+        if pythonplon.domain.program_has_module(prog, name) { continue }
+        let found = find_module_file(roots, name)
+        let .Some(f) = found else { continue }
+        let path = f.0
+        let is_pkg = f.1
+        let src = std.sys.Fs.read_text(path) catch { _ => continue }
+        let parsed: Option<pythonplon.domain.Block> = try {
+            .Some(pythonplon.domain.parse_into(mut prog, src, path)?)
+        } catch {
+            _ => .None
+        }
+        let .Some(body) = parsed else { continue }
+        let _ = pythonplon.domain.program_add_module(mut prog, name.clone(), path, is_pkg, body)
+        let pkg = if is_pkg { name.clone() } else { pythonplon.domain.parent_name(name.clone()) }
+        enqueue_block_imports(mut prog, body, pkg, mut queue, mut queued)
+    }
+}

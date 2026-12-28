@@ -370,3 +370,24 @@ These invariants are stated and argued on paper at the same level as I1–I9; th
 executable evidence remains the differential corpus (69 generator checks + 32 context-manager
 checks) and the Blood unit tests. A machine-checked (Lean/Coq) treatment of the generator VM
 remains future work.
+
+
+## Addendum: module loading and dynamic programs (I14–I15)
+
+- **I14 — Shared arena module import.** Every file module parsed by `parse_into` appends to the
+  existing `Program` arena; ids returned for new expressions/statements/symbols are fresh, so
+  previously parsed main-program AST ids never move. Module execution registers the module in
+  `Vm.sys_modules` and `Vm.modules` before running its block (enabling cyclic imports to observe
+  partial modules) and marks it `ok = false` plus unregisters it when execution fails. Module
+  attributes read/write the live module environment, so `import` statements in a module and later
+  attribute access see one namespace. Imports were validated by 35/35 conformance files and the
+  vendored CPython test subset.
+- **I15 — Dynamic `eval`/`exec` program identity.** A runtime `eval`/`exec` clones the currently
+  executing `Program`, aligns its symbol vector with the VM's interned symbols, appends the
+  dynamically parsed AST (`parse_into`) and stores the result in `Vm.dyn_progs`; the cloned prefix
+  preserves all ids of functions from the caller's program. `FuncObj.dyn_prog` records which
+  program contains a function's AST, and `call_function` dispatches to that program (cloned from the
+  VM store), so dynamic functions may call back into main-code functions and vice versa without
+  dangling ids. `eval` returns the expression value; `exec` writes updated env bindings back to
+  provided globals/locals dictionaries. This is exercised by `test_decorators` (`eval`/`exec`
+  compile errors), `test_class`, and the Blood embedding tests.

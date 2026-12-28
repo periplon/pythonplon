@@ -221,3 +221,70 @@ storage (dictionary O(1) hashing is implemented, set hashing index is not).
 Verification: `t3_generators.py` (69 checks) and `t3_context_managers.py` (32 checks) both pass
 byte-for-byte against CPython 3.9.6; two additional Blood embedding tests exercise `send`/return
 value and a `@contextmanager` + `suppress` program.
+
+
+## 8. Standard library loading and CPython tests
+
+The interpreter now runs real CPython 3.9 standard-library `.py` modules and a vendored subset of
+CPython's own `Lib/test` unittest files.
+
+### Import architecture
+
+- `Program` gained a module registry (`ModuleInfo { name, path, is_pkg, body }`) and `module_paths`
+  (`sys.path`). `parser.parse_into(mut prog, source, filename)` parses a module into the **same**
+  arena as the main program, so all modules share one `Program` and one symbol table; the VM's
+  symbol ids are aligned with dynamic programs (see below).
+- `adapters/stdlib_loader.blood` discovers roots (`PYTHONPLON_PATH`, script directory,
+  `PYTHONPLON_STDLIB`, then common system Python 3.9 `Lib/` locations), collects static imports
+  from the AST (`domain/imports.blood` walker), and BFS-loads/packages (`__init__.py`) files into
+  the `Program` via `std.sys.Fs`. Parse failures are skipped so optional/unsupported modules fail at
+  runtime with `ImportError`/`ModuleNotFoundError` and Python-level fallbacks work.
+- `domain/modules.blood` implements runtime imports: a `ModuleObj` carries a live module
+  environment (executing the block with `__name__`, `__file__`, `__package__`, `__path__`),
+  registers in `Vm.sys_modules` before execution (cycles see partial modules), removes failed
+  modules (`ok = false`), resolves relative imports from `__package__`, attaches submodules to
+  parent packages, supports `from x import *` (`__all__` or public env names), `__import__`, the
+  `builtins` module, and registers `__main__` live for the test harness. `sys` exposes `path`,
+  `modules`, `implementation`, `stdout`/`stderr`/`stdin` objects, `exc_info`, recursion-limit
+  accessors and common metadata. When the real `contextlib.py` is loaded, it is preferred over the
+  embedded fallback.
+
+### Compatibility shims (embedded Python sources)
+
+CPython modules implemented in C or tied to host services are shimmed in `domain/shims.blood`:
+`itertools` (chain/islice/repeat/count/cycle/starmap/tee/product/permutations/combinations/
+zip_longest/accumulate/filterfalse/takewhile/dropwhile/compress/groupby), `_thread` (single-threaded
+locks), `_weakref` (strong-reference ref/proxy), `_abc` (registry/`__subclasshook__` backed
+instance/subclass checks), `_collections` (pure deque/defaultdict/_tuplegetter/_count_elements),
+`collections` (loads the real `collections/__init__.py` as `_collections_impl` when available and
+replaces only `namedtuple` with a tuple-like pure class to avoid `exec`-generated tuple subclass
+constructors), `gc`, a dependency-light `unittest` harness (`TestCase` assertions, skip decorators,
+`assertRaises` context manager, cleanups, runner with summary), and a minimal `test.support`.
+Language additions needed by stdlib modules: function attributes (`__code__`, `__globals__`,
+`__closure__`, `__defaults__`, `__qualname__`, `__module__`, `__annotations__`, descriptor
+`__get__`), live `func.__dict__` mapping objects (update/subscript/len/iteration), class
+subscription/generic aliases (`list[int]`), ABC-aware `isinstance`/`issubclass` via metaclass
+`__instancecheck__`/`__subclasscheck__`, class `mro()`, object/function descriptor dunder
+fallbacks, `globals`/`locals`, `compile`, dynamic `eval`/`exec` (a cloned program arena extended
+by `parse_into`, stored in `Vm.dyn_progs`; functions remember their program id so calls from
+dynamic code back to main-code functions keep valid AST ids), `dir` over modules/functions/classes,
+PEP 479 StopIteration wrapping in generators, decorator evaluation order (decorator expressions
+evaluated top-to-bottom, applied bottom-up), augmented-assignment target validation, imaginary
+literal suffix parsing (as floats; complex arithmetic remains unsupported), and `str.maketrans`.
+
+### Verification
+
+- Differential conformance: **35 / 35** files, ~2282 checks, still byte-for-byte against CPython
+  3.9.6 with the standard-library loader active.
+- Blood unit tests: **46 / 46** pass (added embedded shim, `eval`/`exec`, `compile` and
+  `__import__`/`sys.modules` tests).
+- Vendored CPython v3.9.6 test files (`tests/cpython`, run via
+  `python3 tests/tools/cpython_tests.py --bin ./pythonplon`): **15 / 15 files, 88 test methods**
+  pass:
+  `test___future__` (2), `test_augassign` (7), `test_colorsys` (6), `test_decorators` (15),
+  `test_dictcomps` (9), `test_exception_variations` (11), `test_future3` (3), `test_future4` (1),
+  `test_generator_stop` (2), `test_int_literal` (6), `test_keyword` (7), `test_longexp` (1),
+  `test_pow` (6), `test_typechecks` (6), `test_unary` (6).
+- Real system-stdlib imports verified: `functools` (including `lru_cache` with recursive functions,
+  `reduce`, `partial`), `collections` (via `_collections_impl`), `copy`, `types`, `abc`,
+  `weakref`, `reprlib`, `heapq`, `bisect`, `operator`, `keyword`, `__future__`, `contextlib`.

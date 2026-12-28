@@ -137,3 +137,49 @@ print("after")
     assert o.exit_code == 0
     assert o.stdout == "enter job\nbody JOB\nexit job\nafter\n"
 }
+
+test "embedded stdlib shims provide itertools and collections.namedtuple" {
+    let src = """
+from itertools import islice, chain
+from collections import namedtuple
+print(list(islice(range(10), 2, 8, 2)))
+print(list(chain([1, 2], [3])))
+Point = namedtuple("Point", "x y")
+p = Point(3, 4)
+print(p, p.x, p.y, len(p), p[1])
+print(p._replace(x=10))
+"""
+    let o = run_string(src)
+    assert o.exit_code == 0
+    assert o.stdout == "[2, 4, 6]\n[1, 2, 3]\nPoint(x=3, y=4) 3 4 2 4\nPoint(x=10, y=4)\n"
+}
+
+test "eval and exec evaluate dynamic code with namespaces" {
+    let src = """
+print(eval("a * 3", {"a": 4}))
+g = {"a": 2}
+exec("b = a + 1", g)
+print(g["b"])
+print(eval("x + y", {"x": 1}, {"y": 2}))
+"""
+    let o = run_string(src)
+    assert o.exit_code == 0
+    assert o.stdout == "12\n3\n3\n"
+}
+
+test "compile raises SyntaxError and __import__ resolves loaded modules" {
+    let src = """
+try:
+    compile("x, b += 3", "<test>", "exec")
+except SyntaxError:
+    print("syntax")
+m = __import__("itertools")
+print(list(m.repeat("a", 2)))
+import sys
+import itertools
+print(sys.modules["itertools"] is itertools)
+"""
+    let o = run_string(src)
+    assert o.exit_code == 0
+    assert o.stdout == "syntax\n['a', 'a']\nTrue\n"
+}

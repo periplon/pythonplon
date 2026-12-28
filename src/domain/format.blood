@@ -166,7 +166,11 @@ pub fn py_repr(prog: Program, mut vm: Vm, v: Value) -> str fails { PyErr } {
         .Bound(_) => "<bound method>",
         .Iter(_) => "<iterator object>",
         .Gen(_) => "<generator object>",
-        .Module(id) => "<module '${vm.modules[id.to_u64()].name}'>",
+        .Module(id) => {
+            let mn = vm.modules[id.to_u64()].name.clone()
+            let mp = vm.modules[id.to_u64()].path.clone()
+            if mp.len() > 0 { "<module '${mn}' from '${mp}'>" } else { "<module '${mn}'>" }
+        },
         .Slice(id) => slice_repr(prog, mut vm, id)?,
         .Range(id) => range_repr(vm, id),
         .Super(_) => "<super object>",
