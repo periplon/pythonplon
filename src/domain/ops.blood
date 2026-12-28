@@ -203,6 +203,17 @@ pub fn py_len(prog: Program, mut vm: Vm, v: Value) -> u64 needs { std.sys.Fs } f
             if n > 9223372036854775807u64 { fail make_err(CLS_OVERFLOW_ERROR, "Python int too large to convert to C ssize_t") }
             n
         }
+        .Class(cid) => {
+            let meta = vm.classes[cid.to_u64()].metaclass
+            if meta != CLS_TYPE {
+                if lookup_class_attr(vm, meta, "__len__") is .Some(f) {
+                    let m = bind_if_method(mut vm, f, .Class(cid))
+                    let r = call_value(prog, mut vm, m, [], [])?
+                    if r is .Int(n) && n >= 0 { return n.to_u64() }
+                }
+            }
+            fail make_err(CLS_TYPE_ERROR, "object of type '${type_name(vm, v)}' has no len()")
+        }
         .Instance(_) => {
             if bytearray_id(vm, v) is .Some(bid) { return vm.bytes_objs[bid.to_u64()].len() }
             if memoryview_id(vm, v) is .Some(bid) { return vm.bytes_objs[bid.to_u64()].len() }

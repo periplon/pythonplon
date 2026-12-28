@@ -10,17 +10,31 @@ Lock = None
 
 class _Lock:
     def __init__(self):
-        self._owned = False
+        self._owned = 0
     def acquire(self, blocking=True, timeout=-1):
-        self._owned = True
+        if not blocking and self._owned > 0:
+            return False
+        self._owned += 1
         return True
     def release(self):
-        self._owned = False
+        if self._owned <= 0:
+            raise RuntimeError("release unlocked lock")
+        self._owned -= 1
     def locked(self):
-        return self._owned
+        return self._owned > 0
+    def _is_owned(self):
+        return self._owned > 0
+    def _release_save(self):
+        c = self._owned
+        self._owned = 0
+        return c
+    def _acquire_restore(self, state):
+        self._owned = state
+    def _at_fork_reinit(self):
+        self._owned = 0
     def __enter__(self):
         self.acquire()
-        return self
+        return True
     def __exit__(self, *args):
         self.release()
         return False
@@ -45,6 +59,52 @@ def stack_size(size=0):
 
 def _is_main_interpreter():
     return True
+
+_next_ident = [2]
+
+def start_new_thread(function, args, kwargs=None):
+    if kwargs is None:
+        function(*args)
+    else:
+        function(*args, **kwargs)
+    return 1
+
+def _count():
+    return 1
+
+def interrupt_main():
+    return None
+
+def exit():
+    return None
+
+class _local:
+    pass
+
+error = RuntimeError
+
+class _SentinelLock:
+    def acquire(self, blocking=True, timeout=-1):
+        return True
+    def release(self):
+        return None
+    def locked(self):
+        return False
+    def _is_owned(self):
+        return False
+    def _release_save(self):
+        return None
+    def _acquire_restore(self, state):
+        return None
+    def _at_fork_reinit(self):
+        return None
+    def __enter__(self):
+        return True
+    def __exit__(self, *args):
+        return False
+
+def _set_sentinel():
+    return _SentinelLock()
 """))
     out.push(("_weakref", false, """
 class ref:
@@ -495,6 +555,8 @@ def namedtuple(typename, field_names, *, rename=False, defaults=None, module=Non
         return cls(*vals)
     def __getnewargs__(self):
         return tuple(self)
+    class _FieldInfo:
+        pass
     ns = {
         '__doc__': typename + '(' + ', '.join(field_names) + ')',
         '_fields': names_t,
@@ -511,6 +573,8 @@ def namedtuple(typename, field_names, *, rename=False, defaults=None, module=Non
         '__hash__': __hash__,
         '__getnewargs__': __getnewargs__,
     }
+    for _fn in field_names:
+        ns[_fn] = _FieldInfo()
     result = type(typename, (object,), ns)
     result._make = classmethod(_make)
     if module is not None:
@@ -1607,6 +1671,25 @@ class _Loop:
         return self._debug
 
 
+    def run_in_executor(self, executor, func, *args):
+        fut = self.create_future()
+        if executor is not None and hasattr(executor, "submit"):
+            res = executor.submit(func, *args)
+            fut.set_result(res.result())
+        else:
+            fut.set_result(func(*args))
+        return fut
+
+    def set_default_executor(self, executor):
+        self._executor = executor
+        return None
+
+    async def shutdown_asyncgens(self):
+        return None
+
+    async def shutdown_default_executor(self):
+        return None
+
 def _cleanup_tasks(loop):
     i = 0
     while i < len(loop._tasks):
@@ -1816,6 +1899,23 @@ async def wait(*aws, timeout=None, return_when="ALL_COMPLETED"):
 def _result_done(fut):
     if not fut.done():
         fut.set_result(None)
+
+
+async def to_thread(func, *args, **kwargs):
+    loop = get_running_loop()
+    return await loop.run_in_executor(None, lambda: func(*args, **kwargs))
+
+
+async def open_connection(host=None, port=None, **kwargs):
+    raise OSError("asyncio network connections are not supported")
+
+
+async def start_server(client_connected_cb, host=None, port=None, **kwargs):
+    raise OSError("asyncio network servers are not supported")
+
+
+def run_in_executor(executor, func, *args):
+    return get_running_loop().run_in_executor(executor, func, *args)
 
 
 def run(main, debug=None):
@@ -2242,6 +2342,73 @@ def ismethod(obj):
 
 def isclass(obj):
     return isinstance(obj, type)
+
+def ismodule(obj):
+    return type(obj).__name__ == "module"
+
+def ismethoddescriptor(obj):
+    return hasattr(obj, "__get__") and not hasattr(obj, "__set__") and not isclass(obj) and not ismethod(obj)
+
+def isdatadescriptor(obj):
+    return hasattr(obj, "__set__") and hasattr(obj, "__get__")
+
+def iscode(obj):
+    return type(obj).__name__ == "code"
+
+def isframe(obj):
+    return type(obj).__name__ == "frame"
+
+def isabstract(obj):
+    return bool(getattr(obj, "__isabstractmethod__", False))
+
+def getmro(cls):
+    return cls.__mro__
+
+def getattr_static(obj, attr, default=None):
+    return getattr(obj, attr, default)
+
+def getmembers(obj, predicate=None):
+    out = []
+    for name in dir(obj):
+        try:
+            v = getattr(obj, name)
+        except Exception:
+            continue
+        if predicate is None or predicate(v):
+            out.append((name, v))
+    out.sort()
+    return out
+
+def cleandoc(doc):
+    lines = doc.expandtabs().split(chr(10))
+    margin = None
+    for line in lines[1:]:
+        content = line.lstrip()
+        if len(content) > 0:
+            indent = len(line) - len(content)
+            if margin is None or indent < margin:
+                margin = indent
+    if margin is not None:
+        out = [lines[0].strip()]
+        for line in lines[1:]:
+            out.append(line[margin:].rstrip())
+        lines = out
+    return chr(10).join(lines).strip()
+
+def getsource(obj):
+    raise OSError("source not available")
+
+def getsourcelines(obj):
+    raise OSError("source not available")
+
+def getfile(obj):
+    try:
+        return obj.__code__.co_filename
+    except Exception:
+        return None
+
+def getdoc(obj):
+    return getattr(obj, "__doc__", None)
 
 def getgeneratorstate(gen):
     if hasattr(gen, "gi_state"):
@@ -3774,6 +3941,18 @@ class stat_result:
         vals = [self.st_mode, self.st_ino, self.st_dev, self.st_nlink, self.st_uid, self.st_gid, self.st_size, self.st_atime, self.st_mtime, self.st_ctime]
         return vals[i]
 
+class PathLike:
+    def __fspath__(self):
+        raise NotImplementedError
+    @classmethod
+    def register(cls, subclass):
+        return subclass
+
+supports_dir_fd = set()
+supports_fd = set()
+supports_follow_symlinks = set()
+supports_effective_ids = set()
+
 def fspath(path):
     if isinstance(path, str) or isinstance(path, bytes):
         return path
@@ -3969,6 +4148,159 @@ def walk(top, topdown=True, onerror=None, followlinks=False):
             yield x
     if not topdown:
         yield (top, dirs, nondirs)
+
+
+_fds = {}
+_next_fd = [10]
+
+def _fd_path(fd):
+    if fd not in _fds:
+        raise OSError("Bad file descriptor")
+    return _fds[fd][0]
+
+def open(path, flags, mode=511, dir_fd=None):
+    p = _vfs.abspath(path)
+    acc = flags & 3
+    create = (flags & O_CREAT) != 0
+    excl = (flags & O_EXCL) != 0
+    trunc = (flags & O_TRUNC) != 0
+    append = (flags & O_APPEND) != 0
+    exists = _vfs.exists(p)
+    if create and excl and exists:
+        raise FileExistsError("File exists: " + p)
+    if _vfs.isdir(p) and acc != O_RDONLY:
+        raise IsADirectoryError("Is a directory: " + p)
+    if acc == O_RDONLY and not exists:
+        raise FileNotFoundError("No such file or directory: " + p)
+    if create and not exists:
+        _vfs.write_file(p, [], False)
+    elif trunc and (acc != O_RDONLY or create):
+        _vfs.write_file(p, [], False)
+    fd = _next_fd[0]
+    _next_fd[0] = fd + 1
+    offset = len(_vfs.read_file(p)) if append else 0
+    _fds[fd] = [p, offset, flags]
+    return fd
+
+def close(fd):
+    if fd not in _fds:
+        raise OSError("Bad file descriptor")
+    del _fds[fd]
+
+def read(fd, n):
+    if fd not in _fds:
+        raise OSError("Bad file descriptor")
+    if n < 0:
+        raise ValueError("negative count")
+    p = _fds[fd][0]
+    data = _vfs.read_file(p)
+    off = _fds[fd][1]
+    end = off + n
+    if end > len(data):
+        end = len(data)
+    if off > len(data):
+        return b""
+    out = bytes(data[off:end])
+    _fds[fd][1] = end
+    return out
+
+def write(fd, data):
+    if fd not in _fds:
+        raise OSError("Bad file descriptor")
+    vals = _vfs.to_bytes_list(data)
+    p = _fds[fd][0]
+    flags = _fds[fd][2]
+    buf = _vfs.read_file(p)
+    pos = _fds[fd][1]
+    if (flags & O_APPEND) != 0:
+        pos = len(buf)
+    if pos > len(buf):
+        buf = buf + [0] * (pos - len(buf))
+    end = pos + len(vals)
+    newbuf = buf[:pos] + vals + buf[end:]
+    _vfs.write_file(p, newbuf, False)
+    _fds[fd][1] = pos + len(vals)
+    return len(vals)
+
+def lseek(fd, pos, whence):
+    if fd not in _fds:
+        raise OSError("Bad file descriptor")
+    if whence == 0:
+        new = pos
+    elif whence == 1:
+        new = _fds[fd][1] + pos
+    elif whence == 2:
+        new = len(_vfs.read_file(_fds[fd][0])) + pos
+    else:
+        raise ValueError("invalid whence")
+    if new < 0:
+        raise ValueError("negative seek position")
+    _fds[fd][1] = new
+    return new
+
+def fstat(fd):
+    if fd not in _fds:
+        raise OSError("Bad file descriptor")
+    return stat(_fds[fd][0])
+
+def fdopen(fd, mode="r", buffering=-1, encoding=None, errors=None, newline=None, closefd=True):
+    import io as _io_mod
+    return _io_mod.open(fd, mode, buffering, encoding, errors, newline, closefd)
+
+def ftruncate(fd, length):
+    if fd not in _fds:
+        raise OSError("Bad file descriptor")
+    p = _fds[fd][0]
+    buf = _vfs.read_file(p)
+    if length < len(buf):
+        _vfs.write_file(p, buf[:length], False)
+    elif length > len(buf):
+        _vfs.write_file(p, buf + [0] * (length - len(buf)), False)
+    return None
+
+def dup(fd, inheritable=True):
+    if fd not in _fds:
+        raise OSError("Bad file descriptor")
+    nfd = _next_fd[0]
+    _next_fd[0] = nfd + 1
+    _fds[nfd] = list(_fds[fd])
+    return nfd
+
+def dup2(fd, fd2, inheritable=True):
+    if fd not in _fds:
+        raise OSError("Bad file descriptor")
+    _fds[fd2] = list(_fds[fd])
+    return fd2
+
+def umask(mask):
+    old = _umask[0]
+    _umask[0] = mask
+    return old
+
+_umask = [18]
+
+def symlink(src, dst, target_is_directory=False, dir_fd=None):
+    raise OSError("Operation not supported")
+
+def chmod(path, mode, dir_fd=None, follow_symlinks=True):
+    return None
+
+def utime(path, times=None, ns=None, dir_fd=None, follow_symlinks=True):
+    return None
+
+def pipe():
+    r = _next_fd[0]
+    _next_fd[0] = r + 2
+    _fds[r] = [_vfs.abspath("__pipe_r"), 0, 1]
+    _fds[r + 1] = [_vfs.abspath("__pipe_w"), 0, 1]
+    _vfs.write_file(_fds[r][0], [], False)
+    return (r, r + 1)
+
+def times():
+    return (0.0, 0.0, 0.0, 0.0, 0.0)
+
+def access(path, mode, dir_fd=None, effective_ids=False, follow_symlinks=True):
+    return _vfs.exists(path)
 
 import posixpath
 path = posixpath
@@ -4399,7 +4731,12 @@ class BytesIO(BufferedIOBase):
 class FileIO(RawIOBase):
     def __init__(self, file, mode="r", closefd=True, opener=None):
         IOBase.__init__(self)
-        if not isinstance(file, str):
+        self._fd = None
+        if isinstance(file, int):
+            import os as _os_mod
+            self._fd = file
+            file = _os_mod._fd_path(file)
+        elif not isinstance(file, str):
             if isinstance(file, bytes) or isinstance(file, bytearray):
                 file = file.decode("utf-8")
             else:
@@ -4534,11 +4871,17 @@ class FileIO(RawIOBase):
     def close(self):
         if not self._closed:
             self._closed = True
-            if self.closefd:
-                pass
+            if self.closefd and self._fd is not None:
+                import os as _os_mod
+                try:
+                    _os_mod.close(self._fd)
+                except OSError:
+                    pass
 
     def fileno(self):
         self._check()
+        if self._fd is not None:
+            return self._fd
         return 3
 
 
@@ -4867,14 +5210,104 @@ BOM = BOM_UTF16_BE
 BOM_UTF16 = BOM_UTF16_BE
 BOM_UTF32 = BOM_UTF32_BE
 
+class CodecRegistryError(LookupError, ValueError):
+    pass
+
+class StreamWriter:
+    def __init__(self, stream, errors="strict"):
+        self.stream = stream
+        self.errors = errors
+    def write(self, obj):
+        if isinstance(obj, str):
+            data = obj.encode("utf-8", self.errors)
+        else:
+            data = obj
+        self.stream.write(data)
+        return len(obj)
+    def writelines(self, list):
+        for item in list:
+            self.write(item)
+    def reset(self):
+        return None
+
+class StreamReader:
+    def __init__(self, stream, errors="strict"):
+        self.stream = stream
+        self.errors = errors
+    def read(self, size=-1):
+        data = self.stream.read(size)
+        if isinstance(data, str):
+            return data
+        return bytes(data).decode("utf-8", self.errors)
+    def readline(self, size=None):
+        data = self.stream.readline()
+        if isinstance(data, str):
+            return data
+        return bytes(data).decode("utf-8", self.errors)
+    def readlines(self, size=-1):
+        data = self.stream.readlines()
+        return [x if isinstance(x, str) else bytes(x).decode("utf-8", self.errors) for x in data]
+    def reset(self):
+        return None
+
+class Codec:
+    def encode(self, input, errors="strict"):
+        return encode(input, "utf-8", errors)
+    def decode(self, input, errors="strict"):
+        return decode(input, "utf-8", errors)
+
+class IncrementalEncoder:
+    def __init__(self, errors="strict"):
+        self.errors = errors
+        self.buf = ""
+    def encode(self, input, final=False):
+        self.buf += input
+        if final:
+            out = self.buf
+            self.buf = ""
+            return out
+        return ""
+    def reset(self):
+        self.buf = ""
+
+class IncrementalDecoder:
+    def __init__(self, errors="strict"):
+        self.errors = errors
+        self.buf = b""
+    def decode(self, input, final=False):
+        self.buf = self.buf + bytes(input)
+        if final:
+            out = self.buf
+            self.buf = b""
+            return out.decode("utf-8", self.errors)
+        return ""
+    def reset(self):
+        self.buf = b""
+
+def make_identity_dict(rng):
+    d = {}
+    for x in rng:
+        d[x] = x
+    return d
+
+def make_encoding_map(decoding_map):
+    out = {}
+    for k, v in decoding_map.items():
+        if v is not None:
+            if v in out:
+                out[v] = None
+            else:
+                out[v] = k
+    return out
+
 class CodecInfo:
     def __init__(self, name):
         self.name = name
         self._is_text_encoding = True
     def encode(self, input, errors="strict"):
-        return (input.encode(self.name), len(input))
+        return (input.encode(self.name, errors), len(input))
     def decode(self, input, errors="strict"):
-        t = bytes(input).decode(self.name)
+        t = bytes(input).decode(self.name, errors)
         return (t, len(input))
 
 def lookup(encoding):
@@ -4882,7 +5315,7 @@ def lookup(encoding):
 
 def encode(obj, encoding="utf-8", errors="strict"):
     if isinstance(obj, str):
-        return obj.encode(encoding)
+        return obj.encode(encoding, errors)
     if isinstance(obj, bytes) or isinstance(obj, bytearray):
         return obj
     if isinstance(obj, memoryview):
@@ -4896,7 +5329,7 @@ def encode(obj, encoding="utf-8", errors="strict"):
 def decode(obj, encoding="utf-8", errors="strict"):
     if isinstance(obj, str):
         return obj
-    return bytes(obj).decode(encoding)
+    return bytes(obj).decode(encoding, errors)
 
 def register(search_function):
     pass
@@ -4913,9 +5346,13 @@ def getdecoder(encoding):
     return codec.decode
 
 def lookup_error(name):
-    if name not in ("strict", "ignore", "replace"):
-        raise LookupError("unknown error handler name " + str(name))
-    return None
+    if name == "strict":
+        return strict_errors
+    if name == "ignore":
+        return ignore_errors
+    if name == "replace":
+        return replace_errors
+    raise LookupError("unknown error handler name " + str(name))
 
 def strict_errors(exc):
     raise exc
@@ -4931,6 +5368,1825 @@ def register_error(name, handler):
 
 def unregister_error(name):
     pass
+"""))
+    out.push(("errno", false, """
+name = "posix"
+errorcode = {}
+E2BIG = 7
+EACCES = 13
+EADDRINUSE = 48
+EADDRNOTAVAIL = 49
+EAFNOSUPPORT = 47
+EAGAIN = 35
+EALREADY = 37
+EAUTH = 80
+EBADARCH = 86
+EBADEXEC = 85
+EBADF = 9
+EBADMACHO = 88
+EBADMSG = 94
+EBADRPC = 72
+EBUSY = 16
+ECANCELED = 89
+ECHILD = 10
+ECONNABORTED = 53
+ECONNREFUSED = 61
+ECONNRESET = 54
+EDEADLK = 11
+EDESTADDRREQ = 39
+EDEVERR = 83
+EDOM = 33
+EDQUOT = 69
+EEXIST = 17
+EFAULT = 14
+EFBIG = 27
+EFTYPE = 79
+EHOSTDOWN = 64
+EHOSTUNREACH = 65
+EIDRM = 90
+EILSEQ = 92
+EINPROGRESS = 36
+EINTR = 4
+EINVAL = 22
+EIO = 5
+EISCONN = 56
+EISDIR = 21
+ELOOP = 62
+EMFILE = 24
+EMLINK = 31
+EMSGSIZE = 40
+EMULTIHOP = 95
+ENAMETOOLONG = 63
+ENEEDAUTH = 81
+ENETDOWN = 50
+ENETRESET = 52
+ENETUNREACH = 51
+ENFILE = 23
+ENOATTR = 93
+ENOBUFS = 55
+ENODATA = 96
+ENODEV = 19
+ENOENT = 2
+ENOEXEC = 8
+ENOLCK = 77
+ENOLINK = 97
+ENOMEM = 12
+ENOMSG = 91
+ENOPOLICY = 103
+ENOPROTOOPT = 42
+ENOSPC = 28
+ENOSR = 98
+ENOSTR = 99
+ENOSYS = 78
+ENOTBLK = 15
+ENOTCONN = 57
+ENOTDIR = 20
+ENOTEMPTY = 66
+ENOTRECOVERABLE = 104
+ENOTSOCK = 38
+ENOTSUP = 45
+ENOTTY = 25
+ENXIO = 6
+EOPNOTSUPP = 102
+EOVERFLOW = 84
+EOWNERDEAD = 105
+EPERM = 1
+EPFNOSUPPORT = 46
+EPIPE = 32
+EPROCLIM = 67
+EPROCUNAVAIL = 76
+EPROGMISMATCH = 75
+EPROGUNAVAIL = 74
+EPROTO = 100
+EPROTONOSUPPORT = 43
+EPROTOTYPE = 41
+EPWROFF = 82
+ERANGE = 34
+EREMOTE = 71
+EROFS = 30
+ERPCMISMATCH = 73
+ESHLIBVERS = 87
+ESHUTDOWN = 58
+ESOCKTNOSUPPORT = 44
+ESPIPE = 29
+ESRCH = 3
+ESTALE = 70
+ETIME = 101
+ETIMEDOUT = 60
+ETOOMANYREFS = 59
+ETXTBSY = 26
+EUSERS = 68
+EWOULDBLOCK = 35
+EXDEV = 18
+for _k in dir():
+    pass
+errorcode = {7: "E2BIG", 13: "EACCES", 48: "EADDRINUSE", 49: "EADDRNOTAVAIL", 47: "EAFNOSUPPORT", 35: "EAGAIN", 37: "EALREADY", 80: "EAUTH", 86: "EBADARCH", 85: "EBADEXEC", 9: "EBADF", 88: "EBADMACHO", 94: "EBADMSG", 72: "EBADRPC", 16: "EBUSY", 89: "ECANCELED", 10: "ECHILD", 53: "ECONNABORTED", 61: "ECONNREFUSED", 54: "ECONNRESET", 11: "EDEADLK", 39: "EDESTADDRREQ", 83: "EDEVERR", 33: "EDOM", 69: "EDQUOT", 17: "EEXIST", 14: "EFAULT", 27: "EFBIG", 79: "EFTYPE", 64: "EHOSTDOWN", 65: "EHOSTUNREACH", 90: "EIDRM", 92: "EILSEQ", 36: "EINPROGRESS", 4: "EINTR", 22: "EINVAL", 5: "EIO", 56: "EISCONN", 21: "EISDIR", 62: "ELOOP", 24: "EMFILE", 31: "EMLINK", 40: "EMSGSIZE", 95: "EMULTIHOP", 63: "ENAMETOOLONG", 81: "ENEEDAUTH", 50: "ENETDOWN", 52: "ENETRESET", 51: "ENETUNREACH", 23: "ENFILE", 93: "ENOATTR", 55: "ENOBUFS", 96: "ENODATA", 19: "ENODEV", 2: "ENOENT", 8: "ENOEXEC", 77: "ENOLCK", 97: "ENOLINK", 12: "ENOMEM", 91: "ENOMSG", 103: "ENOPOLICY", 42: "ENOPROTOOPT", 28: "ENOSPC", 98: "ENOSR", 99: "ENOSTR", 78: "ENOSYS", 15: "ENOTBLK", 57: "ENOTCONN", 20: "ENOTDIR", 66: "ENOTEMPTY", 104: "ENOTRECOVERABLE", 38: "ENOTSOCK", 45: "ENOTSUP", 25: "ENOTTY", 6: "ENXIO", 102: "EOPNOTSUPP", 84: "EOVERFLOW", 105: "EOWNERDEAD", 1: "EPERM", 46: "EPFNOSUPPORT", 32: "EPIPE", 67: "EPROCLIM", 76: "EPROCUNAVAIL", 75: "EPROGMISMATCH", 74: "EPROGUNAVAIL", 100: "EPROTO", 43: "EPROTONOSUPPORT", 41: "EPROTOTYPE", 82: "EPWROFF", 34: "ERANGE", 71: "EREMOTE", 30: "EROFS", 73: "ERPCMISMATCH", 87: "ESHLIBVERS", 58: "ESHUTDOWN", 44: "ESOCKTNOSUPPORT", 29: "ESPIPE", 3: "ESRCH", 70: "ESTALE", 101: "ETIME", 60: "ETIMEDOUT", 59: "ETOOMANYREFS", 26: "ETXTBSY", 68: "EUSERS", 35: "EWOULDBLOCK", 18: "EXDEV"}
+"""))
+    out.push(("_string", false, """
+def formatter_parser(format_string):
+    out = []
+    i = 0
+    lit = ""
+    n = len(format_string)
+    while i < n:
+        c = format_string[i]
+        if c == "{":
+            if i + 1 < n and format_string[i + 1] == "{":
+                lit += "{"
+                i += 2
+                continue
+            j = i + 1
+            depth = 1
+            while j < n and depth > 0:
+                cc = format_string[j]
+                if cc == "{":
+                    depth += 1
+                elif cc == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            inner = format_string[i + 1:j]
+            field = inner
+            spec = ""
+            conv = None
+            depth2 = 0
+            k = 0
+            split = -1
+            while k < len(inner):
+                ch = inner[k]
+                if ch == "[" or ch == "(":
+                    depth2 += 1
+                elif ch == "]" or ch == ")":
+                    depth2 -= 1
+                elif ch == ":" and depth2 == 0:
+                    split = k
+                    break
+                elif ch == "!" and depth2 == 0 and k + 1 < len(inner) and inner[k + 1] != "=":
+                    split = k
+                    break
+                k += 1
+            if split >= 0:
+                rest = inner[split + 1:]
+                if inner[split] == "!":
+                    if len(rest) > 0:
+                        conv = rest[0]
+                        rest = rest[1:]
+                    if rest.startswith(":"):
+                        spec = rest[1:]
+                    else:
+                        spec = ""
+                    field = inner[:split]
+                else:
+                    field = inner[:split]
+                    spec = rest
+            out.append((lit, field, spec, conv))
+            lit = ""
+            i = j + 1
+        elif c == "}":
+            if i + 1 < n and format_string[i + 1] == "}":
+                lit += "}"
+                i += 2
+                continue
+            raise ValueError("Single '}' encountered in format string")
+        else:
+            lit += c
+            i += 1
+    if lit:
+        out.append((lit, None, None, None))
+    elif len(format_string) == 0:
+        out.append(("", None, None, None))
+    return iter(out)
+
+def formatter_field_name_split(field_name):
+    if field_name.startswith(".") or field_name.startswith("["):
+        raise ValueError("Empty attribute in format string")
+    i = 0
+    n = len(field_name)
+    while i < n and field_name[i] not in ".[":
+        i += 1
+    first = field_name[:i]
+    rest = []
+    while i < n:
+        c = field_name[i]
+        if c == ".":
+            i += 1
+            j = i
+            while j < n and field_name[j] not in ".[":
+                j += 1
+            rest.append((True, field_name[i:j]))
+            i = j
+        elif c == "[":
+            j = i + 1
+            while j < n and field_name[j] != "]":
+                j += 1
+            if j >= n:
+                raise ValueError("Missing ']' in format string")
+            rest.append((False, field_name[i + 1:j]))
+            i = j + 1
+        else:
+            raise ValueError("Invalid format string")
+    def _gen():
+        for x in rest:
+            yield x
+    return (first, _gen())
+"""))
+    out.push(("atexit", false, """
+_callbacks = []
+
+def register(func, *args, **kwargs):
+    _callbacks.append((func, args, kwargs))
+    return func
+
+def unregister(func):
+    i = len(_callbacks) - 1
+    while i >= 0:
+        f = _callbacks[i][0]
+        if f is func:
+            _callbacks.pop(i)
+            return
+        i -= 1
+    raise ValueError("func is not registered")
+
+def _clear():
+    _callbacks[:] = []
+
+def _run_exitfuncs():
+    while len(_callbacks) > 0:
+        cb = _callbacks.pop()
+        f = cb[0]
+        f(*cb[1], **cb[2])
+
+def _ncallbacks():
+    return len(_callbacks)
+"""))
+    out.push(("_struct", false, """
+import math as _math
+
+__doc__ = "_struct shim"
+error = Exception
+
+def _clearcache():
+    return None
+
+_SIZES = {"x": 0, "c": 1, "b": 1, "B": 1, "?": 1, "h": 2, "H": 2, "i": 4, "I": 4, "l": 4, "L": 4, "q": 8, "Q": 8, "e": 2, "f": 4, "d": 8, "s": 1, "p": 1, "P": 8, "n": 8, "N": 8}
+_INT_CODES = "bBhHiIlLqQnNP"
+
+def _parse(fmt):
+    endian = "@"
+    i = 0
+    if len(fmt) > 0 and fmt[0] in "@=<>!":
+        endian = fmt[0]
+        i = 1
+    out = []
+    while i < len(fmt):
+        c = fmt[i]
+        if c == " " or c == chr(9) or c == chr(10):
+            i += 1
+            continue
+        n = ""
+        while i < len(fmt) and fmt[i].isdigit():
+            n += fmt[i]
+            i += 1
+        count = int(n) if len(n) > 0 else 1
+        if i >= len(fmt):
+            raise error("bad char in struct format")
+        c = fmt[i]
+        i += 1
+        if c not in _SIZES:
+            raise error("bad char in struct format")
+        out.append((count, c))
+    return (endian, out)
+
+def calcsize(fmt):
+    endian, items = _parse(fmt)
+    total = 0
+    for count, c in items:
+        if endian in "@=":
+            total += count * _SIZES[c]
+        else:
+            if c == "s" or c == "p":
+                total += count
+            else:
+                total += count * _SIZES[c]
+    return total
+
+class Struct:
+    def __init__(self, format):
+        self.format = format
+        self.size = calcsize(format)
+    def pack(self, *args):
+        return pack(self.format, *args)
+    def unpack(self, data):
+        return unpack(self.format, data)
+    def unpack_from(self, data, offset=0):
+        return unpack_from(self.format, data, offset)
+    def pack_into(self, buf, offset, *args):
+        return pack_into(self.format, buf, offset, *args)
+
+def _to_bytes(data):
+    if isinstance(data, bytes):
+        return data
+    if isinstance(data, bytearray):
+        return bytes(data)
+    return bytes(data)
+
+def pack(fmt, *args):
+    endian, items = _parse(fmt)
+    little = endian in "<="
+    out = bytearray()
+    ai = 0
+    for count, c in items:
+        if c == "x":
+            for _ in range(count):
+                out.append(0)
+            continue
+        if c == "s":
+            if ai >= len(args):
+                raise error("pack expected more arguments")
+            raw = _to_bytes(args[ai])
+            ai += 1
+            if len(raw) > count:
+                raw = raw[:count]
+            out.extend(raw)
+            for _ in range(count - len(raw)):
+                out.append(0)
+            continue
+        if c == "p":
+            if ai >= len(args):
+                raise error("pack expected more arguments")
+            raw = _to_bytes(args[ai])
+            ai += 1
+            if len(raw) > count - 1:
+                raw = raw[:count - 1]
+            out.append(len(raw))
+            out.extend(raw)
+            for _ in range(count - 1 - len(raw)):
+                out.append(0)
+            continue
+        for _ in range(count):
+            if ai >= len(args):
+                raise error("pack expected more arguments")
+            v = args[ai]
+            ai += 1
+            if c == "?":
+                out.append(1 if v else 0)
+            elif c == "c":
+                raw = _to_bytes(v)
+                if len(raw) != 1:
+                    raise error("char format requires a bytes object of length 1")
+                out.append(raw[0])
+            elif c in _INT_CODES:
+                signed = c in "bhiqnl"
+                size = _SIZES[c]
+                if isinstance(v, float):
+                    v = int(v)
+                if v < 0:
+                    v = v + (1 << (size * 8))
+                    signed = False
+                order = "little" if little else "big"
+                try:
+                    raw = v.to_bytes(size, order, signed=False)
+                except OverflowError:
+                    raise error("argument out of range")
+                out.extend(raw)
+            elif c == "f":
+                raw = _pack_half(float(v)) if False else _pack_f32(float(v), little)
+                out.extend(raw)
+            elif c == "d":
+                out.extend(_pack_f64(float(v), little))
+            elif c == "e":
+                out.extend(_pack_f16(float(v), little))
+            else:
+                raise error("unsupported format")
+    return bytes(out)
+
+def _pack_f32(x, little):
+    b = bytearray(4)
+    sign = 1 if x < 0 or (x == 0.0 and str(x)[0] == "-") else 0
+    if x != x:
+        return bytes([0, 0, 0xC0, 0x7F]) if little else bytes([0x7F, 0xC0, 0, 0])
+    if x == 0.0:
+        return b
+    ax = abs(x)
+    m, e = _math.frexp(ax)
+    exp = e + 126
+    if exp <= 0:
+        exp = 0
+        mant = int(ax / (2.0 ** -126) * (1 << 23) + 0.5)
+    else:
+        mant = int((m * 2.0 - 1.0) * (1 << 23) + 0.5)
+    val = (sign << 31) | (exp << 23) | (mant & 0x7FFFFF)
+    raw = val.to_bytes(4, "little" if little else "big")
+    return raw
+
+def _pack_f64(x, little):
+    if x == 0.0:
+        neg = 1 if str(x)[0] == "-" else 0
+        val = neg << 63
+        return val.to_bytes(8, "little" if little else "big")
+    if x != x:
+        val = 0x7FF8000000000000
+        return val.to_bytes(8, "little" if little else "big")
+    if x == _math.inf:
+        return (0x7FF0000000000000).to_bytes(8, "little" if little else "big")
+    if x == -_math.inf:
+        return (0xFFF0000000000000).to_bytes(8, "little" if little else "big")
+    sign = 1 if x < 0 else 0
+    ax = abs(x)
+    m, e = _math.frexp(ax)
+    exp = e + 1022
+    if exp <= 0:
+        mant = int(ax / (2.0 ** -1022) * (1 << 52) + 0.5)
+        exp = 0
+    else:
+        mant = int((m * 2.0 - 1.0) * (1 << 52) + 0.5)
+    val = (sign << 63) | ((exp & 0x7FF) << 52) | (mant & 0xFFFFFFFFFFFFF)
+    return val.to_bytes(8, "little" if little else "big")
+
+def _pack_f16(x, little):
+    ax = abs(x)
+    sign = 1 if x < 0 else 0
+    if ax == 0:
+        val = sign << 15
+    elif ax == _math.inf:
+        val = (sign << 15) | 0x7C00
+    else:
+        m, e = _math.frexp(ax)
+        exp = e + 14
+        if exp <= 0:
+            exp = 0
+            mant = int(ax / (2.0 ** -14) * 1024 + 0.5)
+        else:
+            mant = int((m * 2.0 - 1.0) * 1024 + 0.5)
+        val = (sign << 15) | (exp << 10) | (mant & 0x3FF)
+    return val.to_bytes(2, "little" if little else "big")
+
+def _unpack_f32(raw, little):
+    val = int.from_bytes(raw, "little" if little else "big")
+    sign = -1.0 if (val >> 31) else 1.0
+    exp = (val >> 23) & 0xFF
+    mant = val & 0x7FFFFF
+    if exp == 0:
+        if mant == 0:
+            return sign * 0.0
+        return sign * mant * (2.0 ** -149)
+    if exp == 0xFF:
+        if mant == 0:
+            return sign * _math.inf
+        return _math.nan
+    return sign * (1.0 + mant / float(1 << 23)) * (2.0 ** (exp - 127))
+
+def _unpack_f64(raw, little):
+    val = int.from_bytes(raw, "little" if little else "big")
+    sign = -1.0 if (val >> 63) else 1.0
+    exp = (val >> 52) & 0x7FF
+    mant = val & 0xFFFFFFFFFFFFF
+    if exp == 0:
+        if mant == 0:
+            return sign * 0.0
+        return sign * mant * (2.0 ** -1074)
+    if exp == 0x7FF:
+        if mant == 0:
+            return sign * _math.inf
+        return _math.nan
+    return sign * (1.0 + mant / float(1 << 52)) * (2.0 ** (exp - 1023))
+
+def _unpack_f16(raw, little):
+    val = int.from_bytes(raw, "little" if little else "big")
+    sign = -1.0 if (val >> 15) else 1.0
+    exp = (val >> 10) & 0x1F
+    mant = val & 0x3FF
+    if exp == 0:
+        if mant == 0:
+            return sign * 0.0
+        return sign * mant * (2.0 ** -24)
+    if exp == 0x1F:
+        if mant == 0:
+            return sign * _math.inf
+        return _math.nan
+    return sign * (1.0 + mant / 1024.0) * (2.0 ** (exp - 15))
+
+def unpack(fmt, data):
+    endian, items = _parse(fmt)
+    need = calcsize(fmt)
+    raw_all = _to_bytes(data)
+    if len(raw_all) < need:
+        raise error("unpack requires a buffer of " + str(need) + " bytes")
+    return unpack_from(fmt, raw_all, 0)
+
+def unpack_from(fmt, data, offset=0):
+    endian, items = _parse(fmt)
+    little = endian in "<="
+    raw_all = _to_bytes(data)
+    pos = offset
+    out = []
+    for count, c in items:
+        if c == "x":
+            pos += count
+            continue
+        if c == "s":
+            part = raw_all[pos:pos + count]
+            pos += count
+            out.append(bytes(part).rstrip(bytes([0])))
+            continue
+        if c == "p":
+            n = raw_all[pos]
+            n = min(n, count - 1)
+            out.append(bytes(raw_all[pos + 1:pos + 1 + n]))
+            pos += count
+            continue
+        for _ in range(count):
+            if c == "?":
+                out.append(raw_all[pos] != 0)
+                pos += 1
+            elif c == "c":
+                out.append(bytes(raw_all[pos:pos + 1]))
+                pos += 1
+            elif c in _INT_CODES:
+                signed = c in "bhiqnl"
+                size = _SIZES[c]
+                raw = bytes(raw_all[pos:pos + size])
+                pos += size
+                order = "little" if little else "big"
+                out.append(int.from_bytes(raw, order, signed=signed))
+            elif c == "f":
+                out.append(_unpack_f32(raw_all[pos:pos + 4], little))
+                pos += 4
+            elif c == "d":
+                out.append(_unpack_f64(raw_all[pos:pos + 8], little))
+                pos += 8
+            elif c == "e":
+                out.append(_unpack_f16(raw_all[pos:pos + 2], little))
+                pos += 2
+            else:
+                raise error("unsupported format")
+    return tuple(out)
+
+def pack_into(fmt, buf, offset, *args):
+    raw = pack(fmt, *args)
+    for i in range(len(raw)):
+        buf[offset + i] = raw[i]
+
+def iter_unpack(fmt, data):
+    size = calcsize(fmt)
+    raw = _to_bytes(data)
+    pos = 0
+    out = []
+    while pos + size <= len(raw):
+        out.append(unpack_from(fmt, raw, pos))
+        pos += size
+    return out
+"""))
+    out.push(("binascii", false, """
+Error = ValueError
+Incomplete = ValueError
+
+_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+_B64_REV = {}
+for _i in range(len(_B64)):
+    _B64_REV[_B64[_i]] = _i
+
+def b2a_base64(data, newline=True):
+    raw = bytes(data)
+    out = []
+    i = 0
+    while i < len(raw):
+        a = raw[i]
+        b = raw[i + 1] if i + 1 < len(raw) else 0
+        c = raw[i + 2] if i + 2 < len(raw) else 0
+        n = min(3, len(raw) - i)
+        out.append(_B64[a >> 2])
+        if n == 1:
+            out.append(_B64[(a & 3) << 4])
+            out.append("=")
+            out.append("=")
+        elif n == 2:
+            out.append(_B64[((a & 3) << 4) | (b >> 4)])
+            out.append(_B64[(b & 15) << 2])
+            out.append("=")
+        else:
+            out.append(_B64[((a & 3) << 4) | (b >> 4)])
+            out.append(_B64[((b & 15) << 2) | (c >> 6)])
+            out.append(_B64[c & 63])
+        i += 3
+    s = "".join(out)
+    if newline:
+        s += chr(10)
+    return s.encode("ascii")
+
+def a2b_base64(data):
+    if isinstance(data, str):
+        text = data
+    else:
+        text = bytes(data).decode("ascii")
+    vals = []
+    for ch in text:
+        if ch == "=":
+            break
+        if ch == " " or ch == chr(9) or ch == chr(13) or ch == chr(10):
+            continue
+        if ch not in _B64_REV:
+            raise Error("Non-base64 digit found")
+        vals.append(_B64_REV[ch])
+    out = bytearray()
+    i = 0
+    while i + 1 < len(vals):
+        v0 = vals[i]
+        v1 = vals[i + 1]
+        out.append((v0 << 2) | (v1 >> 4))
+        if i + 2 < len(vals):
+            v2 = vals[i + 2]
+            out.append(((v1 & 15) << 4) | (v2 >> 2))
+            if i + 3 < len(vals):
+                v3 = vals[i + 3]
+                out.append(((v2 & 3) << 6) | v3)
+        i += 4
+    return bytes(out)
+
+def b2a_hex(data):
+    raw = bytes(data)
+    digits = "0123456789abcdef"
+    out = []
+    for b in raw:
+        out.append(digits[b >> 4])
+        out.append(digits[b & 15])
+    return "".join(out).encode("ascii")
+
+hexlify = b2a_hex
+
+def a2b_hex(data):
+    if isinstance(data, str):
+        text = data
+    else:
+        text = bytes(data).decode("ascii")
+    if len(text) % 2 != 0:
+        raise Error("Odd-length string")
+    out = bytearray()
+    i = 0
+    while i < len(text):
+        hi = int(text[i], 16)
+        lo = int(text[i + 1], 16)
+        out.append(hi * 16 + lo)
+        i += 2
+    return bytes(out)
+
+unhexlify = a2b_hex
+
+def crc32(data, value=0):
+    crc = value ^ 0xFFFFFFFF
+    crc = crc & 0xFFFFFFFF
+    for b in bytes(data):
+        crc = crc ^ b
+        k = 0
+        while k < 8:
+            if crc & 1:
+                crc = (crc >> 1) ^ 0xEDB88320
+            else:
+                crc = crc >> 1
+            k += 1
+    return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF
+
+def crc_hqx(data, value=0):
+    crc = value
+    for b in bytes(data):
+        crc = ((crc >> 8) | (crc << 8)) & 0xFFFF
+        crc = crc ^ b
+        crc = crc ^ ((crc & 0xFF) >> 4)
+        crc = crc ^ ((crc << 12) & 0xFFFF)
+        crc = crc ^ (((crc & 0xFF) << 5) & 0xFFFF)
+    return crc & 0xFFFF
+
+def a2b_qp(data, header=False):
+    text = bytes(data).decode("ascii") if not isinstance(data, str) else data
+    out = bytearray()
+    i = 0
+    while i < len(text):
+        if text[i] == "=" and i + 2 < len(text):
+            out.append(int(text[i + 1:i + 3], 16))
+            i += 3
+        else:
+            out.append(ord(text[i]))
+            i += 1
+    return bytes(out)
+
+def b2a_qp(data, quotetabs=False, istext=True, header=False):
+    raw = bytes(data)
+    out = []
+    for b in raw:
+        if b == 32:
+            out.append("=20" if quotetabs else " ")
+        elif b in (9, 10, 13) or 33 <= b <= 126:
+            out.append(chr(b))
+        else:
+            out.append("=" + format(b, "02X"))
+    return "".join(out).encode("ascii")
+"""))
+    out.push(("_random", false, """
+class Random:
+    def __init__(self, x=None):
+        self._state = [1]
+        if x is not None:
+            self.seed(x)
+    def seed(self, a=None, version=2):
+        if not hasattr(self, "_state"):
+            self._state = [1]
+        if a is None:
+            import os
+            raw = os.urandom(16)
+            v = 0
+            for b in raw:
+                v = ((v << 8) | b) & ((1 << 64) - 1)
+            self._state[0] = v or 1
+        elif isinstance(a, int):
+            self._state[0] = a & ((1 << 64) - 1) or 1
+        elif isinstance(a, str):
+            v = 0
+            for ch in a:
+                v = (v * 131 + ord(ch)) & ((1 << 64) - 1)
+            self._state[0] = v or 1
+        elif isinstance(a, (bytes, bytearray)):
+            v = 0
+            for b in a:
+                v = (v * 131 + b) & ((1 << 64) - 1)
+            self._state[0] = v or 1
+        else:
+            self.seed(str(a))
+    def getrandbits(self, k):
+        x = self._state[0]
+        x = x ^ ((x << 13) & ((1 << 64) - 1))
+        x = x ^ (x >> 7)
+        x = x ^ ((x << 17) & ((1 << 64) - 1))
+        self._state[0] = x
+        if k <= 0:
+            return 0
+        if k <= 64:
+            return x >> (64 - k)
+        out = 0
+        left = k
+        while left > 0:
+            take = 64 if left >= 64 else left
+            x = self._state[0]
+            x = x ^ ((x << 13) & ((1 << 64) - 1))
+            x = x ^ (x >> 7)
+            x = x ^ ((x << 17) & ((1 << 64) - 1))
+            self._state[0] = x
+            out = (out << take) | (x >> (64 - take))
+            left -= take
+        return out
+    def random(self):
+        return self.getrandbits(53) / float(1 << 53)
+    def getstate(self):
+        return (1, (self._state[0],), None)
+    def setstate(self, state):
+        self._state[0] = state[1][0]
+"""))
+    out.push(("hashlib", false, """
+import struct as _struct
+
+algorithms_guaranteed = {"md5", "sha1", "sha224", "sha256", "sha384", "sha512"}
+algorithms_available = set(algorithms_guaranteed)
+
+def _rotl(x, n, bits=32):
+    mask = (1 << bits) - 1
+    return ((x << n) | (x >> (bits - n))) & mask
+
+def _rotr(x, n, bits=32):
+    mask = (1 << bits) - 1
+    return ((x >> n) | (x << (bits - n))) & mask
+
+class _MD5:
+    name = "md5"
+    digest_size = 16
+    block_size = 64
+    def __init__(self, data=b""):
+        self._buf = bytearray()
+        self._count = 0
+        self._h = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]
+        if data:
+            self.update(data)
+    def copy(self):
+        c = _MD5()
+        c._buf = bytearray(self._buf)
+        c._count = self._count
+        c._h = list(self._h)
+        return c
+    def update(self, data):
+        if isinstance(data, str):
+            raise TypeError("Strings must be encoded before hashing")
+        raw = bytes(data)
+        self._count += len(raw)
+        self._buf.extend(raw)
+        while len(self._buf) >= 64:
+            block = self._buf[:64]
+            self._buf = self._buf[64:]
+            self._compress(block)
+        return None
+    def _compress(self, block):
+        M = _struct.unpack("<16I", block)
+        s = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+             5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+             4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+             6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21]
+        K = [int(abs(__import__("math").sin(i + 1)) * (1 << 32)) & 0xFFFFFFFF for i in range(64)]
+        a, b, c, d = self._h
+        for i in range(64):
+            if i < 16:
+                f = (b & c) | ((~b & 0xFFFFFFFF) & d)
+                g = i
+            elif i < 32:
+                f = (d & b) | ((~d & 0xFFFFFFFF) & c)
+                g = (5 * i + 1) % 16
+            elif i < 48:
+                f = b ^ c ^ d
+                g = (3 * i + 5) % 16
+            else:
+                f = c ^ (b | (~d & 0xFFFFFFFF))
+                g = (7 * i) % 16
+            f = (f + a + K[i] + M[g]) & 0xFFFFFFFF
+            a = d
+            d = c
+            c = b
+            b = (b + _rotl(f, s[i])) & 0xFFFFFFFF
+        self._h = [(self._h[0] + a) & 0xFFFFFFFF, (self._h[1] + b) & 0xFFFFFFFF, (self._h[2] + c) & 0xFFFFFFFF, (self._h[3] + d) & 0xFFFFFFFF]
+    def digest(self):
+        c = self.copy()
+        bitlen = (c._count * 8) & 0xFFFFFFFFFFFFFFFF
+        pad = bytearray([0x80])
+        while (len(c._buf) + len(pad)) % 64 != 56:
+            pad.append(0)
+        pad.extend(_struct.pack("<Q", bitlen))
+        c._buf.extend(pad)
+        while len(c._buf) >= 64:
+            block = c._buf[:64]
+            c._buf = c._buf[64:]
+            c._compress(block)
+        return _struct.pack("<4I", *c._h)
+    def hexdigest(self):
+        return "".join(format(b, "02x") for b in self.digest())
+
+class _SHA1:
+    name = "sha1"
+    digest_size = 20
+    block_size = 64
+    def __init__(self, data=b""):
+        self._buf = bytearray()
+        self._count = 0
+        self._h = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0]
+        if data:
+            self.update(data)
+    def copy(self):
+        c = _SHA1()
+        c._buf = bytearray(self._buf)
+        c._count = self._count
+        c._h = list(self._h)
+        return c
+    def update(self, data):
+        if isinstance(data, str):
+            raise TypeError("Strings must be encoded before hashing")
+        raw = bytes(data)
+        self._count += len(raw)
+        self._buf.extend(raw)
+        while len(self._buf) >= 64:
+            block = self._buf[:64]
+            self._buf = self._buf[64:]
+            self._compress(block)
+        return None
+    def _compress(self, block):
+        w = list(_struct.unpack(">16I", block))
+        for i in range(16, 80):
+            w.append(_rotl(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1))
+        a, b, c, d, e = self._h
+        for i in range(80):
+            if i < 20:
+                f = (b & c) | ((~b & 0xFFFFFFFF) & d)
+                k = 0x5A827999
+            elif i < 40:
+                f = b ^ c ^ d
+                k = 0x6ED9EBA1
+            elif i < 60:
+                f = (b & c) | (b & d) | (c & d)
+                k = 0x8F1BBCDC
+            else:
+                f = b ^ c ^ d
+                k = 0xCA62C1D6
+            tmp = (_rotl(a, 5) + f + e + k + w[i]) & 0xFFFFFFFF
+            e = d
+            d = c
+            c = _rotl(b, 30)
+            b = a
+            a = tmp
+        self._h = [(x + y) & 0xFFFFFFFF for x, y in zip(self._h, [a, b, c, d, e])]
+    def digest(self):
+        c = self.copy()
+        bitlen = (c._count * 8) & 0xFFFFFFFFFFFFFFFF
+        pad = bytearray([0x80])
+        while (len(c._buf) + len(pad)) % 64 != 56:
+            pad.append(0)
+        pad.extend(_struct.pack(">Q", bitlen))
+        c._buf.extend(pad)
+        while len(c._buf) >= 64:
+            block = c._buf[:64]
+            c._buf = c._buf[64:]
+            c._compress(block)
+        return _struct.pack(">5I", *c._h)
+    def hexdigest(self):
+        return "".join(format(b, "02x") for b in self.digest())
+
+_K256 = [
+0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]
+
+class _SHA256:
+    name = "sha256"
+    digest_size = 32
+    block_size = 64
+    def __init__(self, data=b""):
+        self._buf = bytearray()
+        self._count = 0
+        self._h = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]
+        if data:
+            self.update(data)
+    def copy(self):
+        c = _SHA256()
+        c._buf = bytearray(self._buf)
+        c._count = self._count
+        c._h = list(self._h)
+        return c
+    def update(self, data):
+        if isinstance(data, str):
+            raise TypeError("Strings must be encoded before hashing")
+        raw = bytes(data)
+        self._count += len(raw)
+        self._buf.extend(raw)
+        while len(self._buf) >= 64:
+            block = self._buf[:64]
+            self._buf = self._buf[64:]
+            self._compress(block)
+        return None
+    def _compress(self, block):
+        w = list(_struct.unpack(">16I", block))
+        for i in range(16, 64):
+            s0 = _rotr(w[i-15], 7) ^ _rotr(w[i-15], 18) ^ (w[i-15] >> 3)
+            s1 = _rotr(w[i-2], 17) ^ _rotr(w[i-2], 19) ^ (w[i-2] >> 10)
+            w.append((w[i-16] + s0 + w[i-7] + s1) & 0xFFFFFFFF)
+        a,b,c,d,e,f,g,h = self._h
+        for i in range(64):
+            S1 = _rotr(e,6) ^ _rotr(e,11) ^ _rotr(e,25)
+            ch = (e & f) ^ ((~e & 0xFFFFFFFF) & g)
+            t1 = (h + S1 + ch + _K256[i] + w[i]) & 0xFFFFFFFF
+            S0 = _rotr(a,2) ^ _rotr(a,13) ^ _rotr(a,22)
+            maj = (a & b) ^ (a & c) ^ (b & c)
+            t2 = (S0 + maj) & 0xFFFFFFFF
+            h = g; g = f; f = e; e = (d + t1) & 0xFFFFFFFF
+            d = c; c = b; b = a; a = (t1 + t2) & 0xFFFFFFFF
+        self._h = [(x + y) & 0xFFFFFFFF for x, y in zip(self._h, [a,b,c,d,e,f,g,h])]
+    def digest(self):
+        c = self.copy()
+        bitlen = (c._count * 8) & 0xFFFFFFFFFFFFFFFF
+        pad = bytearray([0x80])
+        while (len(c._buf) + len(pad)) % 64 != 56:
+            pad.append(0)
+        pad.extend(_struct.pack(">Q", bitlen))
+        c._buf.extend(pad)
+        while len(c._buf) >= 64:
+            block = c._buf[:64]
+            c._buf = c._buf[64:]
+            c._compress(block)
+        return _struct.pack(">8I", *c._h)
+    def hexdigest(self):
+        return "".join(format(b, "02x") for b in self.digest())
+
+class _SHA224(_SHA256):
+    name = "sha224"
+    digest_size = 28
+    def __init__(self, data=b""):
+        _SHA256.__init__(self, b"")
+        self._h = [0xc1059ed8,0x367cd507,0x3070dd17,0xf70e5939,0xffc00b31,0x68581511,0x64f98fa7,0xbefa4fa4]
+        if data:
+            self.update(data)
+    def digest(self):
+        return _SHA256.digest(self)[:28]
+
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+_K512 = [
+0x428a2f98d728ae22,0x7137449123ef65cd,0xb5c0fbcfec4d3b2f,0xe9b5dba58189dbbc,
+0x3956c25bf348b538,0x59f111f1b605d019,0x923f82a4af194f9b,0xab1c5ed5da6d8118,
+0xd807aa98a3030242,0x12835b0145706fbe,0x243185be4ee4b28c,0x550c7dc3d5ffb4e2,
+0x72be5d74f27b896f,0x80deb1fe3b1696b1,0x9bdc06a725c71235,0xc19bf174cf692694,
+0xe49b69c19ef14ad2,0xefbe4786384f25e3,0x0fc19dc68b8cd5b5,0x240ca1cc77ac9c65,
+0x2de92c6f592b0275,0x4a7484aa6ea6e483,0x5cb0a9dcbd41fbd4,0x76f988da831153b5,
+0x983e5152ee66dfab,0xa831c66d2db43210,0xb00327c898fb213f,0xbf597fc7beef0ee4,
+0xc6e00bf33da88fc2,0xd5a79147930aa725,0x06ca6351e003826f,0x142929670a0e6e70,
+0x27b70a8546d22ffc,0x2e1b21385c26c926,0x4d2c6dfc5ac42aed,0x53380d139d95b3df,
+0x650a73548baf63de,0x766a0abb3c77b2a8,0x81c2c92e47edaee6,0x92722c851482353b,
+0xa2bfe8a14cf10364,0xa81a664bbc423001,0xc24b8b70d0f89791,0xc76c51a30654be30,
+0xd192e819d6ef5218,0xd69906245565a910,0xf40e35855771202a,0x106aa07032bbd1b8,
+0x19a4c116b8d2d0c8,0x1e376c085141ab53,0x2748774cdf8eeb99,0x34b0bcb5e19b48a8,
+0x391c0cb3c5c95a63,0x4ed8aa4ae3418acb,0x5b9cca4f7763e373,0x682e6ff3d6b2b8a3,
+0x748f82ee5defb2fc,0x78a5636f43172f60,0x84c87814a1f0ab72,0x8cc702081a6439ec,
+0x90befffa23631e28,0xa4506cebde82bde9,0xbef9a3f7b2c67915,0xc67178f2e372532b,
+0xca273eceea26619c,0xd186b8c721c0c207,0xeada7dd6cde0eb1e,0xf57d4f7fee6ed178,
+0x06f067aa72176fba,0x0a637dc5a2c898a6,0x113f9804bef90dae,0x1b710b35131c471b,
+0x28db77f523047d84,0x32caab7b40c72493,0x3c9ebe0a15c9bebc,0x431d67c49c100d4c,
+0x4cc5d4becb3e42b6,0x597f299cfc657e2a,0x5fcb6fab3ad6faec,0x6c44198c4a475817]
+
+class _SHA512:
+    name = "sha512"
+    digest_size = 64
+    block_size = 128
+    def __init__(self, data=b""):
+        self._buf = bytearray()
+        self._count = 0
+        self._h = [0x6a09e667f3bcc908,0xbb67ae8584caa73b,0x3c6ef372fe94f82b,0xa54ff53a5f1d36f1,
+                   0x510e527fade682d1,0x9b05688c2b3e6c1f,0x1f83d9abfb41bd6b,0x5be0cd19137e2179]
+        if data:
+            self.update(data)
+    def copy(self):
+        c = _SHA512()
+        c._buf = bytearray(self._buf)
+        c._count = self._count
+        c._h = list(self._h)
+        return c
+    def update(self, data):
+        if isinstance(data, str):
+            raise TypeError("Strings must be encoded before hashing")
+        raw = bytes(data)
+        self._count += len(raw)
+        self._buf.extend(raw)
+        while len(self._buf) >= 128:
+            block = self._buf[:128]
+            self._buf = self._buf[128:]
+            self._compress(block)
+        return None
+    def _compress(self, block):
+        w = list(_struct.unpack(">16Q", block))
+        for i in range(16, 80):
+            s0 = _rotr(w[i-15], 1, 64) ^ _rotr(w[i-15], 8, 64) ^ (w[i-15] >> 7)
+            s1 = _rotr(w[i-2], 19, 64) ^ _rotr(w[i-2], 61, 64) ^ (w[i-2] >> 6)
+            w.append((w[i-16] + s0 + w[i-7] + s1) & _MASK64)
+        a,b,c,d,e,f,g,h = self._h
+        for i in range(80):
+            S1 = _rotr(e, 14, 64) ^ _rotr(e, 18, 64) ^ _rotr(e, 41, 64)
+            ch = (e & f) ^ ((~e & _MASK64) & g)
+            t1 = (h + S1 + ch + _K512[i] + w[i]) & _MASK64
+            S0 = _rotr(a, 28, 64) ^ _rotr(a, 34, 64) ^ _rotr(a, 39, 64)
+            maj = (a & b) ^ (a & c) ^ (b & c)
+            t2 = (S0 + maj) & _MASK64
+            h = g; g = f; f = e; e = (d + t1) & _MASK64
+            d = c; c = b; b = a; a = (t1 + t2) & _MASK64
+        self._h = [(x + y) & _MASK64 for x, y in zip(self._h, [a,b,c,d,e,f,g,h])]
+    def digest(self):
+        c = self.copy()
+        bitlen = (c._count * 8) & 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+        pad = bytearray([0x80])
+        while (len(c._buf) + len(pad)) % 128 != 112:
+            pad.append(0)
+        hi = (c._count * 8) >> 64
+        lo = (c._count * 8) & _MASK64
+        pad.extend(_struct.pack(">QQ", hi, lo))
+        c._buf.extend(pad)
+        while len(c._buf) >= 128:
+            block = c._buf[:128]
+            c._buf = c._buf[128:]
+            c._compress(block)
+        return _struct.pack(">8Q", *c._h)
+    def hexdigest(self):
+        return "".join(format(b, "02x") for b in self.digest())
+
+class _SHA384(_SHA512):
+    name = "sha384"
+    digest_size = 48
+    def __init__(self, data=b""):
+        _SHA512.__init__(self, b"")
+        self._h = [0xcbbb9d5dc1059ed8,0x629a292a367cd507,0x9159015a3070dd17,0x152fecd8f70e5939,
+                   0x67332667ffc00b31,0x8eb44a8768581511,0xdb0c2e0d64f98fa7,0x47b5481dbefa4fa4]
+        if data:
+            self.update(data)
+    def digest(self):
+        return _SHA512.digest(self)[:48]
+
+_ctors = {"md5": _MD5, "sha1": _SHA1, "sha224": _SHA224, "sha256": _SHA256, "sha384": _SHA384, "sha512": _SHA512}
+
+def new(name, data=b"", **kwargs):
+    key = name.lower().replace("-", "")
+    if key not in _ctors:
+        raise ValueError("unsupported hash type " + name)
+    return _ctors[key](data)
+
+def md5(data=b"", **kwargs):
+    return _MD5(data)
+
+def sha1(data=b"", **kwargs):
+    return _SHA1(data)
+
+def sha224(data=b"", **kwargs):
+    return _SHA224(data)
+
+def sha256(data=b"", **kwargs):
+    return _SHA256(data)
+
+def sha384(data=b"", **kwargs):
+    return _SHA384(data)
+
+def sha512(data=b"", **kwargs):
+    return _SHA512(data)
+
+def pbkdf2_hmac(hash_name, password, salt, iterations, dklen=None):
+    import hashlib as _unused
+    blocksize = 64
+    inner = new(hash_name)
+    outer = new(hash_name)
+    if len(password) > blocksize:
+        password = new(hash_name, password).digest()
+    password = password + bytes([0]) * (blocksize - len(password))
+    p36 = bytes(x ^ 0x36 for x in password)
+    p5c = bytes(x ^ 0x5C for x in password)
+    if dklen is None:
+        dklen = inner.digest_size
+    out = bytearray()
+    block = 1
+    while len(out) < dklen:
+        h = new(hash_name)
+        h.update(p36)
+        h.update(salt + block.to_bytes(4, "big"))
+        u = h.digest()
+        outer_h = new(hash_name)
+        outer_h.update(p5c)
+        outer_h.update(u)
+        u = outer_h.digest()
+        acc = int.from_bytes(u, "big")
+        i = 1
+        while i < iterations:
+            h = new(hash_name)
+            h.update(p36)
+            h.update(u)
+            u = h.digest()
+            outer_h = new(hash_name)
+            outer_h.update(p5c)
+            outer_h.update(u)
+            u = outer_h.digest()
+            acc = acc ^ int.from_bytes(u, "big")
+            i += 1
+        out.extend(acc.to_bytes(inner.digest_size, "big"))
+        block += 1
+    return bytes(out[:dklen])
+"""))
+    out.push(("posix", false, """
+from os import *
+name = "posix"
+"""))
+    out.push(("contextvars", false, """
+_NO_DEFAULT = object()
+
+class Token:
+    def __init__(self, var, old_value):
+        self.var = var
+        self.old_value = old_value
+        self._used = False
+
+class ContextVar:
+    def __init__(self, name, default=_NO_DEFAULT):
+        self.name = name
+        self._default = default
+        self._local = {}
+    def get(self, default=_NO_DEFAULT):
+        import threading
+        key = threading.get_ident()
+        if key in self._local:
+            return self._local[key]
+        if default is not _NO_DEFAULT:
+            return default
+        if self._default is not _NO_DEFAULT:
+            return self._default
+        raise LookupError("no value for context variable")
+    def set(self, value):
+        import threading
+        key = threading.get_ident()
+        had = key in self._local
+        old = self._local[key] if had else _NO_DEFAULT
+        self._local[key] = value
+        t = Token(self, old)
+        return t
+    def reset(self, token):
+        import threading
+        if token._used:
+            raise RuntimeError("Token has already been used once")
+        token._used = True
+        key = threading.get_ident()
+        if token.old_value is _NO_DEFAULT:
+            if key in self._local:
+                del self._local[key]
+        else:
+            self._local[key] = token.old_value
+
+class Context:
+    def __init__(self):
+        self._vars = {}
+    def get(self, var, default=None):
+        if id(var) in self._vars:
+            return self._vars[id(var)]
+        return default
+    def run(self, func, *args, **kwargs):
+        old = {}
+        for k, v in self._vars.items():
+            cv = v[0]
+            old[k] = cv._local.get(1, _NO_DEFAULT)
+            cv._local[1] = v[1]
+        try:
+            return func(*args, **kwargs)
+        finally:
+            for k, x in old.items():
+                cv = self._vars[k][0]
+                if x is _NO_DEFAULT:
+                    if 1 in cv._local:
+                        del cv._local[1]
+                else:
+                    cv._local[1] = x
+
+def copy_context():
+    return Context()
+"""))
+    out.push(("_operator", false, """
+__doc__ = "_operator shim"
+
+def _compare_digest(a, b):
+    if isinstance(a, str):
+        a = a.encode("utf-8")
+    if isinstance(b, str):
+        b = b.encode("utf-8")
+    a = bytes(a)
+    b = bytes(b)
+    if len(a) != len(b):
+        return False
+    result = 0
+    for i in range(len(a)):
+        result |= a[i] ^ b[i]
+    return result == 0
+"""))
+    out.push(("_signal", false, """
+SIG_DFL = 0
+SIG_IGN = 1
+SIGHUP = 1
+SIGINT = 2
+SIGQUIT = 3
+SIGILL = 4
+SIGTRAP = 5
+SIGABRT = 6
+SIGBUS = 10
+SIGFPE = 8
+SIGKILL = 9
+SIGUSR1 = 30
+SIGSEGV = 11
+SIGUSR2 = 31
+SIGPIPE = 13
+SIGALRM = 14
+SIGTERM = 15
+SIGCHLD = 20
+SIGCONT = 19
+SIGSTOP = 17
+SIGTSTP = 18
+SIGTTIN = 21
+SIGTTOU = 22
+NSIG = 32
+
+class Signals:
+    SIGINT = 2
+    SIGTERM = 15
+    SIGKILL = 9
+    SIGCHLD = 20
+    SIGPIPE = 13
+
+def default_int_handler(signum, frame):
+    raise KeyboardInterrupt()
+
+_handlers = {}
+
+def signal(signum, handler):
+    old = _handlers.get(signum, SIG_DFL)
+    _handlers[signum] = handler
+    return old
+
+def getsignal(signum):
+    return _handlers.get(signum, SIG_DFL)
+
+def raise_signal(signum):
+    return None
+
+def pthread_sigmask(how, mask):
+    return set()
+
+def siginterrupt(signum, flag):
+    return None
+
+def setitimer(which, seconds, interval=0.0):
+    return (0.0, 0.0)
+
+def getitimer(which):
+    return (0.0, 0.0)
+
+class ItimerError(Exception):
+    pass
+
+ITIMER_REAL = 0
+ITIMER_VIRTUAL = 1
+ITIMER_PROF = 2
+"""))
+    out.push(("array", false, """
+import struct as _struct
+
+typecodes = "bBuhHiIlLqQfd"
+
+_SIZES = {"b": 1, "B": 1, "u": 2, "h": 2, "H": 2, "i": 4, "I": 4, "l": 4, "L": 4, "q": 8, "Q": 8, "f": 4, "d": 8}
+
+class array:
+    def __init__(self, typecode, initializer=None):
+        if typecode not in _SIZES:
+            raise ValueError("bad typecode (must be b, B, u, h, H, i, I, l, L, q, Q, f or d)")
+        self.typecode = typecode
+        self.itemsize = _SIZES[typecode]
+        self._data = []
+        if initializer is not None:
+            self.extend(initializer)
+    def __len__(self):
+        return len(self._data)
+    def __iter__(self):
+        return iter(self._data)
+    def __getitem__(self, i):
+        return self._data[i]
+    def __setitem__(self, i, v):
+        if isinstance(i, slice):
+            vals = list(v)
+            self._data.__setitem__(i, vals)
+        else:
+            self._data[i] = v
+    def __delitem__(self, i):
+        del self._data[i]
+    def __repr__(self):
+        return "array(" + repr(self.typecode) + ", " + repr(self._data) + ")"
+    def __eq__(self, other):
+        if isinstance(other, array):
+            return self.typecode == other.typecode and self._data == other._data
+        return False
+    def append(self, x):
+        self._data.append(self._coerce(x))
+    def _coerce(self, x):
+        if self.typecode in "fd":
+            return float(x)
+        return int(x)
+    def extend(self, iterable):
+        if isinstance(iterable, array):
+            if iterable.typecode != self.typecode:
+                raise TypeError("can only extend with array of same kind")
+            self._data.extend(iterable._data)
+        elif isinstance(iterable, (bytes, bytearray)):
+            self.frombytes(bytes(iterable))
+        else:
+            for x in iterable:
+                self.append(x)
+    def fromlist(self, lst):
+        for x in lst:
+            self.append(x)
+    def tolist(self):
+        return list(self._data)
+    def frombytes(self, data):
+        raw = bytes(data)
+        n = len(raw) // self.itemsize
+        if len(raw) % self.itemsize != 0:
+            raise ValueError("bytes length not a multiple of item size")
+        if n == 0:
+            return
+        fmt = "<" + str(n) + self.typecode
+        vals = _struct.unpack(fmt, raw)
+        self._data.extend(vals)
+    fromstring = frombytes
+    def tobytes(self):
+        if len(self._data) == 0:
+            return b""
+        fmt = "<" + str(len(self._data)) + self.typecode
+        return _struct.pack(fmt, *self._data)
+    tostring = tobytes
+    def insert(self, i, x):
+        self._data.insert(i, self._coerce(x))
+    def pop(self, i=-1):
+        return self._data.pop(i)
+    def remove(self, x):
+        self._data.remove(x)
+    def reverse(self):
+        self._data.reverse()
+    def count(self, x):
+        return self._data.count(x)
+    def index(self, x):
+        return self._data.index(x)
+    def byteswap(self):
+        raw = self.tobytes()
+        size = self.itemsize
+        out = bytearray()
+        for i in range(0, len(raw), size):
+            chunk = raw[i:i + size]
+            out.extend(reversed(chunk))
+        self._data = []
+        self.frombytes(bytes(out))
+    def buffer_info(self):
+        return (0, len(self._data))
+    def __add__(self, other):
+        if not isinstance(other, array) or self.typecode != other.typecode:
+            raise TypeError("bad argument type for built-in operation")
+        out = array(self.typecode, self._data)
+        out._data.extend(other._data)
+        return out
+    def __mul__(self, n):
+        out = array(self.typecode)
+        out._data = self._data * n
+        return out
+    def __iadd__(self, other):
+        self.extend(other)
+        return self
+    def __imul__(self, n):
+        self._data = self._data * n
+        return self
+    def __buffer__(self):
+        return self.tobytes()
+"""))
+    out.push(("zlib", false, """
+import binascii as _binascii
+
+DEFLATED = 8
+MAX_WBITS = 15
+DEF_MEM_LEVEL = 8
+Z_DEFAULT_COMPRESSION = -1
+Z_BEST_SPEED = 1
+Z_BEST_COMPRESSION = 9
+Z_NO_COMPRESSION = 0
+ZLIB_VERSION = "1.2.11"
+ZLIB_RUNTIME_VERSION = "1.2.11"
+
+class error(Exception):
+    pass
+
+def crc32(data, value=0):
+    return _binascii.crc32(data, value) & 0xFFFFFFFF
+
+def adler32(data, value=1):
+    s1 = value & 0xFFFF
+    s2 = (value >> 16) & 0xFFFF
+    for b in bytes(data):
+        s1 = (s1 + b) % 65521
+        s2 = (s2 + s1) % 65521
+    return (s2 << 16) | s1
+
+def compress(data, level=-1, wbits=MAX_WBITS):
+    raw = bytes(data)
+    out = bytearray()
+    if wbits > 0:
+        out.append(0x78)
+        out.append(0x01)
+    elif wbits < 0:
+        pass
+    pos = 0
+    if len(raw) == 0:
+        out.append(1)
+        out.extend((0, 0, 255, 255))
+    while pos < len(raw):
+        chunk = raw[pos:pos + 65535]
+        pos += len(chunk)
+        final = 1 if pos >= len(raw) else 0
+        out.append(final)
+        ln = len(chunk)
+        out.append(ln & 255)
+        out.append((ln >> 8) & 255)
+        nln = (~ln) & 0xFFFF
+        out.append(nln & 255)
+        out.append((nln >> 8) & 255)
+        out.extend(chunk)
+    out.extend(adler32(raw).to_bytes(4, "big"))
+    return bytes(out)
+
+def _inflate_stored(raw):
+    pos = 0
+    out = bytearray()
+    while pos < len(raw):
+        hdr = raw[pos]
+        pos += 1
+        bfinal = hdr & 1
+        btype = (hdr >> 1) & 3
+        if btype != 0:
+            raise error("unsupported compression method")
+        ln = raw[pos] | (raw[pos + 1] << 8)
+        pos += 4
+        out.extend(raw[pos:pos + ln])
+        pos += ln
+        if bfinal:
+            break
+    return bytes(out)
+
+def decompress(data, wbits=MAX_WBITS, bufsize=16384):
+    raw = bytes(data)
+    pos = 0
+    if wbits > 0:
+        if len(raw) < 2:
+            raise error("incomplete or truncated stream")
+        cmf = raw[0]
+        flg = raw[1]
+        if (cmf * 256 + flg) % 31 != 0:
+            raise error("incorrect header check")
+        if (cmf & 15) != DEFLATED:
+            raise error("unknown compression method")
+        pos = 2
+        if flg & 32:
+            pos += 4
+    elif wbits >= 16:
+        if len(raw) < 18 or raw[0] != 31 or raw[1] != 139:
+            raise error("incorrect header check")
+        pos = 10
+    out = _inflate_stored(raw[pos:])
+    if wbits > 0:
+        if len(out) > 0:
+            pass
+    return bytes(out)
+
+class compressobj:
+    def __init__(self, level=-1, method=DEFLATED, wbits=MAX_WBITS, memLevel=DEF_MEM_LEVEL, strategy=0, zdict=None):
+        self._buf = bytearray()
+        self._wbits = wbits
+    def compress(self, data):
+        self._buf.extend(bytes(data))
+        return b""
+    def flush(self, mode=0):
+        out = zlib_compress(bytes(self._buf), -1, self._wbits)
+        self._buf = bytearray()
+        return out
+
+class decompressobj:
+    def __init__(self, wbits=MAX_WBITS, zdict=None):
+        self._buf = bytearray()
+        self._wbits = wbits
+        self.unused_data = b""
+        self.unconsumed_tail = b""
+        self.eof = False
+    def decompress(self, data, max_length=0):
+        self._buf.extend(bytes(data))
+        return b""
+    def flush(self):
+        raw = bytes(self._buf)
+        self._buf = bytearray()
+        if len(raw) == 0:
+            return b""
+        return zlib_decompress(raw, self._wbits)
+
+zlib_compress = compress
+zlib_decompress = decompress
+
+def _init():
+    pass
+"""))
+    out.push(("csv", false, """
+QUOTE_MINIMAL = 0
+QUOTE_ALL = 1
+QUOTE_NONNUMERIC = 2
+QUOTE_NONE = 3
+
+class Error(Exception):
+    pass
+
+class Dialect:
+    delimiter = ","
+    quotechar = '"'
+    escapechar = None
+    doublequote = True
+    skipinitialspace = False
+    lineterminator = chr(13) + chr(10)
+    quoting = QUOTE_MINIMAL
+    strict = False
+
+class excel(Dialect):
+    pass
+
+class excel_tab(excel):
+    delimiter = chr(9)
+
+class unix_dialect(Dialect):
+    lineterminator = chr(10)
+    quoting = QUOTE_ALL
+
+_dialects = {"excel": excel(), "excel-tab": excel_tab(), "unix": unix_dialect()}
+
+def register_dialect(name, dialect=None, **fmtparams):
+    if dialect is None:
+        d = Dialect()
+        for k, v in fmtparams.items():
+            setattr(d, k, v)
+    else:
+        d = dialect
+    _dialects[name] = d
+    return d
+
+def get_dialect(name):
+    if name not in _dialects:
+        raise Error("unknown dialect")
+    return _dialects[name]
+
+def list_dialects():
+    return list(_dialects.keys())
+
+def _resolve_dialect(dialect, fmtparams):
+    if dialect is None:
+        base = _dialects["excel"]
+    elif isinstance(dialect, str):
+        base = get_dialect(dialect)
+    else:
+        base = dialect
+    d = Dialect()
+    for k in ("delimiter", "quotechar", "escapechar", "doublequote", "skipinitialspace", "lineterminator", "quoting", "strict"):
+        setattr(d, k, getattr(base, k, getattr(Dialect, k)))
+    for k, v in fmtparams.items():
+        setattr(d, k, v)
+    return d
+
+class reader:
+    def __init__(self, csvfile, dialect="excel", **fmtparams):
+        self._file = csvfile
+        self._dialect = _resolve_dialect(dialect, fmtparams)
+        self.line_num = 0
+        self._rows = None
+    def _parse(self):
+        text = self._file.read()
+        d = self._dialect
+        delim = d.delimiter
+        quote = d.quotechar
+        rows = []
+        row = []
+        field = ""
+        i = 0
+        n = len(text)
+        in_quotes = False
+        field_started = False
+        at_field_start = True
+        while i < n:
+            c = text[i]
+            if in_quotes:
+                if c == quote:
+                    if d.doublequote and i + 1 < n and text[i + 1] == quote:
+                        field += quote
+                        i += 2
+                        continue
+                    in_quotes = False
+                    i += 1
+                    continue
+                if d.escapechar is not None and c == d.escapechar and i + 1 < n:
+                    field += text[i + 1]
+                    i += 2
+                    continue
+                field += c
+                i += 1
+                continue
+            if c == quote and at_field_start:
+                in_quotes = True
+                at_field_start = False
+                i += 1
+                continue
+            if c == delim:
+                row.append(field)
+                field = ""
+                at_field_start = True
+                i += 1
+                continue
+            if c == chr(13) or c == chr(10):
+                if c == chr(13) and i + 1 < n and text[i + 1] == chr(10):
+                    i += 2
+                else:
+                    i += 1
+                if len(field) > 0 or len(row) > 0 or at_field_start:
+                    row.append(field)
+                    rows.append(row)
+                row = []
+                field = ""
+                at_field_start = True
+                self.line_num += 1
+                continue
+            if d.skipinitialspace and c == " " and at_field_start:
+                i += 1
+                continue
+            field += c
+            at_field_start = False
+            i += 1
+        if len(field) > 0 or len(row) > 0:
+            row.append(field)
+            rows.append(row)
+        if d.quoting == QUOTE_NONNUMERIC:
+            for r in rows:
+                for j in range(len(r)):
+                    try:
+                        r[j] = float(r[j])
+                    except ValueError:
+                        pass
+        self._rows = rows
+    def __iter__(self):
+        if self._rows is None:
+            self._parse()
+        return iter(self._rows)
+
+class writer:
+    def __init__(self, csvfile, dialect="excel", **fmtparams):
+        self._file = csvfile
+        self._dialect = _resolve_dialect(dialect, fmtparams)
+    def writerow(self, row):
+        d = self._dialect
+        out = []
+        for item in row:
+            if item is None:
+                s = ""
+            elif isinstance(item, float):
+                s = repr(item)
+            else:
+                s = str(item)
+            must_quote = False
+            if d.quoting == QUOTE_ALL:
+                must_quote = True
+            elif d.quoting == QUOTE_NONNUMERIC and not isinstance(item, (int, float)):
+                must_quote = True
+            elif d.quoting == QUOTE_MINIMAL:
+                if d.delimiter in s or d.quotechar in s or chr(10) in s or chr(13) in s:
+                    if d.escapechar is not None:
+                        esc = d.escapechar
+                        out_s = ""
+                        for ch in s:
+                            if ch == d.delimiter or ch == d.quotechar or ch == chr(10) or ch == chr(13) or ch == esc:
+                                out_s += esc + ch
+                            else:
+                                out_s += ch
+                        out.append(out_s)
+                        continue
+                    must_quote = True
+            if must_quote:
+                q = d.quotechar
+                s = q + s.replace(q, q + q) + q
+            out.append(s)
+        line = d.delimiter.join(out) + d.lineterminator
+        self._file.write(line)
+        return len(line)
+    def writerows(self, rows):
+        for r in rows:
+            self.writerow(r)
+
+class DictReader:
+    def __init__(self, f, fieldnames=None, restkey=None, restval=None, dialect="excel", *args, **kwds):
+        self._fieldnames = fieldnames
+        self.restkey = restkey
+        self.restval = restval
+        self.reader = reader(f, dialect, *args, **kwds)
+        self.dialect = dialect
+        self.line_num = 0
+    @property
+    def fieldnames(self):
+        if self._fieldnames is None:
+            try:
+                self._fieldnames = next(self.reader)
+            except StopIteration:
+                pass
+        self.line_num = self.reader.line_num
+        return self._fieldnames
+    def __iter__(self):
+        return self
+    def __next__(self):
+        if self.line_num == 0:
+            self.fieldnames
+        row = next(self.reader)
+        self.line_num = self.reader.line_num
+        while row == []:
+            row = next(self.reader)
+        d = {}
+        for i, name in enumerate(self.fieldnames):
+            if i < len(row):
+                d[name] = row[i]
+            else:
+                d[name] = self.restval
+        if len(row) > len(self.fieldnames) and self.restkey is not None:
+            d[self.restkey] = row[len(self.fieldnames):]
+        return d
+
+class DictWriter:
+    def __init__(self, f, fieldnames, restval="", extrasaction="raise", dialect="excel", *args, **kwds):
+        self.fieldnames = fieldnames
+        self.restval = restval
+        self.extrasaction = extrasaction
+        self.writer = writer(f, dialect, *args, **kwds)
+    def writeheader(self):
+        return self.writerow(self.fieldnames)
+    def writerow(self, rowdict):
+        vals = []
+        for k in self.fieldnames:
+            vals.append(rowdict.get(k, self.restval))
+        return self.writer.writerow(vals)
+    def writerows(self, rowdicts):
+        for d in rowdicts:
+            self.writerow(d)
 """))
     out.push(("time", false, """
 import sys as _sys

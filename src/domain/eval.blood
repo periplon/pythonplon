@@ -461,7 +461,20 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
             }
         }
     }
+    let mut_ns_map: Value = Value.None
+    if mut_meta != CLS_TYPE && lookup_class_attr(vm, mut_meta, "__prepare__") is .Some(_) {
+        let prep_sym = vm_intern(mut vm, "__prepare__")
+        let prep_m = get_attr(prog, mut vm, .Class(mut_meta), prep_sym)?
+        let cname_s = sym_name(vm, name)
+        let name_v = new_str(mut vm, cname_s)
+        let bvals_prep: Vec<Value> = Vec.new()
+        for b in raw_bases { bvals_prep.push(.Class(b)) }
+        let bases_prep_t = new_tuple(mut vm, move bvals_prep)
+        let pa: Vec<Value> = [name_v, bases_prep_t]
+        mut_ns_map = call_value(prog, mut vm, prep_m, move pa, class_kwargs.clone())?
+    }
     let cenv = new_env(mut vm, env, .Class)
+    if !(mut_ns_map is .None) { vm.envs[cenv.to_u64()].ns_map = mut_ns_map }
     let flow = exec_block(prog, mut vm, cenv, body) catch {
         e => {
             fail e
@@ -471,6 +484,12 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
         fail make_err(CLS_SYNTAX_ERROR, "'return' outside function")
     }
     let attrs = vm.envs[cenv.to_u64()].vars.clone()
+    if !(mut_ns_map is .None) {
+        for pair in attrs {
+            let k = new_str(mut vm, sym_name(vm, pair.0))
+            subscript_set(prog, mut vm, mut_ns_map, k, pair.1)?
+        }
+    }
     let orig_sym = vm_intern(mut vm, "__orig_bases__")
     if mut_used_mro {
         vars_set_pub(mut attrs, orig_sym, raw_bases_tuple)
@@ -481,7 +500,7 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
         let bvals: Vec<Value> = Vec.new()
         for b in raw_bases { bvals.push(.Class(b)) }
         let bases_t = new_tuple(mut vm, move bvals)
-        let ns = attrs_to_dict_pub(prog, mut vm, attrs)?
+        let ns = if !(mut_ns_map is .None) { mut_ns_map } else { attrs_to_dict_pub(prog, mut vm, attrs)? }
         let margs: Vec<Value> = [name_val, bases_t, ns]
         let made = call_class(prog, mut vm, mut_meta, move margs, Vec.new())?
         let final2 = apply_decorators(prog, mut vm, decorators, env, made)?

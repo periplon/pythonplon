@@ -398,6 +398,64 @@ fn func_module_env(vm: Vm, fid: u32) -> u32 {
     if mut_e == NO_ENV { 0 } else { mut_e }
 }
 
+fn make_code_value(mut vm: Vm, fid: u32) -> Value {
+    let attrs: Vec<(u32, Value)> = Vec.new()
+    let fname = vm.funcs[fid.to_u64()].name.clone()
+    let filename = vm.filename.clone()
+    let params = vm.funcs[fid.to_u64()].params.clone()
+    let locals = vm.funcs[fid.to_u64()].locals.clone()
+    let varnames: Vec<Value> = Vec.new()
+    let npos: i64 = 0
+    let mut_np = npos
+    for p in params {
+        let pn = sym_name(vm, p.name)
+        varnames.push(new_str(mut vm, pn))
+        if p.kind is .Pos { mut_np += 1 }
+    }
+    let varnames_t = new_tuple(mut vm, move varnames)
+    let empty_t = new_tuple(mut vm, Vec.new())
+    let empty_b = new_bytes(mut vm, Vec.new())
+    let s1 = vm_intern(mut vm, "co_filename")
+    attrs.push((s1, new_str(mut vm, filename)))
+    let s2 = vm_intern(mut vm, "co_name")
+    attrs.push((s2, new_str(mut vm, fname.clone())))
+    let s3 = vm_intern(mut vm, "co_qualname")
+    attrs.push((s3, new_str(mut vm, fname)))
+    let s4 = vm_intern(mut vm, "co_argcount")
+    attrs.push((s4, .Int(mut_np)))
+    let s5 = vm_intern(mut vm, "co_varnames")
+    attrs.push((s5, varnames_t))
+    let s6 = vm_intern(mut vm, "co_freevars")
+    attrs.push((s6, empty_t.clone()))
+    let s7 = vm_intern(mut vm, "co_cellvars")
+    attrs.push((s7, empty_t.clone()))
+    let s8 = vm_intern(mut vm, "co_consts")
+    attrs.push((s8, empty_t))
+    let s9 = vm_intern(mut vm, "co_names")
+    attrs.push((s9, new_tuple(mut vm, Vec.new())))
+    let s10 = vm_intern(mut vm, "co_code")
+    attrs.push((s10, empty_b.clone()))
+    let s11 = vm_intern(mut vm, "co_lnotab")
+    attrs.push((s11, empty_b))
+    let s12 = vm_intern(mut vm, "co_flags")
+    attrs.push((s12, .Int(0)))
+    let s13 = vm_intern(mut vm, "co_firstlineno")
+    attrs.push((s13, .Int(1)))
+    let s14 = vm_intern(mut vm, "co_posonlyargcount")
+    attrs.push((s14, .Int(0)))
+    let s15 = vm_intern(mut vm, "co_kwonlyargcount")
+    attrs.push((s15, .Int(0)))
+    let s16 = vm_intern(mut vm, "co_nlocals")
+    attrs.push((s16, .Int(locals.len().to_i64())))
+    let inst = new_instance(mut vm, CLS_CODE)
+    if inst is .Instance(iid) {
+        for pair in attrs {
+            vars_set_pub(mut vm.instances[iid.to_u64()].attrs, pair.0, pair.1)
+        }
+    }
+    inst
+}
+
 pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value needs { std.sys.Fs } fails { PyErr } {
     let name = sym_name(vm, name_sym)
     if name == "__class__" {
@@ -606,6 +664,9 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
             }
             if name == "__module__" { return new_str(mut vm, "__main__") }
             if name == "__qualname__" { return new_str(mut vm, class_name(vm, cls)) }
+            if name == "__init__" { return new_bound(mut vm, .Builtin(.ObjectInit), obj) }
+            if name == "__format__" { return new_bound(mut vm, .Builtin(.Format), obj) }
+            if name == "__dir__" { return new_bound(mut vm, .Builtin(.Dir), obj) }
             if name == "__str__" { return new_bound(mut vm, .Builtin(.ObjectStr), obj) }
             if name == "__repr__" { return new_bound(mut vm, .Builtin(.ObjectRepr), obj) }
             if name == "__hash__" { return new_bound(mut vm, .Builtin(.ObjectHash), obj) }
@@ -629,7 +690,7 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
                 }
                 return attrs_to_dict_pub(prog, mut vm, attrs)?
             }
-            if cid == CLS_FUNCTION && name == "__code__" { return new_instance(mut vm, CLS_CODE) }
+            if cid == CLS_FUNCTION && name == "__code__" { return make_code_value(mut vm, 0) }
             if cid == CLS_FUNCTION && (name == "__globals__" || name == "__closure__") { return new_instance(mut vm, CLS_DESCRIPTOR) }
             if name == "__name__" { return new_str(mut vm, class_name(vm, cid)) }
             if name == "__doc__" {
@@ -637,6 +698,11 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
                 match doc {
                     .Some(d) => return new_str(mut vm, d)
                     .None => return Value.None
+                }
+            }
+            if name == "__init_subclass__" {
+                if lookup_class_attr(vm, cid, "__init_subclass__") is .Some(v) {
+                    if v is .Func(_) || v is .Builtin(_) { return new_bound(mut vm, v, .Class(cid)) }
                 }
             }
             if name == "__bases__" {
@@ -696,6 +762,9 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
             if name == "__str__" { return .Builtin(.StrDunder) }
             if name == "__repr__" { return .Builtin(.ObjectRepr) }
             if name == "__hash__" { return .Builtin(.ObjectHash) }
+            if name == "__format__" { return .Builtin(.Format) }
+            if name == "__reduce_ex__" || name == "__reduce__" || name == "__getstate__" { return .Builtin(.NoopNone) }
+            if name == "__dir__" { return .Builtin(.Dir) }
             let meta = vm.classes[cid.to_u64()].metaclass
             if meta != CLS_TYPE {
                 if lookup_class_attr_sym(vm, meta, name_sym) is .Some(v) {
@@ -792,7 +861,7 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
                 return new_tuple(mut vm, move vals)
             }
             if name == "__kwdefaults__" { return Value.None }
-            if name == "__code__" { return new_instance(mut vm, CLS_CODE) }
+            if name == "__code__" { return make_code_value(mut vm, id) }
             if name == "__globals__" {
                 let menv = func_module_env(vm, id)
                 let d = new_dict_empty(mut vm)
@@ -863,7 +932,8 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
             if name == "real" || name == "imag" || name == "numerator" || name == "denominator" {
                 if obj is .Int(_) || obj is .Bool(_) || obj is .Big(_) {
                     if name == "real" || name == "numerator" { return if obj is .Big(_) { obj } else { .Int(as_int(obj) ?? 0) } }
-                    if name == "imag" || name == "denominator" { return .Int(0) }
+                    if name == "imag" { return .Int(0) }
+                    if name == "denominator" { return .Int(1) }
                 }
                 if obj is .Float(_) {
                     if name == "real" { return obj }
@@ -968,6 +1038,15 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
             if name == "__init__" && s.cls_start == CLS_OBJECT {
                 return new_bound(mut vm, .Builtin(.ObjectInit), s.obj)
             }
+            if name == "__init__" && s.cls_start < CLS_COUNT {
+                return new_bound(mut vm, .Builtin(.ObjectInit), s.obj)
+            }
+            if name == "__setitem__" { return new_bound(mut vm, .Builtin(.DunderSetItem), s.obj) }
+            if name == "__getitem__" { return new_bound(mut vm, .Builtin(.DunderGetItem), s.obj) }
+            if name == "__delitem__" { return new_bound(mut vm, .Builtin(.DunderDelItem), s.obj) }
+            if name == "__contains__" { return new_bound(mut vm, .Builtin(.DunderContains), s.obj) }
+            if name == "__len__" { return new_bound(mut vm, .Builtin(.Len), s.obj) }
+            if name == "__iter__" { return new_bound(mut vm, .Builtin(.Iter), s.obj) }
             if name == "__new__" {
                 if s.cls_start == CLS_TYPE { return .Builtin(.TypeNew) }
                 return .Builtin(.ObjectNew)
@@ -981,12 +1060,28 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
             if name == "__init_subclass__" {
                 return new_bound(mut vm, .Builtin(.ObjectInit), s.obj)
             }
+            if name == "__setattr__" { return new_bound(mut vm, .Builtin(.ObjectSetattr), s.obj) }
+            if name == "__getattribute__" { return new_bound(mut vm, .Builtin(.ObjectGetattribute), s.obj) }
+            if name == "__str__" { return new_bound(mut vm, .Builtin(.ObjectStr), s.obj) }
+            if name == "__repr__" { return new_bound(mut vm, .Builtin(.ObjectRepr), s.obj) }
+            if name == "__hash__" { return new_bound(mut vm, .Builtin(.ObjectHash), s.obj) }
+            if name == "__eq__" { return new_bound(mut vm, .Builtin(.ObjectEq), s.obj) }
+            if name == "__ne__" { return new_bound(mut vm, .Builtin(.ObjectNe), s.obj) }
+            if name == "__lt__" { return new_bound(mut vm, .Builtin(.ObjectLt), s.obj) }
+            if name == "__le__" { return new_bound(mut vm, .Builtin(.ObjectLe), s.obj) }
+            if name == "__gt__" { return new_bound(mut vm, .Builtin(.ObjectGt), s.obj) }
+            if name == "__ge__" { return new_bound(mut vm, .Builtin(.ObjectGe), s.obj) }
             fail make_err(CLS_ATTRIBUTE_ERROR, "'super' object has no attribute '${name}'")
         }
         .Bound(_) => {
             if name == "__self__" { return match obj { .Bound(bid) => vm.bounds[bid.to_u64()].this, _ => .None } }
             if name == "__func__" { return match obj { .Bound(bid) => vm.bounds[bid.to_u64()].func, _ => .None } }
             fail make_err(CLS_ATTRIBUTE_ERROR, "'method' object has no attribute '${name}'")
+        }
+        .None => {
+            if name == "__new__" { return .Builtin(.ObjectNew) }
+            if name == "__bool__" { return .Builtin(.NoopFalse) }
+            fail make_err(CLS_ATTRIBUTE_ERROR, "'NoneType' object has no attribute '${name}'")
         }
         _ => fail make_err(CLS_ATTRIBUTE_ERROR, "'${type_name(vm, obj)}' object has no attribute '${name}'"),
     }
@@ -1251,6 +1346,13 @@ pub fn subscript_get(prog: Program, mut vm: Vm, obj: Value, key: Value) -> Value
             .Int(r.start + adj * r.step)
         }
         .Class(cid) => {
+            let meta0 = vm.classes[cid.to_u64()].metaclass
+            if meta0 != CLS_TYPE {
+                if lookup_class_attr(vm, meta0, "__getitem__") is .Some(gf) {
+                    let gm = bind_if_method(mut vm, gf, .Class(cid))
+                    return call_value(prog, mut vm, gm, [key], Vec.new())?
+                }
+            }
             if cid == CLS_LIST || cid == CLS_DICT || cid == CLS_TUPLE || cid == CLS_SET || cid == CLS_FROZENSET || cid == CLS_TYPE {
                 return new_generic_alias(prog, mut vm, .Class(cid), key)?
             }

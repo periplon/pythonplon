@@ -19,6 +19,7 @@ pub struct EnvObj {
     globals_decl: Vec<u32>
     nonlocals_decl: Vec<u32>
     is_comp: bool
+    ns_map: Value = .None
 }
 
 pub struct FuncObj {

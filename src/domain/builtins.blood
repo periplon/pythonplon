@@ -171,6 +171,8 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .MathAtanh => math_unary(mut vm, args, kwargs, .Atanh)?,
         .MathFrexp => math_frexp(mut vm, args, kwargs)?,
         .MathUlp => math_ulp(mut vm, args, kwargs)?,
+        .MathErf => math_unary(mut vm, args, kwargs, .Erf)?,
+        .MathErfc => math_unary(mut vm, args, kwargs, .Erfc)?,
         .MathFsum => math_fsum(prog, mut vm, args, kwargs)?,
         .MathProd => math_prod(prog, mut vm, args, kwargs)?,
         .MathFactorial => math_factorial(mut vm, args, kwargs)?,
@@ -271,6 +273,7 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
             need_count("getsizeof", args, 1, 1)?
             .Int(sys_sizeof(vm, args[0]))
         },
+        .SysGetFrame => builtin_sys_getframe(prog, mut vm, args, kwargs)?,
         .SysIntern => {
             need_count("intern", args, 1, 1)?
             args[0]
@@ -281,6 +284,7 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .StdoutWritelines => builtin_stream_writelines(prog, mut vm, args, kwargs)?,
         .StdinRead => new_str(mut vm, ""),
         .NoopFalse => .Bool(false),
+        .NoopNone => .None,
         .NoopEmptyList => new_list(mut vm, Vec.new()),
         .FloatFromHex => builtin_float_fromhex(mut vm, args, kwargs)?,
         .ClassMethodCtor | .StaticMethodCtor | .PropertyCtor | .PropertySetter | .PropertyGetter | .PropertyDeleter => builtin_descriptor_ctor(mut vm, b, args, kwargs)?,
@@ -747,6 +751,19 @@ fn builtin_type_new(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     let mut_doc: Option<str> = .None
     if args[3] is .Dict(did) {
         let es = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
+        for en in es {
+            if en.0 is .Str(sid) {
+                let key = str_content(vm, sid)
+                if key == "__doc__" && en.1 is .Str(ds) {
+                    let dv = str_content(vm, ds)
+                    mut_doc = .Some(dv)
+                }
+                let sym = vm_intern(mut vm, key)
+                attrs.push((sym, en.1))
+            }
+        }
+    } else if args[3] is .Instance(_) && inst_base_value(vm, args[3]) is .Some(.Dict(did2)) {
+        let es = vm.dicts.get_cloned(did2.to_u64()) ?? Vec.new()
         for en in es {
             if en.0 is .Str(sid) {
                 let key = str_content(vm, sid)
@@ -1633,6 +1650,27 @@ fn builtin_sys_exc_info(mut vm: Vm) -> Value {
     f_attrs.push((sym_lineno, .Int(e.line.to_i64())))
     let sym_lasti = vm_intern(mut vm, "f_lasti")
     f_attrs.push((sym_lasti, .Int(0)))
+    let cattrs: Vec<(u32, Value)> = Vec.new()
+    let cfn = vm_intern(mut vm, "co_filename")
+    let fname0 = vm.filename.clone()
+    cattrs.push((cfn, new_str(mut vm, fname0)))
+    let cnm = vm_intern(mut vm, "co_name")
+    cattrs.push((cnm, new_str(mut vm, "<module>")))
+    let cln = vm_intern(mut vm, "co_lnotab")
+    cattrs.push((cln, new_bytes(mut vm, Vec.new())))
+    let cf = vm_intern(mut vm, "co_firstlineno")
+    cattrs.push((cf, .Int(1)))
+    let cinst = new_instance(mut vm, CLS_CODE)
+    if cinst is .Instance(cid0) {
+        for pair in cattrs { vars_set_pub(mut vm.instances[cid0.to_u64()].attrs, pair.0, pair.1) }
+    }
+    let sfc = vm_intern(mut vm, "f_code")
+    f_attrs.push((sfc, cinst))
+    let gd = new_dict_empty(mut vm)
+    let sfg = vm_intern(mut vm, "f_globals")
+    f_attrs.push((sfg, gd))
+    let sfl = vm_intern(mut vm, "f_locals")
+    f_attrs.push((sfl, gd))
     let frame = new_instance_attrs_pub(mut vm, CLS_FRAME, move f_attrs)
     let tb_attrs: Vec<(u32, Value)> = Vec.new()
     let sym_frame = vm_intern(mut vm, "tb_frame")
@@ -1685,7 +1723,7 @@ fn builtin_sys_exit(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
 // ---- math module builtins ------------------------------------------------
 
 @derive(Copy, std.Eq)
-pub enum MathUnary { Floor, Ceil, Trunc, Sqrt, Fabs, Sin, Cos, Tan, Asin, Acos, Atan, Exp, Log2, Log10, Degrees, Radians, Sinh, Cosh, Tanh, Asinh, Acosh, Atanh }
+pub enum MathUnary { Floor, Ceil, Trunc, Sqrt, Fabs, Sin, Cos, Tan, Asin, Acos, Atan, Exp, Log2, Log10, Degrees, Radians, Sinh, Cosh, Tanh, Asinh, Acosh, Atanh, Erf, Erfc }
 
 fn math_arg(args: [Value], i: u64, vm: Vm) -> f64 fails { PyErr } {
     if args.len() <= i {
@@ -1729,6 +1767,8 @@ fn math_unary(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, kind: Mat
         let em = std.f64.exp(- x)
         (ep - em) / (ep + em)
     }
+    else if kind is .Erf { std.f64.erf(x) }
+    else if kind is .Erfc { std.f64.erfc(x) }
     else if kind is .Asinh { std.f64.ln(x + std.f64.sqrt(x * x + 1.0)) }
     else if kind is .Acosh {
         if x < 1.0 { fail make_err(CLS_VALUE_ERROR, "math domain error") }
@@ -1824,6 +1864,55 @@ fn math_ulp(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fa
     let exp = ((bits >> 52) & 0x7FF).to_i64()
     let e: i64 = if exp == 0 { -1074 } else { exp - 1023 - 52 }
     .Float(std.f64.exp2(e.to_f64()))
+}
+
+
+fn builtin_sys_getframe(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    let _ = args
+    let cattrs: Vec<(u32, Value)> = Vec.new()
+    let fn_sym = vm_intern(mut vm, "co_filename")
+    let fname = vm.filename.clone()
+    cattrs.push((fn_sym, new_str(mut vm, fname)))
+    let nm_sym = vm_intern(mut vm, "co_name")
+    cattrs.push((nm_sym, new_str(mut vm, "<module>")))
+    let l_sym = vm_intern(mut vm, "co_lnotab")
+    cattrs.push((l_sym, new_bytes(mut vm, Vec.new())))
+    let cinst = new_instance(mut vm, CLS_CODE)
+    if cinst is .Instance(cid) {
+        for pair in cattrs {
+            vars_set_pub(mut vm.instances[cid.to_u64()].attrs, pair.0, pair.1)
+        }
+    }
+    let gdict = new_dict_empty(mut vm)
+    if gdict is .Dict(gid) {
+        let env = if vm.cur_env == NO_ENV { 0 } else { vm.cur_env }
+        for pair in vm.envs[env.to_u64()].vars.clone() {
+            let k = new_str(mut vm, sym_name(vm, pair.0))
+            dict_set(prog, mut vm, gid, k, pair.1)?
+        }
+    }
+    let attrs: Vec<(u32, Value)> = Vec.new()
+    let s1 = vm_intern(mut vm, "f_code")
+    attrs.push((s1, cinst))
+    let s2 = vm_intern(mut vm, "f_globals")
+    attrs.push((s2, gdict))
+    let s3 = vm_intern(mut vm, "f_locals")
+    attrs.push((s3, gdict))
+    let s4 = vm_intern(mut vm, "f_lineno")
+    attrs.push((s4, .Int(1)))
+    let s5 = vm_intern(mut vm, "f_back")
+    attrs.push((s5, .None))
+    let s6 = vm_intern(mut vm, "f_lasti")
+    attrs.push((s6, .Int(0)))
+    let inst = new_instance(mut vm, CLS_FRAME)
+    if inst is .Instance(iid) {
+        for pair in attrs {
+            vars_set_pub(mut vm.instances[iid.to_u64()].attrs, pair.0, pair.1)
+        }
+    }
+    inst
 }
 
 fn sys_sizeof(vm: Vm, v: Value) -> i64 {
@@ -2454,6 +2543,11 @@ fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
             if get_dunder(mut vm, v, "__index__") is .Some(m) {
                 let r = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
                 if r is .Int(n) { return .Int(n) }
+            }
+            if get_dunder(mut vm, v, "__trunc__") is .Some(m) {
+                let r = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+                if r is .Int(n) { return .Int(n) }
+                if r is .Bool(b) { return .Int(if b { 1 } else { 0 }) }
             }
             fail make_err(CLS_TYPE_ERROR, "int() argument must be a string, a bytes-like object or a number, not '${type_name(vm, v)}'")
         }

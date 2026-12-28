@@ -312,12 +312,14 @@ pub enum BuiltinId {
     SysGetRefcount
     SysIntern
     SysGetSizeof
+    SysGetFrame
     StdoutWrite
     StderrWrite
     StdoutFlush
     StdoutWritelines
     StdinRead
     NoopFalse
+    NoopNone
     NoopEmptyList
     ObjectGetattribute
     TypeNew
@@ -370,6 +372,8 @@ pub enum BuiltinId {
     MathAtanh
     MathFrexp
     MathUlp
+    MathErf
+    MathErfc
     SysExit
 }
 

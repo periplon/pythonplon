@@ -46,6 +46,19 @@ pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value needs { std.sys.Fs 
             }
             it
         }
+        .Class(cid) => {
+            let meta = vm.classes[cid.to_u64()].metaclass
+            if meta != CLS_TYPE {
+                if lookup_class_attr(vm, meta, "__iter__") is .Some(f) {
+                    let m = bind_if_method(mut vm, f, .Class(cid))
+                    let it = call_value(prog, mut vm, m, [], [])?
+                    if is_iterator_value(it) { return it }
+                    if it is .Gen(_) { return py_iter(prog, mut vm, it)? }
+                    return py_iter(prog, mut vm, it)?
+                }
+            }
+            fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, v)}' object is not iterable")
+        }
         .Instance(_) => {
             if bytearray_id(vm, v) is .Some(bid) { return new_iter(mut vm, .Bytes(bid)) }
             if memoryview_id(vm, v) is .Some(bid) { return new_iter(mut vm, .Bytes(bid)) }
