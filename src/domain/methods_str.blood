@@ -170,7 +170,177 @@ fn resolve_range(vm: Vm, args: [Value], start_arg: u64, n: u64) -> (u64, u64) fa
     if mut_e < mut_s { (mut_s.to_u64(), mut_s.to_u64()) } else { (mut_s.to_u64(), mut_e.to_u64()) }
 }
 
+fn str_range_raw(vm: Vm, args: [Value], n: u64) -> (i64, i64) fails { PyErr } {
+    let len = n.to_i64()
+    let sraw: i64 = if args.len() > 2 && !(args[2] is .None) { py_index(vm, args[2])? } else { 0 }
+    let eraw: i64 = if args.len() > 3 && !(args[3] is .None) { py_index(vm, args[3])? } else { len }
+    let mut_s = sraw
+    if mut_s < 0 { mut_s += len; if mut_s < 0 { mut_s = 0 } }
+    let mut_e = eraw
+    if mut_e < 0 { mut_e += len; if mut_e < 0 { mut_e = 0 } } else if mut_e > len { mut_e = len }
+    (mut_s, mut_e)
+}
+
+pub fn split_ascii_sep(prog: Program, mut vm: Vm, sid: u32, pid: u32) -> Option<Value> {
+    let _ = prog
+    str_meta_ensure(mut vm, sid)
+    str_meta_ensure(mut vm, pid)
+    if vm.str_ascii[sid.to_u64()] != 1 || vm.str_ascii[pid.to_u64()] != 1 { return .None }
+    let seplen = vm.strings[pid.to_u64()].len()
+    if seplen == 0 { return .None }
+    let slen = vm.strings[sid.to_u64()].len()
+    let starts: Vec<u64> = Vec.new()
+    let ends: Vec<u64> = Vec.new()
+    let mut_pos: u64 = 0
+    let searching = true
+    while searching {
+        match find_from_byte(vm.strings[sid.to_u64()], vm.strings[pid.to_u64()], mut_pos) {
+            .Some(pos) => {
+                if pos + seplen > slen {
+                    starts.push(mut_pos)
+                    ends.push(slen)
+                    searching = false
+                } else {
+                    starts.push(mut_pos)
+                    ends.push(pos)
+                    mut_pos = pos + seplen
+                }
+            }
+            .None => {
+                starts.push(mut_pos)
+                ends.push(slen)
+                searching = false
+            }
+        }
+    }
+    let out: Vec<Value> = Vec.with_capacity(starts.len())
+    let mut_i: u64 = 0
+    while mut_i < starts.len() {
+        let a = starts[mut_i]
+        let b = ends[mut_i]
+        let part: str = {
+            let v: view str = vm.strings[sid.to_u64()][a..b]
+            v.to_owned()
+        }
+        out.push(new_str_owned(mut vm, part))
+        mut_i += 1
+    }
+    .Some(new_list(mut vm, move out))
+}
+
+pub fn join_list_fast(mut vm: Vm, sep_sid: u32, lid: u32) -> Option<Value> {
+    let n = vm.lists[lid.to_u64()].len()
+    let mut_i: u64 = 0
+    while mut_i < n {
+        if !(vm.lists[lid.to_u64()][mut_i] is .Str(_)) { return .None }
+        mut_i += 1
+    }
+    let out: str = ""
+    let mut_i2: u64 = 0
+    while mut_i2 < n {
+        if mut_i2 > 0 { out.push(vm.strings[sep_sid.to_u64()]) }
+        if vm.lists[lid.to_u64()][mut_i2] is .Str(sid) { out.push(vm.strings[sid.to_u64()]) }
+        mut_i2 += 1
+    }
+    .Some(new_str_owned(mut vm, out))
+}
+
 pub fn str_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    if b is .StrIsascii && args.len() == 1 && args[0] is .Str(sid) {
+        return .Bool(str_sid_ascii(mut vm, sid))
+    }
+    if args.len() >= 2 && args.len() <= 4 && kwargs.len() == 0 {
+        if args[0] is .Str(sid) {
+            if args[1] is .Str(pid) {
+                if b is .StrFind || b is .StrRfind || b is .StrIndex || b is .StrRindex || b is .StrStartswith || b is .StrEndswith || b is .StrCount {
+                    str_meta_ensure(mut vm, sid)
+                    if vm.str_ascii[sid.to_u64()] == 1 {
+                        str_meta_ensure(mut vm, pid)
+                        if vm.str_ascii[pid.to_u64()] == 1 {
+                            let n = vm.str_charlens[sid.to_u64()]
+                            let (st_i, en_i) = str_range_raw(vm, args, n)?
+                            let plen = vm.strings[pid.to_u64()].len()
+                            let valid = st_i >= 0 && en_i >= 0 && st_i.to_u64() <= n && st_i <= en_i
+                            if !valid {
+                                if b is .StrStartswith || b is .StrEndswith { return .Bool(false) }
+                                if b is .StrCount { return .Int(0) }
+                                if b is .StrIndex || b is .StrRindex { fail make_err(CLS_VALUE_ERROR, "substring not found") }
+                                return .Int(-1)
+                            }
+                            let st = st_i.to_u64()
+                            let en = en_i.to_u64()
+                            if b is .StrStartswith || b is .StrEndswith {
+                                let ok = if en - st < plen { false } else if b is .StrStartswith {
+                                    let v: view str = vm.strings[sid.to_u64()][st..st + plen]
+                                    let pv: view str = vm.strings[pid.to_u64()]
+                                    v == pv
+                                } else {
+                                    let v: view str = vm.strings[sid.to_u64()][en - plen..en]
+                                    let pv: view str = vm.strings[pid.to_u64()]
+                                    v == pv
+                                }
+                                return .Bool(ok)
+                            }
+                            if b is .StrCount {
+                                if plen == 0 { return .Int((en - st).to_i64() + 1) }
+                                let mut_cnt: u64 = 0
+                                let mut_pos = st
+                                let searching = true
+                                while searching {
+                                    if mut_pos + plen > en { searching = false } else {
+                                        match find_from_byte(vm.strings[sid.to_u64()], vm.strings[pid.to_u64()], mut_pos) {
+                                            .Some(pos) => {
+                                                if pos + plen > en { searching = false } else {
+                                                    mut_cnt += 1
+                                                    mut_pos = pos + plen
+                                                }
+                                            }
+                                            .None => searching = false
+                                        }
+                                    }
+                                }
+                                return .Int(mut_cnt.to_i64())
+                            }
+                            if plen == 0 {
+                                if b is .StrRfind || b is .StrRindex { return .Int(en.to_i64()) }
+                                return .Int(st.to_i64())
+                            }
+                            let mut_found: Option<u64> = .None
+                            if en - st >= plen {
+                                if b is .StrRfind || b is .StrRindex {
+                                    let mut_pos = st
+                                    let searching = true
+                                    while searching {
+                                        if mut_pos + plen > en { searching = false } else {
+                                            match find_from_byte(vm.strings[sid.to_u64()], vm.strings[pid.to_u64()], mut_pos) {
+                                                .Some(pos) => {
+                                                    if pos + plen > en { searching = false } else {
+                                                        mut_found = .Some(pos)
+                                                        mut_pos = pos + 1
+                                                    }
+                                                }
+                                                .None => searching = false
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    match find_from_byte(vm.strings[sid.to_u64()], vm.strings[pid.to_u64()], st) {
+                                        .Some(pos) => if pos + plen <= en { mut_found = .Some(pos) }
+                                        .None => {}
+                                    }
+                                }
+                            }
+                            if mut_found is .Some(pos) { return .Int(pos.to_i64()) }
+                            if b is .StrIndex || b is .StrRindex {
+                                fail make_err(CLS_VALUE_ERROR, "substring not found")
+                            }
+                            return .Int(-1)
+                        }
+                    }
+                }
+            }
+        }
+    }
     let s = self_str_content(vm, args)?
     str_method_core(prog, mut vm, b, s, args, kwargs)?
 }
@@ -582,7 +752,7 @@ fn capitalize_str(s: str) -> str {
     out
 }
 
-fn strip_str(vm: Vm, s: str, chars_v: Option<Value>, left: bool, right: bool) -> str fails { PyErr } {
+priv fn strip_str(vm: Vm, s: str, chars_v: Option<Value>, left: bool, right: bool) -> str fails { PyErr } {
     let cs = str_scalars(s)
     let set: Vec<u32> = Vec.new()
     let use_set = chars_v is .Some(cv) && !(cv is .None)

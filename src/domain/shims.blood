@@ -3610,14 +3610,36 @@ def _all_digits(s):
 
 
 class Match:
-    def __init__(self, re_obj, string, text, pos, endpos, spans):
-        self.re = re_obj
-        self.string = string
-        self._text = text
-        self.pos = pos
-        self.endpos = endpos
-        self._spans = spans
-        self._as_bytes = re_obj._is_bytes
+    def __init__(self, data):
+        self._data = data
+
+    @property
+    def _spans(self):
+        return self._data[5]
+
+    @property
+    def _text(self):
+        return self._data[2]
+
+    @property
+    def _as_bytes(self):
+        return self._data[0]._is_bytes
+
+    @property
+    def re(self):
+        return self._data[0]
+
+    @property
+    def string(self):
+        return self._data[1]
+
+    @property
+    def pos(self):
+        return self._data[3]
+
+    @property
+    def endpos(self):
+        return self._data[4]
 
     def _gidx(self, g):
         if isinstance(g, int):
@@ -3649,13 +3671,24 @@ class Match:
         return tuple(out)
 
     def groups(self, default=None):
+        data = self._data
+        as_bytes = data[0]._is_bytes
+        if default is None and not as_bytes:
+            return __pythonplon_re_groups(data[5], data[2])
+        spans = data[5]
+        text = data[2]
         out = []
         i = 1
-        while i < len(self._spans):
-            v = self._group_text(i)
-            if v is None:
-                v = default
-            out.append(v)
+        n = len(spans)
+        while i < n:
+            sp = spans[i]
+            if sp is None:
+                out.append(default)
+            else:
+                v = text[sp[0]:sp[1]]
+                if as_bytes:
+                    v = _to_bytes_data(v)
+                out.append(v)
             i += 1
         return tuple(out)
 
@@ -3699,6 +3732,300 @@ class Match:
         return "<re.Match object; span=" + str(self.span(0)) + ", match=" + repr(self.group(0)) + ">"
 
 
+def _fast_lit_seq(items):
+    out = ""
+    for it in items:
+        if it is None:
+            continue
+        if it[0] != "lit":
+            return None
+        out = out + it[1]
+    return out
+
+def _fast_kind(node):
+    if node[0] != "class":
+        return None
+    if node[1]:
+        return None
+    items = node[2]
+    if len(items) != 1:
+        return None
+    it = items[0]
+    if it[0] == "type" and it[1] in "sSdDwW":
+        return it[1]
+    return None
+
+def _fast_char_in(c, kind):
+    if kind == "s":
+        return c in SPACECHARS
+    if kind == "S":
+        return not (c in SPACECHARS)
+    if kind == "d":
+        return c in DIGITS
+    if kind == "D":
+        return not (c in DIGITS)
+    if kind == "w":
+        return c in WORDCHARS
+    return not (c in WORDCHARS)
+
+def _fast_seq(items, allow_anchors):
+    toks = []
+    litbuf = ""
+    for it in items:
+        if it is None:
+            continue
+        tag = it[0]
+        if tag == "lit":
+            litbuf = litbuf + it[1]
+            continue
+        if litbuf != "":
+            toks.append(("lit", litbuf))
+            litbuf = ""
+        if tag == "anchor":
+            if not allow_anchors:
+                return None
+            if it[1] == "^" or it[1] == "$":
+                toks.append(("anchor", it[1]))
+            elif it[1] == "A":
+                toks.append(("anchor", "^"))
+            elif it[1] == "Z":
+                toks.append(("anchor", "$"))
+            else:
+                return None
+        elif tag == "group":
+            idx = it[1]
+            inner = it[2]
+            if inner[0] == "alt":
+                alts = []
+                for b in inner[1]:
+                    if b[0] != "seq":
+                        return None
+                    s = _fast_lit_seq(b[1])
+                    if s is None or s == "" or not _fast_ok_lit(s):
+                        return None
+                    alts.append(s)
+                i = 0
+                while i < len(alts):
+                    j = 0
+                    while j < len(alts):
+                        if i != j and alts[j].startswith(alts[i]):
+                            return None
+                        j += 1
+                    i += 1
+                toks.append(("altcap", idx, alts))
+            elif inner[0] == "seq":
+                sub = _fast_seq(inner[1], False)
+                if sub is None:
+                    return None
+                toks.append(("gstart", idx))
+                for st in sub:
+                    toks.append(st)
+                toks.append(("gend", idx))
+            else:
+                sub = _fast_seq([inner], False)
+                if sub is None:
+                    return None
+                toks.append(("gstart", idx))
+                for st in sub:
+                    toks.append(st)
+                toks.append(("gend", idx))
+        elif tag == "repeat":
+            child = it[1]
+            mn = it[2]
+            mx = it[3]
+            greedy = it[4]
+            kind = _fast_kind(child)
+            if kind is None or not greedy or mx is not None or (mn != 0 and mn != 1):
+                return None
+            toks.append(("rep", kind, mn))
+        elif tag == "class":
+            kind = _fast_kind(it)
+            if kind is None:
+                return None
+            toks.append(("cls", kind))
+        else:
+            return None
+    if litbuf != "":
+        if not _fast_ok_lit(litbuf):
+            return None
+        toks.append(("lit", litbuf))
+    return toks
+
+def _fast_disjoint(a, b):
+    if a == b:
+        return False
+    if (a == "s" and (b == "S" or b == "d" or b == "w")):
+        return True
+    if (b == "s" and (a == "S" or a == "d" or a == "w")):
+        return True
+    if (a == "d" and b == "D") or (a == "D" and b == "d"):
+        return True
+    if (a == "d" and b == "W") or (a == "W" and b == "d"):
+        return True
+    if (a == "w" and b == "W") or (a == "W" and b == "w"):
+        return True
+    return False
+
+def _fast_ok_lit(s):
+    for c in s:
+        o = ord(c)
+        if o < 32 or o > 126:
+            return False
+    return True
+
+def _fast_encode(toks, groups):
+    parts = [str(groups) + chr(14)]
+    for tok in toks:
+        k = tok[0]
+        if k == "lit":
+            parts.append(chr(1) + tok[1] + chr(1))
+        elif k == "altcap":
+            parts.append(chr(2) + str(tok[1]) + chr(3))
+            alts = tok[2]
+            ai = 0
+            while ai < len(alts):
+                if ai > 0:
+                    parts.append(chr(4))
+                parts.append(alts[ai])
+                ai += 1
+            parts.append(chr(5))
+        elif k == "gstart":
+            parts.append(chr(6) + str(tok[1]) + chr(7))
+        elif k == "gend":
+            parts.append(chr(8) + str(tok[1]) + chr(7))
+        elif k == "cls":
+            parts.append(chr(9) + tok[1])
+        elif k == "rep":
+            parts.append(chr(10) + tok[1] + str(tok[2]))
+        elif k == "anchor":
+            if tok[1] == "^":
+                parts.append(chr(11))
+            else:
+                parts.append(chr(12))
+    return "".join(parts)
+
+def _fast_compile(node, flags, as_bytes, groups):
+    if as_bytes or (flags != 0 and flags != UNICODE):
+        return None
+    if node[0] != "seq":
+        return None
+    toks = _fast_seq(node[1], True)
+    if toks is None:
+        return None
+    i = 0
+    while i < len(toks):
+        tok = toks[i]
+        if tok[0] == "anchor":
+            if tok[1] == "^" and i != 0:
+                return None
+            if tok[1] == "$" and i != len(toks) - 1:
+                return None
+        elif tok[0] == "rep":
+            kind = tok[1]
+            j = i + 1
+            while j < len(toks) and (toks[j][0] == "gstart" or toks[j][0] == "gend"):
+                j += 1
+            if j < len(toks):
+                nxt = toks[j]
+                nk = nxt[0]
+                if nk == "anchor":
+                    pass
+                elif nk == "lit":
+                    if _fast_char_in(nxt[1][0], kind):
+                        return None
+                elif nk == "altcap":
+                    for a in nxt[2]:
+                        if _fast_char_in(a[0], kind):
+                            return None
+                elif nk == "cls":
+                    if not _fast_disjoint(kind, nxt[1]):
+                        return None
+                elif nk == "rep":
+                    if not _fast_disjoint(kind, nxt[1]):
+                        return None
+                else:
+                    return None
+        i += 1
+    return _fast_encode(toks, groups)
+
+def _fast_run(fast, text, pos, endpos, groups):
+    if pos > endpos:
+        return None
+    toks = fast[0]
+    caps = []
+    i = 0
+    while i < groups:
+        caps.append(None)
+        i += 1
+    start0 = pos
+    for tok in toks:
+        k = tok[0]
+        if k == "lit":
+            lit = tok[1]
+            l = len(lit)
+            if pos + l > endpos or not text.startswith(lit, pos):
+                return None
+            pos += l
+        elif k == "altcap":
+            idx = tok[1]
+            alts = tok[2]
+            p0 = pos
+            ok = False
+            for a in alts:
+                la = len(a)
+                if p0 + la <= endpos and text.startswith(a, p0):
+                    pos = p0 + la
+                    caps[idx] = (p0, pos)
+                    ok = True
+                    break
+            if not ok:
+                return None
+        elif k == "gstart":
+            caps[tok[1]] = pos
+        elif k == "gend":
+            st = caps[tok[1]]
+            caps[tok[1]] = (st, pos)
+        elif k == "cls":
+            if pos >= endpos or not _fast_char_in(text[pos], tok[1]):
+                return None
+            pos += 1
+        elif k == "rep":
+            kind = tok[1]
+            p0 = pos
+            if kind == "s":
+                while pos < endpos and text[pos] in SPACECHARS:
+                    pos += 1
+            elif kind == "S":
+                while pos < endpos and not (text[pos] in SPACECHARS):
+                    pos += 1
+            elif kind == "d":
+                while pos < endpos and text[pos] in DIGITS:
+                    pos += 1
+            elif kind == "D":
+                while pos < endpos and not (text[pos] in DIGITS):
+                    pos += 1
+            elif kind == "w":
+                while pos < endpos and text[pos] in WORDCHARS:
+                    pos += 1
+            else:
+                while pos < endpos and not (text[pos] in WORDCHARS):
+                    pos += 1
+            if tok[2] == 1 and pos == p0:
+                return None
+        elif k == "anchor":
+            if tok[1] == "^":
+                if pos != 0:
+                    return None
+            else:
+                if not (pos == endpos or (pos + 1 == endpos and pos < endpos and text[pos] == NL)):
+                    return None
+        else:
+            return None
+    spans = [(start0, pos)]
+    for c in caps:
+        spans.append(c)
+    return spans
+
 class Pattern:
     def __init__(self, pattern, flags, parsed, groups, groupindex, as_bytes, pat_text):
         self.pattern = pattern
@@ -3709,6 +4036,7 @@ class Pattern:
         self._is_bytes = as_bytes
         self._pat_text = pat_text
         self._ngroups = groups
+        self._fast = _fast_compile(parsed, flags, as_bytes, groups)
 
     def _prepare(self, string):
         if self._is_bytes:
@@ -3733,18 +4061,33 @@ class Pattern:
                 spans = [(s, p2)]
                 for sp in c2:
                     spans.append(sp)
-                return Match(self, orig, text, start, endpos, spans)
+                return Match((self, orig, text, start, endpos, spans))
             s += 1
         return None
 
     def match(self, string, pos=0, endpos=None):
-        text = self._prepare(string)
+        if self._is_bytes:
+            if not _is_bytes(string):
+                raise TypeError("cannot use a bytes pattern on a string-like object")
+            text = _from_bytes_data(string)
+        elif _is_bytes(string):
+            raise TypeError("cannot use a string pattern on a bytes-like object")
+        elif not isinstance(string, str):
+            raise TypeError("expected string or bytes-like object")
+        else:
+            text = string
+        tlen = len(text)
         if endpos is None:
-            endpos = len(text)
+            endpos = tlen
         if pos < 0:
             pos = 0
-        if endpos > len(text):
-            endpos = len(text)
+        if endpos > tlen:
+            endpos = tlen
+        if self._fast is not None and not self._is_bytes and text.isascii():
+            spans = __pythonplon_re_fast(self._fast, text, pos, endpos, self.groups)
+            if spans is not None:
+                return Match((self, string, text, pos, endpos, spans))
+            return None
         caps = []
         i = 0
         while i < self.groups:
@@ -3754,7 +4097,7 @@ class Pattern:
             spans = [(pos, p2)]
             for sp in c2:
                 spans.append(sp)
-            return Match(self, string, text, pos, endpos, spans)
+            return Match((self, string, text, pos, endpos, spans))
         return None
 
     def fullmatch(self, string, pos=0, endpos=None):
@@ -3775,7 +4118,7 @@ class Pattern:
                 spans = [(pos, p2)]
                 for sp in c2:
                     spans.append(sp)
-                return Match(self, string, text, pos, endpos, spans)
+                return Match((self, string, text, pos, endpos, spans))
         return None
 
     def search(self, string, pos=0, endpos=None):
@@ -4916,7 +5259,6 @@ class TextIOBase(IOBase):
 
 class StringIO(TextIOBase):
     def __init__(self, initial_value="", newline=NL):
-        IOBase.__init__(self)
         if initial_value is None:
             initial_value = ""
         if not isinstance(initial_value, str):
@@ -4925,7 +5267,10 @@ class StringIO(TextIOBase):
             else:
                 raise TypeError("initial_value must be str or None")
         self._buf = initial_value
+        self._chunks = []
+        self._chunk_len = 0
         self._pos = 0
+        IOBase.__init__(self)
         self._newline = newline
         self._encoding = None
         self._errors = None
@@ -4943,21 +5288,36 @@ class StringIO(TextIOBase):
         self._check()
         return True
 
+    def _flush_chunks(self):
+        if self._chunks:
+            self._buf = self._buf + "".join(self._chunks)
+            self._chunks = []
+            self._chunk_len = 0
+
     def write(self, s):
-        self._check()
+        if self._closed:
+            raise ValueError("I/O operation on closed file.")
         if not isinstance(s, str):
             raise TypeError("string argument expected, got " + type(s).__name__)
         nl = self._newline
         if nl is not None and nl != "" and nl != NL:
             s = s.replace(NL, nl)
-        buf = self._buf
         pos = self._pos
+        n = len(s)
+        chunks = self._chunks
+        if pos == len(self._buf) + self._chunk_len:
+            chunks.append(s)
+            self._chunk_len += n
+            self._pos = pos + n
+            return n
+        self._flush_chunks()
+        buf = self._buf
         if pos > len(buf):
             buf = buf + chr(0) * (pos - len(buf))
-        end = pos + len(s)
+        end = pos + n
         self._buf = buf[:pos] + s + buf[end:]
-        self._pos = pos + len(s)
-        return len(s)
+        self._pos = pos + n
+        return n
 
     def writelines(self, lines):
         self._check()
@@ -4966,10 +5326,12 @@ class StringIO(TextIOBase):
 
     def getvalue(self):
         self._check()
+        self._flush_chunks()
         return self._buf
 
     def seek(self, pos, whence=0):
         self._check()
+        self._flush_chunks()
         new = 0
         if whence == 0:
             new = pos
@@ -4992,6 +5354,7 @@ class StringIO(TextIOBase):
 
     def read(self, size=-1):
         self._check()
+        self._flush_chunks()
         buf = self._buf
         if size is None or size < 0:
             size = len(buf) - self._pos
@@ -5006,6 +5369,7 @@ class StringIO(TextIOBase):
 
     def readline(self, size=-1):
         self._check()
+        self._flush_chunks()
         buf = self._buf
         if self._pos >= len(buf):
             return ""
@@ -5036,6 +5400,7 @@ class StringIO(TextIOBase):
 
     def truncate(self, size=None):
         self._check()
+        self._flush_chunks()
         if size is None:
             size = self._pos
         buf = self._buf
@@ -7461,12 +7826,59 @@ class reader:
         self._dialect = _resolve_dialect(dialect, fmtparams)
         self.line_num = 0
         self._rows = None
+        self._iter = None
     def _parse(self):
         text = self._file.read()
         d = self._dialect
         delim = d.delimiter
         quote = d.quotechar
         rows = []
+        if quote not in text and d.escapechar is None and d.quoting != QUOTE_ALL:
+            fast_rows = __pythonplon_csv_parse(text, delim, d.skipinitialspace)
+            if fast_rows is not None:
+                if d.quoting == QUOTE_NONNUMERIC:
+                    for r in fast_rows:
+                        for j in range(len(r)):
+                            try:
+                                r[j] = float(r[j])
+                            except ValueError:
+                                pass
+                self._rows = fast_rows
+                self.line_num = len(fast_rows)
+                return
+            if len(text) > 0:
+                lines = text.split(chr(10))
+                last_i = len(lines) - 1
+                trailing_nl = text[-1] == chr(10)
+                for li in range(len(lines)):
+                    line = lines[li]
+                    if li == last_i and trailing_nl and len(line) == 0:
+                        continue
+                    if len(line) > 0 and line[-1] == chr(13):
+                        line = line[:len(line) - 1]
+                    if len(line) == 0:
+                        rows.append([])
+                    else:
+                        parts = line.split(delim)
+                        if d.skipinitialspace:
+                            for j in range(len(parts)):
+                                p = parts[j]
+                                k = 0
+                                while k < len(p) and p[k] == " ":
+                                    k += 1
+                                if k > 0:
+                                    parts[j] = p[k:]
+                        rows.append(parts)
+                    self.line_num += 1
+            if d.quoting == QUOTE_NONNUMERIC:
+                for r in rows:
+                    for j in range(len(r)):
+                        try:
+                            r[j] = float(r[j])
+                        except ValueError:
+                            pass
+            self._rows = rows
+            return
         row = []
         field = ""
         i = 0
@@ -7508,9 +7920,11 @@ class reader:
                     i += 2
                 else:
                     i += 1
-                if len(field) > 0 or len(row) > 0 or at_field_start:
+                if len(field) > 0 or len(row) > 0:
                     row.append(field)
                     rows.append(row)
+                else:
+                    rows.append([])
                 row = []
                 field = ""
                 at_field_start = True
@@ -7536,34 +7950,56 @@ class reader:
     def __iter__(self):
         if self._rows is None:
             self._parse()
-        return iter(self._rows)
+        if self._iter is None:
+            self._iter = iter(self._rows)
+        return self
+    def __next__(self):
+        if self._rows is None:
+            self._parse()
+        if self._iter is None:
+            self._iter = iter(self._rows)
+        return next(self._iter)
 
 class writer:
     def __init__(self, csvfile, dialect="excel", **fmtparams):
         self._file = csvfile
         self._dialect = _resolve_dialect(dialect, fmtparams)
-    def writerow(self, row):
         d = self._dialect
+        self._fast = d.delimiter == "," and d.quotechar == '"' and d.quoting == QUOTE_MINIMAL and d.escapechar is None and d.doublequote
+        self._fast_lt = d.lineterminator
+    def writerow(self, row):
+        if self._fast:
+            wr = __pythonplon_csv_write(self._file, row, self._fast_lt)
+            if wr is not None:
+                return wr
+        d = self._dialect
+        delim = d.delimiter
+        quotechar = d.quotechar
+        quoting = d.quoting
+        lineterm = d.lineterminator
+        escapechar = d.escapechar
         out = []
         for item in row:
             if item is None:
                 s = ""
+            elif isinstance(item, str):
+                s = item
             elif isinstance(item, float):
                 s = repr(item)
             else:
                 s = str(item)
             must_quote = False
-            if d.quoting == QUOTE_ALL:
+            if quoting == QUOTE_ALL:
                 must_quote = True
-            elif d.quoting == QUOTE_NONNUMERIC and not isinstance(item, (int, float)):
+            elif quoting == QUOTE_NONNUMERIC and not isinstance(item, (int, float)):
                 must_quote = True
-            elif d.quoting == QUOTE_MINIMAL:
-                if d.delimiter in s or d.quotechar in s or chr(10) in s or chr(13) in s:
-                    if d.escapechar is not None:
-                        esc = d.escapechar
+            elif quoting == QUOTE_MINIMAL:
+                if delim in s or quotechar in s or chr(10) in s or chr(13) in s:
+                    if escapechar is not None:
+                        esc = escapechar
                         out_s = ""
                         for ch in s:
-                            if ch == d.delimiter or ch == d.quotechar or ch == chr(10) or ch == chr(13) or ch == esc:
+                            if ch == delim or ch == quotechar or ch == chr(10) or ch == chr(13) or ch == esc:
                                 out_s += esc + ch
                             else:
                                 out_s += ch
@@ -7571,10 +8007,10 @@ class writer:
                         continue
                     must_quote = True
             if must_quote:
-                q = d.quotechar
+                q = quotechar
                 s = q + s.replace(q, q + q) + q
             out.append(s)
-        line = d.delimiter.join(out) + d.lineterminator
+        line = delim.join(out) + lineterm
         self._file.write(line)
         return len(line)
     def writerows(self, rows):

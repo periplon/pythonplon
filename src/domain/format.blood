@@ -956,7 +956,64 @@ fn next_accessor(s: str, from: u64) -> u64 {
 
 // ---- printf-style % formatting -------------------------------------------
 
+
+fn percent_fast_simple(mut vm: Vm, fid: u32, tid: u32) -> Option<Value> {
+    let fmt = vm.strings[fid.to_u64()].clone()
+    let n = fmt.len()
+    let nargs = vm.tuples[tid.to_u64()].len()
+    let out: str = ""
+    let mut_i: u64 = 0
+    let mut_ai: u64 = 0
+    while mut_i < n {
+        let c = fmt.byte(mut_i)
+        if c != 37 {
+            let start = mut_i
+            while mut_i < n && fmt.byte(mut_i) != 37 && fmt.byte(mut_i) < 128 { mut_i += 1 }
+            if mut_i == start { return .None }
+            let piece: view str = fmt[start..mut_i]
+            out.push(piece)
+        } else {
+            if mut_i + 1 >= n { return .None }
+            let spec = fmt.byte(mut_i + 1)
+            if spec == 37 { out.push("%"); mut_i += 2; continue }
+            if spec != 115 && spec != 100 { return .None }
+            if mut_ai >= nargs { return .None }
+            let v = vm.tuples[tid.to_u64()][mut_ai]
+            mut_ai += 1
+            if spec == 115 {
+                if v is .Str(vs) {
+                    out.push(vm.strings[vs.to_u64()])
+                } else if v is .Int(iv) {
+                    std.text.push_i64(mut out, iv)
+                } else if v is .Bool(bv) {
+                    if bv { out.push("True") } else { out.push("False") }
+                } else if v is .Float(fv) {
+                    out.push(float_repr(fv))
+                } else if v is .None {
+                    out.push("None")
+                } else {
+                    return .None
+                }
+            } else {
+                if v is .Int(iv) {
+                    std.text.push_i64(mut out, iv)
+                } else if v is .Bool(bv) {
+                    if bv { out.push("1") } else { out.push("0") }
+                } else {
+                    return .None
+                }
+            }
+            mut_i += 2
+        }
+    }
+    if mut_ai != nargs { return .None }
+    .Some(new_str_owned(mut vm, out))
+}
+
 pub fn str_percent_format(prog: Program, mut vm: Vm, fmt_val: Value, arg: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    if fmt_val is .Str(fid) && arg is .Tuple(tid) {
+        if percent_fast_simple(mut vm, fid, tid) is .Some(fast_v) { return fast_v }
+    }
     let fmt = if fmt_val is .Str(id) { str_content(vm, id) } else { return fmt_val }
     let mapping = arg is .Dict(_)
     let args: Vec<Value> = if arg is .Tuple(tid) {

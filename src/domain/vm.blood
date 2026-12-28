@@ -61,6 +61,8 @@ pub struct ClassObj {
     has_setattr: bool
     slot0: u32
     slot1: u32
+    slot2: u32
+    slot3: u32
     inst_chunk: u32
 }
 
@@ -68,7 +70,10 @@ pub struct InstChunk {
     class: u32
     a0v: Vec<Value>
     a1v: Vec<Value>
+    a2v: Vec<Value>
+    a3v: Vec<Value>
     flags: Vec<u8>
+    ov_ids: Vec<u32>
 }
 
 @derive(Copy)
@@ -139,6 +144,9 @@ pub struct IterObj {
 
 pub struct Vm {
     strings: Vec<str>
+    str_charlens: Vec<u64>
+    str_ascii: Vec<u8>
+    char_strings: Vec<u32>
     bytes_objs: Vec<Vec<u8>>
     lists: Vec<Vec<Value>>
     tuples: Vec<Vec<Value>>
@@ -178,6 +186,7 @@ pub struct Vm {
     cur_func: u32
     cur_owner: u32
     filename: str
+    expr_slots: Vec<u32>
     expr_depth: u32
     repr_depth: u32
     eq_depth: u32
@@ -205,7 +214,7 @@ pub struct Vm {
 // ---- construction --------------------------------------------------------
 
 fn make_class(move name: str, move bases: Vec<u32>, builtin: bool) -> ClassObj {
-    ClassObj { name, bases, attrs: Vec.new(), builtin, doc: Option.None, metaclass: CLS_TYPE, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false, slot0: std.u32.MAX, slot1: std.u32.MAX, inst_chunk: std.u32.MAX }
+    ClassObj { name, bases, attrs: Vec.new(), builtin, doc: Option.None, metaclass: CLS_TYPE, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false, slot0: std.u32.MAX, slot1: std.u32.MAX, slot2: std.u32.MAX, slot3: std.u32.MAX, inst_chunk: std.u32.MAX }
 }
 
 pub fn vm_init(prog: Program) -> Vm {
@@ -215,6 +224,9 @@ pub fn vm_init(prog: Program) -> Vm {
     let registry_vm = std.sync.Shared.share(registry)
     let vm = Vm {
         strings: Vec.new(),
+        str_charlens: Vec.new(),
+        str_ascii: Vec.new(),
+        char_strings: Vec.new(),
         bytes_objs: Vec.new(),
         lists: Vec.new(),
         tuples: Vec.new(),
@@ -254,6 +266,7 @@ pub fn vm_init(prog: Program) -> Vm {
         cur_func: std.u32.MAX,
         cur_owner: NO_CLASS,
         filename: prog.filename.clone(),
+        expr_slots: Vec.new(),
         expr_depth: 0,
         repr_depth: 0,
         eq_depth: 0,
@@ -291,6 +304,8 @@ pub fn vm_init(prog: Program) -> Vm {
     for entry in prog.str_pool {
         let id = vm.strings.len().to_u32()
         vm.strings.push(entry.clone())
+        vm.str_charlens.push(std.u64.MAX)
+        vm.str_ascii.push(0)
         vm.const_strings.push(.Str(id))
     }
     for bytes in prog.bytes_pool {
@@ -341,6 +356,9 @@ pub fn vm_clone(vm: Vm) -> Vm {
     let registry_vm = std.sync.Shared.share(registry)
     let copy = Vm {
         strings: vm.strings.clone(),
+        str_charlens: vm.str_charlens.clone(),
+        str_ascii: vm.str_ascii.clone(),
+        char_strings: vm.char_strings.clone(),
         bytes_objs: vm.bytes_objs.clone(),
         lists: vm.lists.clone(),
         tuples: vm.tuples.clone(),
@@ -380,6 +398,7 @@ pub fn vm_clone(vm: Vm) -> Vm {
         cur_func: vm.cur_func,
         cur_owner: vm.cur_owner,
         filename: vm.filename.clone(),
+        expr_slots: vm.expr_slots.clone(),
         expr_depth: 0,
         repr_depth: 0,
         eq_depth: 0,
@@ -413,6 +432,9 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
     let tr = std.sync.Shared.share(vm.thread_registry)
     Vm {
         strings: Vec.new(),
+        str_charlens: Vec.new(),
+        str_ascii: Vec.new(),
+        char_strings: Vec.new(),
         bytes_objs: Vec.new(),
         lists: Vec.new(),
         tuples: Vec.new(),
@@ -452,6 +474,7 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         cur_func: std.u32.MAX,
         cur_owner: NO_CLASS,
         filename: "",
+        expr_slots: Vec.new(),
         expr_depth: 0,
         repr_depth: 0,
         eq_depth: 0,
@@ -652,6 +675,7 @@ fn init_classes(mut vm: Vm) {
     add_exc_class(mut vm, "TimeoutError", CLS_OS_ERROR)
 }
 
+@inline
 pub fn builtin_vars_get(vm: Vm, sym: u32) -> Option<Value> {
     if sym.to_u64() < vm.builtin_vars.len() {
         return vm.builtin_vars[sym.to_u64()]
@@ -659,6 +683,7 @@ pub fn builtin_vars_get(vm: Vm, sym: u32) -> Option<Value> {
     Option.None
 }
 
+@inline
 pub fn builtin_vars_has(vm: Vm, sym: u32) -> bool {
     builtin_vars_get(vm, sym) is .Some(_)
 }
@@ -724,6 +749,11 @@ fn init_builtins(mut vm: Vm, has_modules: bool) {
         register_builtin(mut vm, "__pythonplon_fs_exists", .FsExists)
         register_builtin(mut vm, "__pythonplon_fs_write", .FsWrite)
         register_builtin(mut vm, "__pythonplon_fs_read", .FsRead)
+        register_builtin(mut vm, "__pythonplon_re_fast", .ReFast)
+        register_builtin(mut vm, "__pythonplon_re_groups", .ReGroups)
+        register_builtin(mut vm, "__pythonplon_csv_row", .CsvRow)
+        register_builtin(mut vm, "__pythonplon_csv_parse", .CsvParse)
+        register_builtin(mut vm, "__pythonplon_csv_write", .CsvWrite)
     }
     register_builtin(mut vm, "open", .Open)
     register_builtin(mut vm, "print", .Print)
@@ -891,19 +921,81 @@ pub fn sym_name(vm: Vm, sym: u32) -> str {
     vm.symbols.get_cloned(sym.to_u64()) ?? ""
 }
 
+@inline
 pub fn sym_lookup(vm: Vm, name: str) -> Option<u32> {
     vm.sym_map.lookup_str(name)
 }
 
+@inline
 pub fn sym_is(vm: Vm, sym: u32, name: str) -> bool {
     if sym.to_u64() >= vm.symbols.len() { return false }
     vm.symbols[sym.to_u64()] == name
 }
 
 pub fn new_str(mut vm: Vm, s: str) -> Value {
+    new_str_owned(mut vm, s.clone())
+}
+
+pub fn new_str_owned(mut vm: Vm, move s: str) -> Value {
     let id = vm.strings.len().to_u32()
-    vm.strings.push(s.clone())
+    vm.strings.push(s)
+    vm.str_charlens.push(std.u64.MAX)
+    vm.str_ascii.push(0)
     .Str(id)
+}
+
+pub fn str_meta_ensure(mut vm: Vm, sid: u32) {
+    let idx = sid.to_u64()
+    if idx >= vm.str_ascii.len() { return () }
+    if vm.str_ascii[idx] != 0 { return () }
+    let slen = vm.strings[idx].len()
+    let mut_a = true
+    let mut_i: u64 = 0
+    while mut_i < slen {
+        if vm.strings[idx].byte(mut_i) >= 128 {
+            mut_a = false
+            mut_i = slen
+        } else {
+            mut_i += 1
+        }
+    }
+    if mut_a {
+        vm.str_ascii[idx] = 1
+        vm.str_charlens[idx] = slen
+    } else {
+        vm.str_ascii[idx] = 2
+        vm.str_charlens[idx] = str_char_len(vm.strings[idx])
+    }
+}
+
+pub fn str_sid_charlen(mut vm: Vm, sid: u32) -> u64 {
+    if sid.to_u64() >= vm.str_charlens.len() { return 0 }
+    str_meta_ensure(mut vm, sid)
+    vm.str_charlens[sid.to_u64()]
+}
+
+pub fn str_sid_ascii(mut vm: Vm, sid: u32) -> bool {
+    if sid.to_u64() >= vm.str_ascii.len() { return false }
+    str_meta_ensure(mut vm, sid)
+    vm.str_ascii[sid.to_u64()] == 1
+}
+
+pub fn char_str_value(mut vm: Vm, cp: u32) -> Value {
+    if cp < 128 {
+        if vm.char_strings.len() == 0 {
+            let mut_i: u64 = 0
+            while mut_i < 128 {
+                vm.char_strings.push(std.u32.MAX)
+                mut_i += 1
+            }
+        }
+        let cached = vm.char_strings[cp.to_u64()]
+        if cached != std.u32.MAX { return .Str(cached) }
+        let nv = new_str(mut vm, std.text.from_scalar(cp))
+        if nv is .Str(id) { vm.char_strings[cp.to_u64()] = id }
+        return nv
+    }
+    new_str(mut vm, std.text.from_scalar(cp))
 }
 
 pub fn str_content(vm: Vm, id: u32) -> str {
@@ -1079,8 +1171,6 @@ pub fn new_generic_alias(prog: Program, mut vm: Vm, origin: Value, args_val: Val
 pub const INST_CHUNK_SHIFT: u64 = 15
 pub const INST_CHUNK_MASK: u64 = 32767
 pub const INST_CHUNK_CAP: u64 = 32768
-pub const INST_FLAG_SWAP: u8 = 1
-pub const INST_FLAG_OVERFLOW: u8 = 2
 
 pub fn inst_count(vm: Vm) -> u32 {
     let mut_total: u64 = 0
@@ -1088,20 +1178,122 @@ pub fn inst_count(vm: Vm) -> u32 {
     mut_total.to_u32()
 }
 
+@inline
+fn class_slot(vm: Vm, cls: u32, k: u32) -> u32 {
+    if k == 0 { return vm.classes[cls.to_u64()].slot0 }
+    if k == 1 { return vm.classes[cls.to_u64()].slot1 }
+    if k == 2 { return vm.classes[cls.to_u64()].slot2 }
+    vm.classes[cls.to_u64()].slot3
+}
+
+fn set_class_slot(mut vm: Vm, cls: u32, k: u32, sym: u32) {
+    if k == 0 { vm.classes[cls.to_u64()].slot0 = sym }
+    else if k == 1 { vm.classes[cls.to_u64()].slot1 = sym }
+    else if k == 2 { vm.classes[cls.to_u64()].slot2 = sym }
+    else { vm.classes[cls.to_u64()].slot3 = sym }
+}
+
+@inline
+fn rank_get(flags: u8, k: u32) -> u32 {
+    (flags.to_u32() >> (k * 2)) & 3
+}
+
+@inline
+fn rank_set(flags: u8, k: u32, r: u32) -> u8 {
+    let bits = 3u32 << (k * 2)
+    let cleared = flags.to_u32() & ~bits
+    (cleared | (r << (k * 2))).to_u8()
+}
+
+@inline
+fn inst_slot_val(vm: Vm, ci: u64, off: u64, k: u32) -> Value {
+    if k == 0 { return vm.inst_chunks[ci].a0v[off] }
+    if k == 1 { return vm.inst_chunks[ci].a1v[off] }
+    if k == 2 {
+        if off < vm.inst_chunks[ci].a2v.len() { return vm.inst_chunks[ci].a2v[off] }
+        return Value.Unbound
+    }
+    if off < vm.inst_chunks[ci].a3v.len() { return vm.inst_chunks[ci].a3v[off] }
+    Value.Unbound
+}
+
+@inline
+fn inst_slot_set(mut vm: Vm, ci: u64, off: u64, k: u32, v: Value) {
+    if k == 0 { vm.inst_chunks[ci].a0v[off] = v }
+    else if k == 1 { vm.inst_chunks[ci].a1v[off] = v }
+    else if k == 2 {
+        if off < vm.inst_chunks[ci].a2v.len() { vm.inst_chunks[ci].a2v[off] = v }
+    } else {
+        if off < vm.inst_chunks[ci].a3v.len() { vm.inst_chunks[ci].a3v[off] = v }
+    }
+}
+
+fn ensure_wide_column(mut vm: Vm, cls: u32, k: u32) {
+    let mut_ci: u64 = 0
+    while mut_ci < vm.inst_chunks.len() {
+        if vm.inst_chunks[mut_ci].class == cls {
+            let len = vm.inst_chunks[mut_ci].a0v.len()
+            if k == 2 {
+                while vm.inst_chunks[mut_ci].a2v.len() < len {
+                    vm.inst_chunks[mut_ci].a2v.push(Value.Unbound)
+                }
+            } else {
+                while vm.inst_chunks[mut_ci].a3v.len() < len {
+                    vm.inst_chunks[mut_ci].a3v.push(Value.Unbound)
+                }
+            }
+        }
+        mut_ci += 1
+    }
+}
+
 fn alloc_instance(mut vm: Vm, class: u32) -> u32 {
     let mut_ci = vm.classes[class.to_u64()].inst_chunk
     if mut_ci == std.u32.MAX || vm.inst_chunks[mut_ci.to_u64()].a0v.len() >= INST_CHUNK_CAP {
         let cap: u64 = if mut_ci == std.u32.MAX { 4 } else { INST_CHUNK_CAP }
         let new_ci = vm.inst_chunks.len().to_u32()
-        vm.inst_chunks.push(InstChunk { class, a0v: Vec.with_capacity(cap), a1v: Vec.with_capacity(cap), flags: Vec.with_capacity(cap) })
+        let use2 = vm.classes[class.to_u64()].slot2 != std.u32.MAX
+        let use3 = vm.classes[class.to_u64()].slot3 != std.u32.MAX
+        let a2cap: u64 = if use2 { cap } else { 0 }
+        let a3cap: u64 = if use3 { cap } else { 0 }
+        vm.inst_chunks.push(InstChunk {
+            class,
+            a0v: Vec.with_capacity(cap),
+            a1v: Vec.with_capacity(cap),
+            a2v: Vec.with_capacity(a2cap),
+            a3v: Vec.with_capacity(a3cap),
+            flags: Vec.with_capacity(cap),
+            ov_ids: Vec.new(),
+        })
         vm.classes[class.to_u64()].inst_chunk = new_ci
         mut_ci = new_ci
     }
     let ci = mut_ci.to_u64()
     let off = vm.inst_chunks[ci].a0v.len()
+    let use2 = vm.inst_chunks[ci].a2v.len() > 0 || vm.classes[class.to_u64()].slot2 != std.u32.MAX
+    let use3 = vm.inst_chunks[ci].a3v.len() > 0 || vm.classes[class.to_u64()].slot3 != std.u32.MAX
+    if use2 && vm.inst_chunks[ci].a2v.len() <= off {
+        if vm.inst_chunks[ci].a2v.len() == 0 && off > 0 {
+            let l = off
+            let mut_i: u64 = 0
+            while mut_i < l { vm.inst_chunks[ci].a2v.push(Value.Unbound); mut_i += 1 }
+        }
+        vm.inst_chunks[ci].a2v.push(Value.Unbound)
+    }
+    if use3 && vm.inst_chunks[ci].a3v.len() <= off {
+        if vm.inst_chunks[ci].a3v.len() == 0 && off > 0 {
+            let l = off
+            let mut_i: u64 = 0
+            while mut_i < l { vm.inst_chunks[ci].a3v.push(Value.Unbound); mut_i += 1 }
+        }
+        vm.inst_chunks[ci].a3v.push(Value.Unbound)
+    }
     vm.inst_chunks[ci].a0v.push(Value.Unbound)
     vm.inst_chunks[ci].a1v.push(Value.Unbound)
     vm.inst_chunks[ci].flags.push(0)
+    if vm.inst_chunks[ci].ov_ids.len() > 0 {
+        vm.inst_chunks[ci].ov_ids.push(std.u32.MAX)
+    }
     ((ci << INST_CHUNK_SHIFT) | off).to_u32()
 }
 
@@ -1109,9 +1301,28 @@ pub fn inst_class(vm: Vm, idx: u64) -> u32 {
     vm.inst_chunks[idx >> INST_CHUNK_SHIFT].class
 }
 
+@inline
 fn inst_parts(iid: u32) -> (u64, u64) {
     let u = iid.to_u64()
     (u >> INST_CHUNK_SHIFT, u & INST_CHUNK_MASK)
+}
+
+fn inst_ov_get(vm: Vm, iid: u32) -> u32 {
+    let (ci, off) = inst_parts(iid)
+    if off < vm.inst_chunks[ci].ov_ids.len() {
+        return vm.inst_chunks[ci].ov_ids[off]
+    }
+    if vm.inst_overflow.get_cloned(iid) is .Some(oid) { return oid }
+    std.u32.MAX
+}
+
+fn inst_ov_put(mut vm: Vm, iid: u32, oid: u32) {
+    let (ci, off) = inst_parts(iid)
+    let n = vm.inst_chunks[ci].a0v.len()
+    while vm.inst_chunks[ci].ov_ids.len() < n {
+        vm.inst_chunks[ci].ov_ids.push(std.u32.MAX)
+    }
+    vm.inst_chunks[ci].ov_ids[off] = oid
 }
 
 pub fn push_instance_attrs(mut vm: Vm, class: u32, move attrs: Vec<(u32, Value)>) -> Value {
@@ -1128,20 +1339,18 @@ pub fn new_instance(mut vm: Vm, class: u32) -> Value {
 }
 
 pub fn inst_attr_len(vm: Vm, iid: u32) -> u64 {
+    let oid = inst_ov_get(vm, iid)
+    if oid != std.u32.MAX { return vm.instance_extra[oid.to_u64()].len() }
     let (ci, off) = inst_parts(iid)
-    let flags = vm.inst_chunks[ci].flags[off]
-    if (flags & INST_FLAG_OVERFLOW) != 0 {
-        if vm.inst_overflow.get_cloned(iid) is .Some(oid) {
-            return vm.instance_extra[oid.to_u64()].len()
-        }
-        return 0
-    }
     let cls = vm.inst_chunks[ci].class
-    let s0 = vm.classes[cls.to_u64()].slot0
-    let s1 = vm.classes[cls.to_u64()].slot1
     let mut_n: u64 = 0
-    if s0 != std.u32.MAX && !(vm.inst_chunks[ci].a0v[off] is .Unbound) { mut_n += 1 }
-    if s1 != std.u32.MAX && !(vm.inst_chunks[ci].a1v[off] is .Unbound) { mut_n += 1 }
+    let mut_k: u32 = 0
+    while mut_k < 4 {
+        if class_slot(vm, cls, mut_k) != std.u32.MAX && !(inst_slot_val(vm, ci, off, mut_k) is .Unbound) {
+            mut_n += 1
+        }
+        mut_k += 1
+    }
     mut_n
 }
 
@@ -1151,149 +1360,160 @@ pub fn inst_attr_at(vm: Vm, iid: u32, idx: u64) -> (u32, Value) {
 }
 
 pub fn inst_attr_find(vm: Vm, iid: u32, sym: u32) -> Option<Value> {
-    let (ci, off) = inst_parts(iid)
-    let flags = vm.inst_chunks[ci].flags[off]
-    if (flags & INST_FLAG_OVERFLOW) != 0 {
-        if vm.inst_overflow.get_cloned(iid) is .Some(oid) {
-            let ov = oid.to_u64()
-            let n = vm.instance_extra[ov].len()
-            for i in 0..n {
-                if vm.instance_extra[ov][i].0 == sym { return .Some(vm.instance_extra[ov][i].1) }
-            }
+    let oid = inst_ov_get(vm, iid)
+    if oid != std.u32.MAX {
+        let ov = oid.to_u64()
+        let n = vm.instance_extra[ov].len()
+        for i in 0..n {
+            if vm.instance_extra[ov][i].0 == sym { return .Some(vm.instance_extra[ov][i].1) }
         }
         return .None
     }
+    let (ci, off) = inst_parts(iid)
     let cls = vm.inst_chunks[ci].class
-    let s0 = vm.classes[cls.to_u64()].slot0
-    let s1 = vm.classes[cls.to_u64()].slot1
-    if s0 == sym {
-        let v0 = vm.inst_chunks[ci].a0v[off]
-        if !(v0 is .Unbound) { return .Some(v0) }
-    }
-    if s1 == sym {
-        let v1 = vm.inst_chunks[ci].a1v[off]
-        if !(v1 is .Unbound) { return .Some(v1) }
+    let mut_k: u32 = 0
+    while mut_k < 4 {
+        if class_slot(vm, cls, mut_k) == sym {
+            let v = inst_slot_val(vm, ci, off, mut_k)
+            if !(v is .Unbound) { return .Some(v) }
+        }
+        mut_k += 1
     }
     .None
 }
 
 pub fn inst_attr_set(mut vm: Vm, iid: u32, sym: u32, v: Value) {
-    let (ci, off) = inst_parts(iid)
-    let flags = vm.inst_chunks[ci].flags[off]
-    if (flags & INST_FLAG_OVERFLOW) != 0 {
-        if vm.inst_overflow.get_cloned(iid) is .Some(oid) {
-            let ov = oid.to_u64()
-            let n = vm.instance_extra[ov].len()
-            for i in 0..n {
-                if vm.instance_extra[ov][i].0 == sym {
-                    vm.instance_extra[ov][i] = (sym, v)
-                    return
-                }
+    let oid = inst_ov_get(vm, iid)
+    if oid != std.u32.MAX {
+        let ov = oid.to_u64()
+        let n = vm.instance_extra[ov].len()
+        for i in 0..n {
+            if vm.instance_extra[ov][i].0 == sym {
+                vm.instance_extra[ov][i] = (sym, v)
+                return
             }
-            vm.instance_extra[ov].push((sym, v))
         }
+        vm.instance_extra[ov].push((sym, v))
         return
     }
+    let (ci, off) = inst_parts(iid)
     let cls = vm.inst_chunks[ci].class
-    let s0 = vm.classes[cls.to_u64()].slot0
-    let s1 = vm.classes[cls.to_u64()].slot1
-    let swap = (flags & INST_FLAG_SWAP) != 0
-    let a0 = vm.inst_chunks[ci].a0v[off]
-    let a1 = vm.inst_chunks[ci].a1v[off]
-    let a0_free = a0 is .Unbound
-    let a1_free = a1 is .Unbound
-    if s0 != std.u32.MAX && s0 == sym {
-        let mut_flags = flags
-        if a0_free {
-            if a1_free { mut_flags = mut_flags & (255 - INST_FLAG_SWAP) } else { mut_flags = mut_flags | INST_FLAG_SWAP }
+    let mut_flags = vm.inst_chunks[ci].flags[off]
+    let mut_k: i64 = -1
+    let mut_j: u32 = 0
+    while mut_j < 4 {
+        if class_slot(vm, cls, mut_j) == sym { mut_k = mut_j.to_i64() }
+        mut_j += 1
+    }
+    if mut_k >= 0 {
+        let kk = mut_k.to_u32()
+        if inst_slot_val(vm, ci, off, kk) is .Unbound {
+            let mut_cnt: u32 = 0
+            let mut_q: u32 = 0
+            while mut_q < 4 {
+                if class_slot(vm, cls, mut_q) != std.u32.MAX && !(inst_slot_val(vm, ci, off, mut_q) is .Unbound) {
+                    mut_cnt += 1
+                }
+                mut_q += 1
+            }
+            mut_flags = rank_set(mut_flags, kk, mut_cnt)
         }
-        vm.inst_chunks[ci].a0v[off] = v
+        inst_slot_set(mut vm, ci, off, kk, v)
         vm.inst_chunks[ci].flags[off] = mut_flags
         return
     }
-    if s1 != std.u32.MAX && s1 == sym {
-        let mut_flags = flags
-        if a1_free {
-            if a0_free { mut_flags = mut_flags | INST_FLAG_SWAP } else { mut_flags = mut_flags & (255 - INST_FLAG_SWAP) }
+    let mut_free: i64 = -1
+    let mut_j2: u32 = 0
+    while mut_j2 < 4 {
+        if class_slot(vm, cls, mut_j2) == std.u32.MAX && mut_free < 0 { mut_free = mut_j2.to_i64() }
+        mut_j2 += 1
+    }
+    if mut_free >= 0 {
+        let kf = mut_free.to_u32()
+        set_class_slot(mut vm, cls, kf, sym)
+        if kf >= 2 { ensure_wide_column(mut vm, cls, kf) }
+        let mut_cnt: u32 = 0
+        let mut_q: u32 = 0
+        while mut_q < 4 {
+            if class_slot(vm, cls, mut_q) != std.u32.MAX && !(inst_slot_val(vm, ci, off, mut_q) is .Unbound) {
+                mut_cnt += 1
+            }
+            mut_q += 1
         }
-        vm.inst_chunks[ci].a1v[off] = v
-        vm.inst_chunks[ci].flags[off] = mut_flags
+        inst_slot_set(mut vm, ci, off, kf, v)
+        vm.inst_chunks[ci].flags[off] = rank_set(mut_flags, kf, mut_cnt)
         return
     }
-    if s0 == std.u32.MAX {
-        vm.classes[cls.to_u64()].slot0 = sym
-        let mut_flags = if !a1_free { INST_FLAG_SWAP } else { 0 }
-        vm.inst_chunks[ci].a0v[off] = v
-        vm.inst_chunks[ci].flags[off] = mut_flags
-        return
-    }
-    if s1 == std.u32.MAX {
-        vm.classes[cls.to_u64()].slot1 = sym
-        let mut_flags = if a0_free { INST_FLAG_SWAP } else { 0 }
-        vm.inst_chunks[ci].a1v[off] = v
-        vm.inst_chunks[ci].flags[off] = mut_flags
-        return
-    }
-    let out: Vec<(u32, Value)> = Vec.with_capacity(3)
-    if !swap {
-        if !a0_free { out.push((s0, a0)) }
-        if !a1_free { out.push((s1, a1)) }
-    } else {
-        if !a1_free { out.push((s1, a1)) }
-        if !a0_free { out.push((s0, a0)) }
+    let out: Vec<(u32, Value)> = Vec.with_capacity(5)
+    let mut_rank: u32 = 0
+    while mut_rank < 4 {
+        let mut_k2: u32 = 0
+        let mut_found = false
+        while mut_k2 < 4 && !mut_found {
+            if class_slot(vm, cls, mut_k2) != std.u32.MAX && !(inst_slot_val(vm, ci, off, mut_k2) is .Unbound) && rank_get(mut_flags, mut_k2) == mut_rank {
+                out.push((class_slot(vm, cls, mut_k2), inst_slot_val(vm, ci, off, mut_k2)))
+                mut_found = true
+            }
+            mut_k2 += 1
+        }
+        mut_rank += 1
     }
     out.push((sym, v))
     let new_oid = vm.instance_extra.len().to_u32()
     vm.instance_extra.push(out)
-    vm.inst_overflow.insert(iid, new_oid)
-    vm.inst_chunks[ci].a0v[off] = .Unbound
-    vm.inst_chunks[ci].a1v[off] = .Unbound
-    vm.inst_chunks[ci].flags[off] = INST_FLAG_OVERFLOW
+    inst_ov_put(mut vm, iid, new_oid)
+    let mut_r: u32 = 0
+    while mut_r < 4 {
+        inst_slot_set(mut vm, ci, off, mut_r, .Unbound)
+        mut_r += 1
+    }
+    vm.inst_chunks[ci].flags[off] = 0
 }
 
 pub fn inst_attr_all(vm: Vm, iid: u32) -> Vec<(u32, Value)> {
-    let (ci, off) = inst_parts(iid)
-    let flags = vm.inst_chunks[ci].flags[off]
-    if (flags & INST_FLAG_OVERFLOW) != 0 {
-        if vm.inst_overflow.get_cloned(iid) is .Some(oid) {
-            let ov = oid.to_u64()
-            let n = vm.instance_extra[ov].len()
-            let out: Vec<(u32, Value)> = Vec.with_capacity(n)
-            for i in 0..n { out.push(vm.instance_extra[ov][i]) }
-            return out
-        }
-        return Vec.new()
+    let oid = inst_ov_get(vm, iid)
+    if oid != std.u32.MAX {
+        let ov = oid.to_u64()
+        let n = vm.instance_extra[ov].len()
+        let out: Vec<(u32, Value)> = Vec.with_capacity(n)
+        for i in 0..n { out.push(vm.instance_extra[ov][i]) }
+        return out
     }
+    let (ci, off) = inst_parts(iid)
     let cls = vm.inst_chunks[ci].class
-    let s0 = vm.classes[cls.to_u64()].slot0
-    let s1 = vm.classes[cls.to_u64()].slot1
-    let swap = (flags & INST_FLAG_SWAP) != 0
-    let a0 = vm.inst_chunks[ci].a0v[off]
-    let a1 = vm.inst_chunks[ci].a1v[off]
-    let a0_ok = s0 != std.u32.MAX && !(a0 is .Unbound)
-    let a1_ok = s1 != std.u32.MAX && !(a1 is .Unbound)
-    let out: Vec<(u32, Value)> = Vec.with_capacity((if a0_ok { 1 } else { 0 }) + (if a1_ok { 1 } else { 0 }))
-    if swap {
-        if a1_ok { out.push((s1, a1)) }
-        if a0_ok { out.push((s0, a0)) }
-    } else {
-        if a0_ok { out.push((s0, a0)) }
-        if a1_ok { out.push((s1, a1)) }
+    let flags = vm.inst_chunks[ci].flags[off]
+    let out: Vec<(u32, Value)> = Vec.with_capacity(4)
+    let mut_rank: u32 = 0
+    while mut_rank < 4 {
+        let mut_k: u32 = 0
+        let mut_found = false
+        while mut_k < 4 && !mut_found {
+            if class_slot(vm, cls, mut_k) != std.u32.MAX && !(inst_slot_val(vm, ci, off, mut_k) is .Unbound) && rank_get(flags, mut_k) == mut_rank {
+                out.push((class_slot(vm, cls, mut_k), inst_slot_val(vm, ci, off, mut_k)))
+                mut_found = true
+            }
+            mut_k += 1
+        }
+        mut_rank += 1
     }
     out
 }
 
 pub fn inst_set_all_attrs(mut vm: Vm, iid: u32, move attrs: Vec<(u32, Value)>) {
-    let (ci, off) = inst_parts(iid)
-    let flags = vm.inst_chunks[ci].flags[off]
-    if (flags & INST_FLAG_OVERFLOW) != 0 {
-        if vm.inst_overflow.get_cloned(iid) is .Some(oid) {
-            vm.instance_extra[oid.to_u64()].clear()
+    let oid = inst_ov_get(vm, iid)
+    if oid != std.u32.MAX {
+        vm.instance_extra[oid.to_u64()].clear()
+        let (ci, off) = inst_parts(iid)
+        if off < vm.inst_chunks[ci].ov_ids.len() {
+            vm.inst_chunks[ci].ov_ids[off] = std.u32.MAX
         }
-        let _ = vm.inst_overflow.remove(iid)
     }
-    vm.inst_chunks[ci].a0v[off] = .Unbound
-    vm.inst_chunks[ci].a1v[off] = .Unbound
+    let (ci, off) = inst_parts(iid)
+    let mut_k: u32 = 0
+    while mut_k < 4 {
+        inst_slot_set(mut vm, ci, off, mut_k, .Unbound)
+        mut_k += 1
+    }
     vm.inst_chunks[ci].flags[off] = 0
     for pair in attrs {
         inst_attr_set(mut vm, iid, pair.0, pair.1)
@@ -1301,42 +1521,62 @@ pub fn inst_set_all_attrs(mut vm: Vm, iid: u32, move attrs: Vec<(u32, Value)>) {
 }
 
 pub fn inst_attr_del(mut vm: Vm, iid: u32, sym: u32) -> bool {
-    let (ci, off) = inst_parts(iid)
-    let flags = vm.inst_chunks[ci].flags[off]
-    if (flags & INST_FLAG_OVERFLOW) != 0 {
-        if vm.inst_overflow.get_cloned(iid) is .Some(oid) {
-            let ov = oid.to_u64()
-            let n = vm.instance_extra[ov].len()
-            let kept: Vec<(u32, Value)> = Vec.new()
-            let mut_found = false
-            for i in 0..n {
-                let p = vm.instance_extra[ov][i]
-                if p.0 == sym { mut_found = true } else { kept.push(p) }
-            }
-            if !mut_found { return false }
-            if kept.len() == 0 {
-                vm.instance_extra[ov].clear()
-                let _ = vm.inst_overflow.remove(iid)
-                vm.inst_chunks[ci].flags[off] = 0
-            } else {
-                vm.instance_extra[ov] = kept
-            }
-            return true
+    let oid = inst_ov_get(vm, iid)
+    if oid != std.u32.MAX {
+        let ov = oid.to_u64()
+        let n = vm.instance_extra[ov].len()
+        let kept: Vec<(u32, Value)> = Vec.new()
+        let mut_found = false
+        for i in 0..n {
+            let p = vm.instance_extra[ov][i]
+            if p.0 == sym { mut_found = true } else { kept.push(p) }
         }
-        return false
+        if !mut_found { return false }
+        if kept.len() == 0 {
+            vm.instance_extra[ov].clear()
+            let (ci, off) = inst_parts(iid)
+            if off < vm.inst_chunks[ci].ov_ids.len() {
+                vm.inst_chunks[ci].ov_ids[off] = std.u32.MAX
+            }
+            let mut_k: u32 = 0
+            while mut_k < 4 {
+                inst_slot_set(mut vm, ci, off, mut_k, .Unbound)
+                mut_k += 1
+            }
+            vm.inst_chunks[ci].flags[off] = 0
+        } else {
+            vm.instance_extra[ov] = kept
+        }
+        return true
     }
+    let (ci, off) = inst_parts(iid)
     let cls = vm.inst_chunks[ci].class
-    let s0 = vm.classes[cls.to_u64()].slot0
-    let s1 = vm.classes[cls.to_u64()].slot1
-    if s0 == sym && !(vm.inst_chunks[ci].a0v[off] is .Unbound) {
-        vm.inst_chunks[ci].a0v[off] = .Unbound
-        return true
+    let mut_k: u32 = 0
+    let mut_hit: i64 = -1
+    while mut_k < 4 {
+        if class_slot(vm, cls, mut_k) == sym && !(inst_slot_val(vm, ci, off, mut_k) is .Unbound) {
+            mut_hit = mut_k.to_i64()
+        }
+        mut_k += 1
     }
-    if s1 == sym && !(vm.inst_chunks[ci].a1v[off] is .Unbound) {
-        vm.inst_chunks[ci].a1v[off] = .Unbound
-        return true
+    if mut_hit < 0 { return false }
+    let kh = mut_hit.to_u32()
+    let mut_flags = vm.inst_chunks[ci].flags[off]
+    let del_rank = rank_get(mut_flags, kh)
+    inst_slot_set(mut vm, ci, off, kh, .Unbound)
+    let mut_q: u32 = 0
+    while mut_q < 4 {
+        if mut_q != kh && class_slot(vm, cls, mut_q) != std.u32.MAX && !(inst_slot_val(vm, ci, off, mut_q) is .Unbound) {
+            let rq = rank_get(mut_flags, mut_q)
+            if rq > del_rank {
+                mut_flags = rank_set(mut_flags, mut_q, rq - 1)
+            }
+        }
+        mut_q += 1
     }
-    false
+    mut_flags = rank_set(mut_flags, kh, 0)
+    vm.inst_chunks[ci].flags[off] = mut_flags
+    true
 }
 
 pub fn new_range(mut vm: Vm, start: i64, stop: i64, step: i64) -> Value {

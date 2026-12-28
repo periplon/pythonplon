@@ -91,3 +91,30 @@ PASS textwrap_fill 'The quick brown fox jumps over\nthe lazy dog. The quick brow
 PASS json_roundtrip {'x': [1, 2, {'y': 'z'}]}
 PASS json_decode [1, 2.5, True, None, 'hi']
 DONE
+PASS csv_writer_types (20, 2)
+PASS csv_writer_escapes True
+PASS csv_writer_out ',True,False,-7,1.5\r\n\r\n"a,b","q""r","line\nbreak"\r\n'
+PASS csv_reader_crlf [['', 'True', 'False', '-7', '1.5'], [], ['a,b', 'q"r', 'line\nbreak']]
+PASS csv_reader_unquoted [['1', 'two', '3'], [], ['4', '5', '6']]
+PASS csv_reader_nonnum [[1.0, 2.5, 3.0]]
+PASS csv_custom_dialect '"a;b";c\n1;\n'
+PASS csv_quote_all '"a","1",""\r\n'
+PASS sio_writes (3, 0, 3)
+PASS sio_branch_write 1
+PASS sio_branch_val 'aZcdef'
+PASS sio_read_at ('cd', 4)
+PASS sio_append_end (1, 'aZcdef!')
+PASS sio_closed_err 'ValueError'
+PASS re_fast_groups ('WARN', '/api/x', '42')
+PASS re_fast_group_one ('WARN', '/api/x', 'WARN /api/x lat=42ms')
+PASS re_fast_span ((0, 20), 16, 18)
+PASS re_fast_unmatched ((None, 'b'), ('-', 'b'), None)
+PASS re_fast_named ({'k': 'key', 'v': '123'}, '123', ('key', '123'))
+PASS re_fast_nomatch None
+PASS re_fast_bytes_fallback (b'12',)
+PASS pct_fast 'x=7!'
+PASS pct_types 'None 1.5 True 1 0'
+PASS pct_literal 'a%b3'
+PASS pct_width_fallback '00007 y'
+PASS pct_bad_type 'TypeError'
+DONE

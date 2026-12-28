@@ -392,8 +392,15 @@ fn list_method(prog: Program, mut vm: Vm, b: BuiltinId, lid: u32, args: Vec<Valu
         let reverse = if rev_v is .Some(rv) { truthy(prog, mut vm, rv)? } else { false }
         let empty: Vec<Value> = Vec.new()
         let items = std.mem.replace(mut vm.lists[lid.to_u64()], move empty)
-        let sorted_items = sort_sequence(prog, mut vm, move items, key_v, reverse)?
-        vm.lists[lid.to_u64()] = sorted_items
+        let sorted_ok: bool = try {
+            sort_sequence(prog, mut vm, mut items, key_v, reverse)?
+            true
+        } catch { e => {
+            vm.lists[lid.to_u64()] = items
+            fail e
+        }}
+        let _ = sorted_ok
+        vm.lists[lid.to_u64()] = items
         return .None
     }
     if b is .ListReverse {

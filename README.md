@@ -58,13 +58,17 @@ $ ./pythonplon script.py arg1 arg2
   `typing`, `enum`, `pathlib`, `shutil`, `tempfile`, `decimal`, `fractions`, `statistics`, `random`,
   `errno`, `atexit`, `contextvars`.
 - **Performance**: benchmark kernels (`python3 bench/run_bench.py --runs 5`) run at **0.5x–0.8x**
-  of CPython 3.9 wall time (including process startup): frame reuse and allocation-free call plans,
-  direct local/attribute/loop fast paths, inline instance attributes, int-key dict/list/sort fast
-  paths, lazy shim parsing, and a fast no-import CLI startup path (~0.1 ms internal work, a few ms
-  per process including native exec overhead vs ~20 ms for CPython 3.9). Peak RSS is also below
-  CPython on the measured kernels (3–29 MB; class instantiations are 13.4 MB vs CPython's 9.3 MB
-  because arena objects are not garbage-collected; an empty script starts at ~2.2 MB peak RSS).
-  Outputs are checked byte-for-byte against CPython.
+  of CPython 3.9 wall time (including process startup), and realistic example workloads
+  (`python3 bench/run_workloads.py --runs 5`: ML, CSV/data analysis, ray tracing, Mandelbrot and
+  regex log parsing) run at **0.86x–1.59x** of CPython 3.9 with byte-identical outputs. Fast paths
+  include frame reuse and allocation-free call plans (including default arguments), direct
+  local/attribute/loop fast paths, inline instance attributes, int-key dict/list/sort fast paths,
+  string metadata/character interning, native fast paths for regex matching/groups and CSV
+  parse/write, token-aware lazy shim loading, and a fast no-import CLI startup path (~0.1 ms
+  internal work, a few ms per process including native exec overhead vs ~20 ms for CPython 3.9).
+  Peak RSS is also below CPython on the measured kernels (3–29 MB; class instantiations are
+  13.4 MB vs CPython's 9.3 MB because arena objects are not garbage-collected; an empty script
+  starts at ~2.2 MB peak RSS). Outputs are checked byte-for-byte against CPython.
 - **Embedding API**: `pythonplon.app.run_source`, `run_string`, `run_embedded`,
   `run_with_bindings` — execution functions declare `needs { std.sys.Fs, std.sys.Process,
   std.sys.Net, std.sys.Random, std.sys.Threads }` (auto-wired in a `main` entry point),
@@ -120,11 +124,13 @@ examples/
 tests/
   tools/oracle.py             Differential conformance runner (CPython vs pythonplon)
   tools/cpython_tests.py      Runs the vendored CPython v3.9.6 test subset
-  conformance/                35-file corpus (~2282 checks) with expected transcripts
+  conformance/                39-file corpus (~2571 checks) with expected transcripts
   cpython/                    15 CPython v3.9.6 unittest files (88 tests)
 bench/
   benchmarks.py               Pure-Python benchmark kernels
   run_bench.py                Timing harness comparing against CPython
+  workloads.py                Realistic ML/data-analysis/graphics/regex workloads
+  run_workloads.py            Fresh-process timing harness for realistic workloads
 docs/
   EMBEDDING.md                How to embed pythonplon in Blood apps
   CONFORMANCE.md              Evidence log: conformance results, benchmarks, optimization rounds
@@ -140,27 +146,29 @@ rules and key decisions.
 Requires Blood 0.0.25 (or compatible) and Clang 16+.
 
 ```sh
-blood test                      # Blood unit tests (53 tests across lexer/parser/embedding/demo)
+blood test                      # Blood unit tests (55 tests across lexer/parser/embedding/demo/language)
 blood check                     # type/ownership/failure checking
 blood lint                      # 0 errors
 blood build pythonplon.cli.main -o ./pythonplon
 python3 tests/tools/oracle.py --bin ./pythonplon      # differential conformance vs CPython 3.9
 python3 tests/tools/cpython_tests.py --bin ./pythonplon # CPython v3.9.6 test subset
 python3 tests/tools/oracle.py --write-expected        # regenerate expected transcripts (oracle)
-python3 bench/run_bench.py --runs 5                   # performance comparison vs CPython
+python3 bench/run_bench.py --runs 5                   # kernel performance comparison vs CPython
+python3 bench/run_workloads.py --runs 5               # realistic workload comparison vs CPython
 blood run pythonplon.examples.embed_demo.main         # embedding demo
 ```
 
 ## Status and known limitations
 
-- Differential conformance: **39 / 39** corpus files pass (~2545 individual checks): all tier-1
-  (15/15), tier-2 (12/12) and tier-3 (11/11) files, including generators (`yield`, `send`, `throw`,
+- Differential conformance: **39 / 39** corpus files pass (~2571 individual checks): all tier-1
+  (15/15), tier-2 (12/12) and tier-3 (12/12) files, including generators (`yield`, `send`, `throw`,
   `close`, `yield from`, lazy generator expressions), `contextlib` (`contextmanager`, `suppress`),
   complex numbers (`1j` literals, arithmetic, constructor/string parsing, repr/format, `cmath`) and
   async/await (coroutines, awaitables, async generators `asend`/`athrow`/`aclose`, `async for`,
   `async with`, async comprehensions/generator expressions and a concurrent cooperative
-  `asyncio` event loop), and `t3_stdlib_and_language_gaps.py` (76 checks covering the stdlib,
-  language and real OS-thread completion work).
+  `asyncio` event loop), `t3_stdlib_and_language_gaps.py` (76 checks covering the stdlib,
+  language and real OS-thread completion work), and `t3_stdlib_os_io_re.py` (118 checks covering
+  os/io/re plus csv/StringIO fast-path edge cases and `%` formatting).
 - Standard library: the CLI discovers the host Python 3.9 `Lib/` tree (or `PYTHONPLON_PATH` /
   `PYTHONPLON_STDLIB`), recursively parses imported `.py` files into the shared arena, and runs
   real stdlib modules such as `functools`, `copy`, `types`, `abc`, `weakref`, `reprlib`, `heapq`,
@@ -202,7 +210,10 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   monotonic fallback.
 - `re` is a pure-Python backtracking engine shim (literals, classes, quantifiers, groups,
   backreferences, anchors, lookaround, inline/scoped flags, bytes patterns, `sub`/`split`/
-  `findall`/`finditer`/`scanner`, cache); it does not implement locale-specific regex behavior.
+  `findall`/`finditer`/`scanner`, cache) with a native token-VM fast path for a validated common
+  subset (literal/class/repeat/groups/anchors) and native group extraction; unsupported constructs
+  and bytes/non-ASCII inputs fall back to the Python matcher. It does not implement locale-specific
+  regex behavior.
 - `io` (StringIO, BytesIO, FileIO, Buffered*/TextIOWrapper, `open`, `io.open`) and `os`/`os.path`
   use real host backends (`domain/host_fs.blood` + `std.sys.Fs`): `open` reads/writes actual files,
   `os.listdir/mkdir/makedirs/remove/rmdir/rename/stat/lstat/symlink/readlink/utime/walk`,

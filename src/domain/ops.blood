@@ -79,6 +79,7 @@ pub fn range_len(r: RangeObj) -> u64 {
 
 // ---- numeric classification ---------------------------------------------
 
+@inline
 pub fn as_int(v: Value) -> Option<i64> {
     match v {
         .Int(n) => .Some(n)
@@ -87,6 +88,7 @@ pub fn as_int(v: Value) -> Option<i64> {
     }
 }
 
+@inline
 pub fn as_float(v: Value) -> Option<f64> {
     match v {
         .Float(x) => .Some(x)
@@ -96,6 +98,7 @@ pub fn as_float(v: Value) -> Option<f64> {
     }
 }
 
+@inline
 pub fn is_intlike(v: Value) -> bool { match v { .Int(_) | .Bool(_) | .Big(_) => true, _ => false } }
 pub fn is_numlike(v: Value) -> bool { match v { .Int(_) | .Bool(_) | .Big(_) | .Float(_) | .Complex(_) => true, _ => false } }
 
@@ -140,6 +143,7 @@ fn is_nan_value(v: Value) -> bool {
 }
 
 /// Numeric value to f64 (big ints approximated by their leading limbs).
+@inline
 pub fn num_to_f64(vm: Vm, v: Value) -> f64 {
     if v is .Big(id) {
         big_to_f64(vm.bigs.get_cloned(id.to_u64()) ?? big_zero())
@@ -192,7 +196,7 @@ pub fn mul_checked(a: i64, b: i64) -> Option<i64> {
 
 pub fn py_len(prog: Program, mut vm: Vm, v: Value) -> u64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     match v {
-        .Str(id) => str_char_len(vm.strings[id.to_u64()]),
+        .Str(id) => str_sid_charlen(mut vm, id),
         .Bytes(id) => vm.bytes_objs[id.to_u64()].len(),
         .List(id) => vm.lists[id.to_u64()].len(),
         .Tuple(id) => vm.tuples[id.to_u64()].len(),
@@ -333,7 +337,7 @@ pub fn py_eq(prog: Program, mut vm: Vm, a: Value, b: Value) -> bool needs {std.s
         (.None, .None) => true,
         (.NotImplemented, .NotImplemented) => true,
         (.Ellipsis, .Ellipsis) => true,
-        (.Str(x), .Str(y)) => str_content(vm, x) == str_content(vm, y),
+        (.Str(x), .Str(y)) => if x == y { true } else { vm.strings[x.to_u64()] == vm.strings[y.to_u64()] },
         (.Bytes(x), .Bytes(y)) => bytes_equal(vm, x, y),
         (.List(x), .List(y)) => list_eq(prog, mut vm, x, y)?,
         (.Tuple(x), .Tuple(y)) => tuple_eq(prog, mut vm, x, y)?,
@@ -521,7 +525,8 @@ pub fn py_order(prog: Program, mut vm: Vm, a: Value, b: Value, opname: str) -> i
     }
     match (a, b) {
         (.Str(x), .Str(y)) => {
-            let c = std.text.cmp(str_content(vm, x), str_content(vm, y))
+            if x == y { return 0 }
+            let c = std.text.cmp(vm.strings[x.to_u64()], vm.strings[y.to_u64()])
             match c {
                 .Less => -1
                 .Equal => 0
@@ -721,6 +726,7 @@ pub fn compare_op(prog: Program, mut vm: Vm, op: CmpOp, a: Value, b: Value) -> b
     }
 }
 
+@inline
 pub fn values_identical(a: Value, b: Value) -> bool {
     match (a, b) {
         (.None, .None) => true,
@@ -790,7 +796,7 @@ pub fn py_contains(prog: Program, mut vm: Vm, container: Value, item: Value) -> 
         }
         .Str(id) => {
             if item is .Str(sub) {
-                str_content(vm, id).contains(str_content(vm, sub))
+                if id == sub { true } else { vm.strings[id.to_u64()].contains(vm.strings[sub.to_u64()]) }
             } else {
                 fail make_err(CLS_TYPE_ERROR, "'in <string>' requires string as left operand, not ${type_name(vm, item)}")
             }
@@ -902,14 +908,32 @@ pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value
         return bytes_percent_format(prog, mut vm, a, b)?
     }
     // Instance dunders first (they may override anything); numeric fast paths after.
-    if a is .Instance(_) && frozenset_id(vm, a) is .None && bytearray_id(vm, a) is .None {
+    if a is .Instance(aid) && frozenset_id(vm, a) is .None && bytearray_id(vm, a) is .None {
+        let acls = inst_class(vm, aid.to_u64())
         let dunder = dunder_bin_name(op)
+        if !vm.classes[acls.to_u64()].builtin {
+            if sym_lookup(vm, dunder) is .Some(dsym) {
+                if lookup_attr_fast_sym(vm, acls, dsym) is .Some(.Func(fid)) {
+                    let r = call_function_fast(prog, mut vm, fid, a, b, .None, .None, 2)?
+                    if !(r is .NotImplemented) { return r }
+                }
+            }
+        }
         if get_dunder(mut vm, a, dunder) is .Some(m) {
             let r = call_value(prog, mut vm, m, [b], [])?
             if !(r is .NotImplemented) { return r }
         }
         let rd = dunder_reflected_name(op)
-        if b is .Instance(_) {
+        if b is .Instance(bid) {
+            let bcls = inst_class(vm, bid.to_u64())
+            if !vm.classes[bcls.to_u64()].builtin {
+                if sym_lookup(vm, rd) is .Some(rsym) {
+                    if lookup_attr_fast_sym(vm, bcls, rsym) is .Some(.Func(fid)) {
+                        let r = call_function_fast(prog, mut vm, fid, b, a, .None, .None, 2)?
+                        if !(r is .NotImplemented) { return r }
+                    }
+                }
+            }
             if get_dunder(mut vm, b, rd) is .Some(m) {
                 let r = call_value(prog, mut vm, m, [a], [])?
                 if !(r is .NotImplemented) { return r }
@@ -932,9 +956,8 @@ pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value
         .Add => {
             if a is .Str(x) && b is .Str(y) {
                 let s = str_content(vm, x)
-                let t = str_content(vm, y)
-                s.push(t)
-                return new_str(mut vm, s)
+                s.push(vm.strings[y.to_u64()])
+                return new_str_owned(mut vm, s)
             }
             if a is .Str(_) {
                 fail make_err(CLS_TYPE_ERROR, "can only concatenate str (not \"${type_name(vm, b)}\") to str")
@@ -1239,7 +1262,9 @@ fn float_bin(prog: Program, mut vm: Vm, op: BinOp, x: f64, y: f64) -> Value fail
             if y == 0.0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "float modulo") }
             let ay = if y < 0.0 { -y } else { y }
             let r = std.f64.rem_euclid(x, ay)
-            if y < 0.0 && r != 0.0 { .Float(r - ay) } else { .Float(r) }
+            if y < 0.0 && r != 0.0 { .Float(r - ay) }
+            else if r == 0.0 { .Float(std.f64.copysign(0.0, y)) }
+            else { .Float(r) }
         }
         .Pow => {
             if x == 0.0 && y < 0.0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "0.0 cannot be raised to a negative power") }

@@ -51,6 +51,20 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
         base_len += 1
     }
     let body = parse_into(mut dp, wrapped, mut_fname)?
+    let mut_cs = vm.const_strings.len()
+    while mut_cs < dp.str_pool.len() {
+        let cs = dp.str_pool.get_cloned(mut_cs) ?? ""
+        let cv = new_str(mut vm, cs)
+        vm.const_strings.push(cv)
+        mut_cs += 1
+    }
+    let mut_cb = vm.const_bytes.len()
+    while mut_cb < dp.bytes_pool.len() {
+        let cb = dp.bytes_pool.get_cloned(mut_cb) ?? Vec.new()
+        let bv = new_bytes(mut vm, move cb)
+        vm.const_bytes.push(bv)
+        mut_cb += 1
+    }
     let new_i = vsyms.len()
     while new_i < dp.symbols.len() {
         let nm2 = dp.symbols[new_i].clone()

@@ -16,25 +16,22 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
     }
     let max_steps: u64 = 0
     let timeout_ms: u64 = 0
-    let mut_has_flags = false
-    let fi: u64 = 0
-    while fi < raw.len() {
-        if raw[fi] == "--max-steps" || raw[fi] == "--timeout-ms" { mut_has_flags = true }
-        fi += 1
-    }
+    let mut_has_flags = raw.len() > 0 && (raw[0] == "--max-steps" || raw[0] == "--timeout-ms")
     let args: Vec<str> = if mut_has_flags {
         let filtered: Vec<str> = Vec.new()
+        let accept_flags = true
         let ai: u64 = 0
         while ai < raw.len() {
             let a = raw[ai]
-            if a == "--max-steps" && ai + 1 < raw.len() {
+            if accept_flags && a == "--max-steps" && ai + 1 < raw.len() {
                 max_steps = std.num.parse_u64(raw[ai + 1]) catch { _ => 0 }
                 ai += 2
-            } else if a == "--timeout-ms" && ai + 1 < raw.len() {
+            } else if accept_flags && a == "--timeout-ms" && ai + 1 < raw.len() {
                 timeout_ms = std.num.parse_u64(raw[ai + 1]) catch { _ => 0 }
                 ai += 2
             } else {
                 filtered.push(a.clone())
+                accept_flags = false
                 ai += 1
             }
         }

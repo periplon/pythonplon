@@ -62,9 +62,22 @@ pub fn make_lambda(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Valu
     .Func(fid)
 }
 
-pub fn call_function_fast(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value, a2: Value, nargs: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn call_function_fast(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value, a2: Value, a3: Value, nargs: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     let fast_ok = vm.funcs[fid.to_u64()].fast_ok
-    if !fast_ok || vm.funcs[fid.to_u64()].params.len().to_u32() != nargs {
+    let nparams = vm.funcs[fid.to_u64()].params.len().to_u32()
+    let mut_ok_fast = fast_ok && nparams >= nargs
+    if mut_ok_fast && nparams > nargs {
+        let pi = nargs
+        while pi < nparams {
+            if vm.funcs[fid.to_u64()].params[pi.to_u64()].default == NO_ID {
+                mut_ok_fast = false
+                pi = nparams
+            } else {
+                pi += 1
+            }
+        }
+    }
+    if !mut_ok_fast {
         vm.depth += 1
         if vm.depth > vm.max_depth {
             vm.depth -= 1
@@ -74,6 +87,7 @@ pub fn call_function_fast(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Va
         if nargs >= 1 { vargs.push(a0) }
         if nargs >= 2 { vargs.push(a1) }
         if nargs >= 3 { vargs.push(a2) }
+        if nargs >= 4 { vargs.push(a3) }
         let r = call_function(prog, mut vm, fid, move vargs, Vec.new()) catch {
             e => { vm.depth -= 1; fail e }
         }
@@ -92,7 +106,7 @@ pub fn call_function_fast(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Va
         vm.envs[env.to_u64()].vars.clear()
     } else {
         env = vm.envs.len().to_u32()
-        let ncap = nargs.to_u64() + vm.funcs[fid.to_u64()].fast_locals.len() + 2
+        let ncap = nparams.to_u64() + vm.funcs[fid.to_u64()].fast_locals.len() + 2
         vm.envs.push(EnvObj {
             vars: Vec.with_capacity(ncap),
             parent: NO_ENV,
@@ -106,6 +120,16 @@ pub fn call_function_fast(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Va
     if nargs >= 1 { let sym = vm.funcs[fid.to_u64()].params[0].name; vm.envs[env.to_u64()].vars.push((sym, a0)) }
     if nargs >= 2 { let sym = vm.funcs[fid.to_u64()].params[1].name; vm.envs[env.to_u64()].vars.push((sym, a1)) }
     if nargs >= 3 { let sym = vm.funcs[fid.to_u64()].params[2].name; vm.envs[env.to_u64()].vars.push((sym, a2)) }
+    if nargs >= 4 { let sym = vm.funcs[fid.to_u64()].params[3].name; vm.envs[env.to_u64()].vars.push((sym, a3)) }
+    if nparams > nargs {
+        let pi = nargs
+        while pi < nparams {
+            let sym = vm.funcs[fid.to_u64()].params[pi.to_u64()].name
+            let dv = vm.funcs[fid.to_u64()].defaults[pi.to_u64()]
+            vm.envs[env.to_u64()].vars.push((sym, dv))
+            pi += 1
+        }
+    }
     let nlocals = vm.funcs[fid.to_u64()].fast_locals.len()
     for i in 0..nlocals {
         let sym = vm.funcs[fid.to_u64()].fast_locals[i]
@@ -164,16 +188,23 @@ pub fn call_function_fast(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Va
     }
 }
 
+@inline
 pub fn call_func0(prog: Program, mut vm: Vm, fid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
-    call_function_fast(prog, mut vm, fid, .None, .None, .None, 0)?
+    call_function_fast(prog, mut vm, fid, .None, .None, .None, .None, 0)?
 }
 
+@inline
 pub fn call_func1(prog: Program, mut vm: Vm, fid: u32, a0: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
-    call_function_fast(prog, mut vm, fid, a0, .None, .None, 1)?
+    call_function_fast(prog, mut vm, fid, a0, .None, .None, .None, 1)?
 }
 
+@inline
 pub fn call_func2(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
-    call_function_fast(prog, mut vm, fid, a0, a1, .None, 2)?
+    call_function_fast(prog, mut vm, fid, a0, a1, .None, .None, 2)?
+}
+
+pub fn call_func3(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value, a2: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    call_function_fast(prog, mut vm, fid, a0, a1, a2, .None, 3)?
 }
 
 pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {

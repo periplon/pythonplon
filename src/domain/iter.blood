@@ -160,14 +160,19 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> need
         }
         .Str(sid) => {
             let pos = vm.iters[iid.to_u64()].pos
-            let s = str_content(vm, sid)
-            if pos >= s.len() {
+            let slen = vm.strings[sid.to_u64()].len()
+            if pos >= slen {
                 vm.iters[iid.to_u64()].done = true
                 .None
             } else {
-                let w = utf8_width_at(s, pos)
-                let piece: view str = s[pos..pos + w]
-                let ch = new_str(mut vm, piece.to_owned())
+                let w = utf8_width_at(vm.strings[sid.to_u64()], pos)
+                let ch: Value = if w == 1 && vm.strings[sid.to_u64()].byte(pos) < 128 {
+                    char_str_value(mut vm, vm.strings[sid.to_u64()].byte(pos).to_u32())
+                } else {
+                    let piece: view str = vm.strings[sid.to_u64()][pos..pos + w]
+                    let owned = piece.to_owned()
+                    new_str_owned(mut vm, owned)
+                }
                 vm.iters[iid.to_u64()].pos = pos + w
                 .Some(ch)
             }

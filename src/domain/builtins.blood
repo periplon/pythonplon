@@ -64,6 +64,11 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .ThreadYield => host_thread_yield(prog, mut vm, args, kwargs)?,
         .ThreadIdent => host_thread_ident(prog, mut vm, args, kwargs)?,
         .ParallelCall => host_parallel_call(prog, mut vm, args, kwargs)?,
+        .ReFast => builtin_re_fast(prog, mut vm, args, kwargs)?,
+        .ReGroups => builtin_re_groups(prog, mut vm, args, kwargs)?,
+        .CsvRow => builtin_csv_row(prog, mut vm, args, kwargs)?,
+        .CsvParse => builtin_csv_parse(prog, mut vm, args, kwargs)?,
+        .CsvWrite => builtin_csv_write(prog, mut vm, args, kwargs)?,
         .Len => {
             no_kwargs("len", kwargs)?
             need_count("len", args, 1, 1)?
@@ -549,7 +554,7 @@ fn builtin_sorted(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
 
 /// Stable sort helper shared by `sorted` and `list.sort`; reuses the input
 /// buffer instead of allocating a parallel output vector.
-pub fn sort_sequence(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> Vec<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+pub fn sort_sequence(prog: Program, mut vm: Vm, mut items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     let use_key = key_v is .Some(kv) && !(kv is .None)
     if !use_key {
         let mut_all_int = true
@@ -572,14 +577,15 @@ pub fn sort_sequence(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: O
             } else {
                 for n in nums { items.push(.Int(n)) }
             }
-            return items
+            return ()
         }
         items.sort_by({ a, b => {
             let base = py_order(prog, mut vm, a, b, "<")?
+            if base == 0 { return .Equal }
             let lt = if reverse { base > 0 } else { base < 0 }
             if lt { .Less } else { .Greater }
         } })?
-        return items
+        return ()
     }
     let pairs: Vec<(Value, Value)> = Vec.with_capacity(items.len())
     for x in items {
@@ -588,17 +594,18 @@ pub fn sort_sequence(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: O
     }
     pairs.sort_by({ a, b => {
         let base = py_order(prog, mut vm, a.0, b.0, "<")?
+        if base == 0 { return .Equal }
         let lt = if reverse { base > 0 } else { base < 0 }
         if lt { .Less } else { .Greater }
     } })?
     items.clear()
     for pair in pairs { items.push(pair.1) }
-    items
+    ()
 }
 
 pub fn sort_values(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
-    let out = sort_sequence(prog, mut vm, move items, key_v, reverse)?
-    new_list(mut vm, move out)
+    sort_sequence(prog, mut vm, mut items, key_v, reverse)?
+    new_list(mut vm, move items)
 }
 
 fn builtin_reversed(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
@@ -833,7 +840,7 @@ fn builtin_type_new(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     for pair in attrs.clone() {
         if pair.1 is .Func(fid) { vm.funcs[fid.to_u64()].owner_class = cid }
     }
-    vm.classes.push(ClassObj { name: nm, bases: bases.clone(), attrs: attrs.clone(), builtin: false, doc: mut_doc, metaclass: meta_cid, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false, slot0: std.u32.MAX, slot1: std.u32.MAX, inst_chunk: std.u32.MAX })
+    vm.classes.push(ClassObj { name: nm, bases: bases.clone(), attrs: attrs.clone(), builtin: false, doc: mut_doc, metaclass: meta_cid, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false, slot0: std.u32.MAX, slot1: std.u32.MAX, slot2: std.u32.MAX, slot3: std.u32.MAX, inst_chunk: std.u32.MAX })
     // __set_name__ hooks
     for pair in attrs {
         if pair.1 is .Instance(did) {
@@ -900,7 +907,7 @@ fn builtin_type(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, V
             }
         }
         let cid = vm.classes.len().to_u32()
-        vm.classes.push(ClassObj { name: nm, bases, attrs, builtin: false, doc: Option.None, metaclass: CLS_TYPE, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false, slot0: std.u32.MAX, slot1: std.u32.MAX, inst_chunk: std.u32.MAX })
+        vm.classes.push(ClassObj { name: nm, bases, attrs, builtin: false, doc: Option.None, metaclass: CLS_TYPE, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false, slot0: std.u32.MAX, slot1: std.u32.MAX, slot2: std.u32.MAX, slot3: std.u32.MAX, inst_chunk: std.u32.MAX })
         return .Class(cid)
     }
     fail make_err(CLS_TYPE_ERROR, "type() takes 1 or 3 arguments")

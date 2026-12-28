@@ -395,6 +395,11 @@ pub enum BuiltinId {
     MathUlp
     MathErf
     MathErfc
+    ReFast
+    ReGroups
+    CsvRow
+    CsvParse
+    CsvWrite
     SysExit
 }
 

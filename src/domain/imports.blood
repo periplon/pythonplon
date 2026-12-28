@@ -13,16 +13,35 @@ fn str_of(prog: Program, id: u32) -> str {
     prog.str_pool.get_cloned(id.to_u64()) ?? ""
 }
 
-fn collect_block(prog: Program, block: Block, mut out: Vec<ImportRef>) {
+fn is_main_guard(prog: Program, cond: u32) -> bool {
+    if prog.exprs[cond.to_u64()].kind is .Compare { left, ops, comparators } {
+        if ops.len() == 1 && comparators.len() == 1 {
+            let is_eq = ops[0] is .Eq
+            if is_eq && prog.exprs[left.to_u64()].kind is .Name(nm) {
+                if nm.to_u64() < prog.symbols.len() && prog.symbols[nm.to_u64()] == "__name__" {
+                    let rhs = comparators[0]
+                    if prog.exprs[rhs.to_u64()].kind is .Const(cid) {
+                        if prog.consts[cid.to_u64()] is .Str(sid) {
+                            return str_of(prog, sid) == "__main__"
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn collect_block(prog: Program, block: Block, mut out: Vec<ImportRef>, skip_main: bool, skip_funcs: bool) {
     let i: u64 = 0
     while i < block.len.to_u64() {
         let sid = prog.blocks[block.start.to_u64() + i]
-        collect_stmt(prog, sid, mut out)
+        collect_stmt(prog, sid, mut out, skip_main, skip_funcs)
         i += 1
     }
 }
 
-fn collect_stmt(prog: Program, sid: u32, mut out: Vec<ImportRef>) {
+fn collect_stmt(prog: Program, sid: u32, mut out: Vec<ImportRef>, skip_main: bool, skip_funcs: bool) {
     match prog.stmts[sid.to_u64()].kind {
         .Import { names } => {
             for alias in names {
@@ -39,39 +58,56 @@ fn collect_stmt(prog: Program, sid: u32, mut out: Vec<ImportRef>) {
             }
             out.push(ImportRef { name: nm, level, is_from: true, from_names: fns })
         }
-        .If { body, orelse, .. } => {
-            collect_block(prog, body, mut out)
-            collect_block(prog, orelse, mut out)
+        .If { cond, body, orelse } => {
+            if !(skip_main && is_main_guard(prog, cond)) {
+                collect_block(prog, body, mut out, skip_main, skip_funcs)
+                collect_block(prog, orelse, mut out, skip_main, skip_funcs)
+            }
         }
         .While { body, orelse, .. } => {
-            collect_block(prog, body, mut out)
-            collect_block(prog, orelse, mut out)
+            collect_block(prog, body, mut out, skip_main, skip_funcs)
+            collect_block(prog, orelse, mut out, skip_main, skip_funcs)
         }
         .For { body, orelse, .. } => {
-            collect_block(prog, body, mut out)
-            collect_block(prog, orelse, mut out)
+            collect_block(prog, body, mut out, skip_main, skip_funcs)
+            collect_block(prog, orelse, mut out, skip_main, skip_funcs)
         }
         .AsyncFor { body, orelse, .. } => {
-            collect_block(prog, body, mut out)
-            collect_block(prog, orelse, mut out)
+            collect_block(prog, body, mut out, skip_main, skip_funcs)
+            collect_block(prog, orelse, mut out, skip_main, skip_funcs)
         }
         .Try { body, handler_blocks, orelse, finalbody, .. } => {
-            collect_block(prog, body, mut out)
-            for hb in handler_blocks { collect_block(prog, hb, mut out) }
-            collect_block(prog, orelse, mut out)
-            collect_block(prog, finalbody, mut out)
+            collect_block(prog, body, mut out, skip_main, skip_funcs)
+            for hb in handler_blocks { collect_block(prog, hb, mut out, skip_main, skip_funcs) }
+            collect_block(prog, orelse, mut out, skip_main, skip_funcs)
+            collect_block(prog, finalbody, mut out, skip_main, skip_funcs)
         }
-        .With { body, .. } => collect_block(prog, body, mut out),
-        .AsyncWith { body, .. } => collect_block(prog, body, mut out),
-        .FuncDef { body, .. } => collect_block(prog, body, mut out),
-        .ClassDef { body, .. } => collect_block(prog, body, mut out),
+        .With { body, .. } => collect_block(prog, body, mut out, skip_main, skip_funcs),
+        .AsyncWith { body, .. } => collect_block(prog, body, mut out, skip_main, skip_funcs),
+        .FuncDef { name, body, .. } => {
+            let is_getattr = name.to_u64() < prog.symbols.len() && prog.symbols[name.to_u64()] == "__getattr__"
+            if !skip_funcs || is_getattr { collect_block(prog, body, mut out, skip_main, skip_funcs) }
+        },
+        .ClassDef { body, .. } => collect_block(prog, body, mut out, skip_main, skip_funcs),
         _ => {}
     }
 }
 
 pub fn collect_imports(prog: Program, block: Block) -> Vec<ImportRef> {
     let out: Vec<ImportRef> = Vec.new()
-    collect_block(prog, block, mut out)
+    collect_block(prog, block, mut out, false, false)
+    out
+}
+
+pub fn collect_imports_module(prog: Program, block: Block) -> Vec<ImportRef> {
+    let out: Vec<ImportRef> = Vec.new()
+    collect_block(prog, block, mut out, true, true)
+    out
+}
+
+pub fn collect_imports_local(prog: Program, block: Block) -> Vec<ImportRef> {
+    let out: Vec<ImportRef> = Vec.new()
+    collect_block(prog, block, mut out, true, false)
     out
 }
 
@@ -100,14 +136,55 @@ pub fn find_shim_module(name: str) -> Option<(bool, str)> {
     .None
 }
 
-pub fn shim_has_dynamic(src: str) -> bool {
-    if src.contains("__import__") { return true }
-    if src.contains("importlib") { return true }
-    if src.contains("import_module") { return true }
-    if src.contains("exec(") { return true }
-    if src.contains("eval(") { return true }
-    if src.contains("compile(") { return true }
+fn ident_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn has_call_token(src: str, name: str) -> bool {
+    let slen = str_char_len(src)
+    let nlen = name.len()
+    if slen <= nlen { return false }
+    let i: u64 = 0
+    while i + nlen < slen {
+        if src.byte(i) == name.byte(0) {
+            let ok = true
+            let j: u64 = 1
+            while j < nlen {
+                if src.byte(i + j) != name.byte(j) { ok = false }
+                j += 1
+            }
+            if ok && src.byte(i + nlen) == 40 {
+                let prev_ok = if i == 0 { true } else {
+                    let pb = src.byte(i - 1)
+                    !(ident_byte(pb) || pb == 46)
+                }
+                let def_ok = if !prev_ok { false } else if i >= 4 {
+                    !(src.byte(i - 4) == 100 && src.byte(i - 3) == 101 && src.byte(i - 2) == 102 && src.byte(i - 1) == 32)
+                } else { true }
+                if prev_ok && def_ok { return true }
+            }
+        }
+        i += 1
+    }
     false
+}
+
+fn has_dynamic_import_token(src: str) -> bool {
+    if has_call_token(src, "__import__") { return true }
+    if has_call_token(src, "import_module") { return true }
+    src.contains("importlib")
+}
+
+pub fn shim_has_dynamic(src: str) -> bool {
+    if has_dynamic_import_token(src) { return true }
+    if has_call_token(src, "exec") { return true }
+    if has_call_token(src, "eval") { return true }
+    if has_call_token(src, "compile") { return true }
+    false
+}
+
+pub fn module_has_dynamic_import(src: str) -> bool {
+    has_dynamic_import_token(src)
 }
 
 pub fn has_any_import(prog: Program, block: Block) -> bool {

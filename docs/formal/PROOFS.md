@@ -548,3 +548,49 @@ remains future work.
   empty outcome without constructing a VM (no observable Python state exists, so no globals,
   output, imports or errors can differ); any other body or non-empty bindings take the full
   interpreter path.
+
+## Addendum: realistic-workload fast paths (I25)
+
+- **I25 — Workload fast paths preserve fallback semantics.**
+  (a) **Loader**: `shim_has_dynamic` only matches identifier-boundary calls to builtins
+  `__import__`/`import_module`/`exec`/`eval`/`compile` (not `.compile(` or `def compile`), so
+  ordinary `re.compile` use does not force all shims to load; `module_has_dynamic_import` is the
+  narrower `__import__`/`import_module`/`importlib` test used while loading module sources. During
+  AOT import collection, user program bodies and local/non-last-root modules recurse into function
+  bodies (preserving lazy imports in user code); stdlib roots skip function-local imports except a
+  module-level `__getattr__` (PEP 562, required for `concurrent.futures` lazy executors), and
+  non-`__main__` modules skip `if __name__ == "__main__"` bodies because the guard is false at
+  import time. These are purely AOT dependency choices; runtime import resolution still requires
+  the module to be registered.
+  (b) **Fast calls with defaults**: `call_function_fast` uses the fast path when `fast_ok` holds,
+  `nargs <= nparams`, and every omitted parameter has `default != NO_ID`; it binds defaults from
+  `FuncObj.defaults` into the new env. Any missing required parameter, keyword/vararg function or
+  arity mismatch still goes through `call_function_in_prog`, preserving errors and binding order.
+  Frame recycling (`frame_safe`) is unchanged.
+  (c) **Native regex**: `_fast_compile` validates that the parsed pattern is a `seq` of supported
+  token kinds (`lit`, `altcap`, `gstart`/`gend`, `cls`, `rep`, anchors) and returns `None`
+  otherwise; `__pythonplon_re_fast` reimplements the token semantics and returns the same span list
+  or `None`. `Pattern.match` only takes it for non-bytes ASCII text, and falls back to the
+  Python backtracking engine otherwise. `__pythonplon_re_groups` is used only for `default is None`
+  and non-bytes matches; bytes/default/multi-group cases keep the Python loop. `Match` stores one
+  `_data` tuple; properties expose the same `re/string/pos/endpos/_spans/_text/_as_bytes` values
+  and mutating state is not supported by the API.
+  (d) **CSV/StringIO**: the native writer path is chosen only for the standard fast dialect
+  (`delimiter=","`, `quotechar='"'`, `QUOTE_MINIMAL`, no escapechar, `doublequote=True`), and
+  returns `None` (falling back to the Python writer) for unsupported row item types or non-open/
+  non-StringIO targets; native append requires `pos == len(_buf)+_chunk_len` and a default newline
+  so the chunked StringIO model is unchanged. The native reader path is used only when the text
+  has no quotechar/escapechar and quoting is not `QUOTE_ALL`; otherwise the Python parser runs.
+  Blank-line rows are `[]` in both paths (CPython semantics). StringIO attribute reordering only
+  changes inline slot assignment; `write` fast branch preserves closed check, type check, newline
+  translation, position semantics and return length.
+  (e) **Percent formatting**: `percent_fast_simple` is used only for tuple arguments and a format
+  string whose specifications are exactly `%%`, `%s`, `%d` with no flags/width/precision and
+  supported scalar values (`str/int/bool/float/None` for `%s`, `int/bool` for `%d`) and exact
+  argument count; otherwise the original formatter runs unchanged (preserving widths, errors,
+  mappings and custom conversions).
+  (f) **Evidence**: conformance was expanded with CSV writer types/escaping/dialects, unquoted and
+  CRLF/blank-line reading, `QUOTE_NONNUMERIC`, StringIO branch writes/seek/closed error, regex fast
+  groups/defaults/bytes fallback, and percent fast/fallback checks; final gates are 39/39 oracle
+  files (~2571 checks), 15/15 CPython files (88 tests), 55/55 Blood tests, and byte-identical
+  realistic workload outputs.
