@@ -105,7 +105,7 @@ rules and key decisions.
 Requires Blood 0.0.25 (or compatible) and Clang 16+.
 
 ```sh
-blood test                      # Blood unit tests (54 tests across lexer/parser/embedding/demo)
+blood test                      # Blood unit tests (53 tests across lexer/parser/embedding/demo)
 blood check                     # type/ownership/failure checking
 blood lint                      # 0 errors
 blood build pythonplon.cli.main -o ./pythonplon

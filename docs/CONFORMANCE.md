@@ -429,5 +429,5 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   3.9.6, including `t3_stdlib_os_io_re.py` (92 checks covering os.path, VFS file open/read/write/
   append/r+/rename/remove, os.environ, io.StringIO/BytesIO/TextIOWrapper, 20+ regex behaviors,
   and `json`/`textwrap` integration).
-- Blood unit tests: **54 / 54** pass (including an embedded os/io/re + VFS test).
+- Blood unit tests: **53 / 53** pass (including an embedded os/io/re + VFS test).
 - Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.
