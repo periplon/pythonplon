@@ -71,6 +71,7 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
     let nsyms = dp.symbols.len()
     let env = new_env(mut vm, NO_ENV, .Module)
     let call_env = vm.cur_env
+    if call_env == NO_ENV { call_env = 0 }
     for i in 0..nsyms {
         let nm = dp.symbols[i].clone()
         let mut_val: Option<Value> = .None
@@ -124,6 +125,11 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
                 let nm = sym_name(vm, pair.0)
                 let k = new_str(mut vm, nm)
                 dict_set(dp, mut vm, target, k, pair.1)?
+            }
+        } else if call_env != NO_ENV && vm.envs[call_env.to_u64()].kind is .Module {
+            let evars = vm.envs[env.to_u64()].vars.clone()
+            for pair in evars {
+                env_define(mut vm, call_env, pair.0, pair.1)
             }
         }
     }

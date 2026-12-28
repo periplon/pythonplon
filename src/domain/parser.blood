@@ -608,14 +608,14 @@ fn parse_simple_stmt(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     }
     if k2 == .Colon {
         advance(mut p)
-        let _ann = parse_test(mut prog, mut p)?
+        let annx = parse_test(mut prog, mut p)?
         let value = if cur_kind(p) == .Assign {
             advance(mut p)
             parse_star_expr_list(mut prog, mut p)?
         } else {
             NO_ID
         }
-        return add_stmt(mut prog, move StmtKind.AnnAssign { target: lhs, value }, line)
+        return add_stmt(mut prog, move StmtKind.AnnAssign { target: lhs, ann: annx, value }, line)
     }
     if is_augassign(k2) {
         let is_valid = match prog.exprs[lhs.to_u64()].kind {
@@ -1634,10 +1634,8 @@ fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32) 
                 let spec: u32 = NO_ID
                 if has_spec {
                     let spec_text = slice_owned(raw_text, spec_pos + 1, j)
-                    if spec_text.contains("{") || spec_text.contains("}") {
-                        fail syntax("nested replacement fields in format specifier are not supported", line)
-                    }
-                    spec = pool_str(mut prog, spec_text)
+                    let spec_parts = parse_fstring_parts(mut prog, spec_text, 0, line)?
+                    spec = add_expr(mut prog, ExprKind.FStr(spec_parts), line)
                     if has_conv && conv_pos < spec_pos {
                         expr_end = conv_pos
                         conv = raw_text.byte(conv_pos + 1)

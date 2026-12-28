@@ -48,6 +48,7 @@ pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value needs { std.sys.Fs 
         }
         .Instance(_) => {
             if bytearray_id(vm, v) is .Some(bid) { return new_iter(mut vm, .Bytes(bid)) }
+            if memoryview_id(vm, v) is .Some(bid) { return new_iter(mut vm, .Bytes(bid)) }
             if frozenset_id(vm, v) is .Some(fsid) {
                 let it = new_iter(mut vm, .Set(fsid))
                 if it is .Iter(iid) { vm.iters[iid.to_u64()].a = vm.sets[fsid.to_u64()].len().to_i64() }
@@ -66,11 +67,15 @@ pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value needs { std.sys.Fs 
             if get_dunder(mut vm, v, "__iter__") is .Some(m) {
                 let it = call_value(prog, mut vm, m, [], [])?
                 if is_iterator_value(it) { return it }
+                if it is .Gen(_) { return py_iter(prog, mut vm, it)? }
                 // Some protocols return an object with __next__; wrap it.
                 return new_iter(mut vm, .UserObj { obj: it })
             }
             if get_dunder(mut vm, v, "__getitem__") is .Some(_) {
                 return new_iter(mut vm, .UserObj { obj: v })
+            }
+            if inst_base_value(vm, v) is .Some(bv) {
+                return py_iter(prog, mut vm, bv)?
             }
             fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, v)}' object is not iterable")
         }

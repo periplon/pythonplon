@@ -22,7 +22,7 @@ fn exec_block(prog: Program, mut vm: Vm, env: u32, block: Block) -> Flow needs {
             e => {
                 if e.line == 0 {
                     let ln = prog.stmts[sid.to_u64()].line
-                    let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: ln, has_obj: e.has_obj, obj: e.obj }
+                    let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: ln, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
                     fail owned
                 }
                 fail e
@@ -60,7 +60,26 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs { std.
             aug_assign(prog, mut vm, env, target, op, value)?
             .Normal
         }
-        .AnnAssign { target, value } => {
+        .AnnAssign { target, ann, value } => {
+            if vm.envs[env.to_u64()].kind is .Class || vm.envs[env.to_u64()].kind is .Module {
+                let av = eval_expr(prog, mut vm, env, ann)?
+                if prog.exprs[target.to_u64()].kind is .Name(nsym) {
+                    let ann_sym = vm_intern(mut vm, "__annotations__")
+                    let mut_dict = false
+                    let mut_did: u32 = 0
+                    for pair in vm.envs[env.to_u64()].vars.clone() {
+                        if pair.0 == ann_sym && pair.1 is .Dict(d0) { mut_dict = true; mut_did = d0 }
+                    }
+                    if !mut_dict {
+                        let d = new_dict_empty(mut vm)
+                        if d is .Dict(d1) { mut_did = d1; mut_dict = true }
+                        env_define(mut vm, env, ann_sym, d)
+                    }
+                    let nm = sym_name(vm, nsym)
+                    let key = new_str(mut vm, nm)
+                    dict_set(prog, mut vm, mut_did, key, av)?
+                }
+            }
             if value != NO_ID {
                 let v = eval_expr(prog, mut vm, env, value)?
                 assign_target(prog, mut vm, env, target, v)?
@@ -368,9 +387,29 @@ fn mro_strict_check(vm: Vm, cls: u32, bases_desc: str) -> () fails { PyErr } {
 fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u32>, keywords: Vec<CallArg>, body: Block, decorators: Vec<u32>) -> () needs { std.sys.Fs } fails { PyErr } {
     let bases: Vec<u32> = Vec.new()
     let bases_desc: str = ""
+    let raw_base_vals: Vec<Value> = Vec.new()
     for be in bases_e {
         let bv = eval_expr(prog, mut vm, env, be)?
+        raw_base_vals.push(bv)
+    }
+    let raw_bases_tuple = new_tuple(mut vm, raw_base_vals.clone())
+    let mut_used_mro = false
+    for bv in raw_base_vals {
+        let mut_resolved: Vec<u32> = Vec.new()
         if bv is .Class(bid) {
+            mut_resolved.push(bid)
+        } else if bv is .Instance(_) && get_dunder(mut vm, bv, "__mro_entries__") is .Some(m) {
+            mut_used_mro = true
+            let entries_v = call_value(prog, mut vm, m, [raw_bases_tuple.clone()], Vec.new())?
+            let entries = collect_iter(prog, mut vm, entries_v)?
+            for ev in entries {
+                if ev is .Class(eid) { mut_resolved.push(eid) }
+            }
+            if mut_resolved.len() == 0 { continue }
+        } else {
+            fail make_err(CLS_TYPE_ERROR, "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases")
+        }
+        for bid in mut_resolved {
             for i in 0..bases.len() {
                 if bases[i] == bid {
                     let dup = class_name(vm, bid)
@@ -381,8 +420,6 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
             if bases.len() > 0 { bases_desc.push(", ") }
             bases_desc.push(bn)
             bases.push(bid)
-        } else {
-            fail make_err(CLS_TYPE_ERROR, "metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases")
         }
     }
     let raw_bases = bases.clone()
@@ -434,6 +471,10 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
         fail make_err(CLS_SYNTAX_ERROR, "'return' outside function")
     }
     let attrs = vm.envs[cenv.to_u64()].vars.clone()
+    let orig_sym = vm_intern(mut vm, "__orig_bases__")
+    if mut_used_mro {
+        vars_set_pub(mut attrs, orig_sym, raw_bases_tuple)
+    }
     let cname = sym_name(vm, name)
     if mut_meta != CLS_TYPE {
         let name_val = new_str(mut vm, cname)
@@ -569,7 +610,7 @@ fn exec_try_inner(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Ve
     } catch {
         e => {
             caught = true
-            let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj }
+            let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
             handle_except(prog, mut vm, env, move owned, handlers, handler_blocks)?
         }
     }
@@ -662,7 +703,7 @@ fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64
                 .None => fail e
             }
             let ecls = e.cls
-            let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj }
+            let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
             let inst = materialize_err(mut vm, owned)
             let args: Vec<Value> = [.Class(ecls), inst, .None]
             let sup = call_value(prog, mut vm, exitm, move args, Vec.new())?
@@ -729,7 +770,7 @@ fn exec_async_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, id
                 .None => fail e
             }
             let ecls = e.cls
-            let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj }
+            let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
             let inst = materialize_err(mut vm, owned)
             let args: Vec<Value> = [.Class(ecls), inst, .None]
             let raw = call_value(prog, mut vm, exitm, move args, Vec.new())?
@@ -1004,15 +1045,51 @@ fn inplace_dunder_name(op: BinOp) -> str {
     }
 }
 
+@derive(Copy)
+pub struct AugTarget {
+    kind: u32
+    base: Value
+    key: Value
+    name: u32
+}
+
+fn load_aug_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> (Value, AugTarget) needs { std.sys.Fs } fails { PyErr } {
+    match prog.exprs[target.to_u64()].kind {
+        .Name(sym) => {
+            let v = load_target(prog, mut vm, env, target)?
+            (v, AugTarget { kind: 0, base: .None, key: .None, name: sym })
+        }
+        .Attr { obj, name } => {
+            let o = eval_expr(prog, mut vm, env, obj)?
+            let v = get_attr(prog, mut vm, o, name)?
+            (v, AugTarget { kind: 1, base: o, key: .None, name })
+        }
+        .Subscript { obj, index } => {
+            let o = eval_expr(prog, mut vm, env, obj)?
+            let k = eval_expr(prog, mut vm, env, index)?
+            let v = subscript_get(prog, mut vm, o, k)?
+            (v, AugTarget { kind: 2, base: o, key: k, name: 0 })
+        }
+        _ => fail make_err(CLS_SYNTAX_ERROR, "cannot assign to expression"),
+    }
+}
+
+fn store_aug_target(prog: Program, mut vm: Vm, env: u32, t: AugTarget, val: Value) -> () needs { std.sys.Fs } fails { PyErr } {
+    if t.kind == 0 { return env_set(mut vm, env, t.name, val)? }
+    if t.kind == 1 { return set_attr(prog, mut vm, t.base, t.name, val)? }
+    if t.kind == 2 { return subscript_set(prog, mut vm, t.base, t.key, val)? }
+    fail make_err(CLS_SYNTAX_ERROR, "cannot assign to expression")
+}
+
 fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value_e: u32) -> () needs { std.sys.Fs } fails { PyErr } {
-    let cur = load_target(prog, mut vm, env, target)?
+    let (cur, cache) = load_aug_target(prog, mut vm, env, target)?
     let rhs = eval_expr(prog, mut vm, env, value_e)?
     if cur is .Instance(_) && frozenset_id(vm, cur) is .None {
         let iname = inplace_dunder_name(op)
         if get_dunder(mut vm, cur, iname) is .Some(m) {
             let r = call_value(prog, mut vm, m, [rhs], Vec.new())?
             if !(r is .NotImplemented) {
-                assign_target(prog, mut vm, env, target, r)?
+                store_aug_target(prog, mut vm, env, cache, r)?
                 return
             }
         }
@@ -1022,7 +1099,7 @@ fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value
         if op is .Add && byteslike_id(vm, rhs) is .Some(rid) {
             let raw = vm.bytes_objs.get_cloned(rid.to_u64()) ?? Vec.new()
             for c in raw { vm.bytes_objs[bid.to_u64()].push_byte(c) }
-            assign_target(prog, mut vm, env, target, cur)?
+            store_aug_target(prog, mut vm, env, cache, cur)?
             return
         }
         if op is .Mul && is_intlike(rhs) {
@@ -1033,7 +1110,7 @@ fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value
                 for _ in 0..n.to_u64() { for c in snap { out.push_byte(c) } }
             }
             vm.bytes_objs[bid.to_u64()] = out
-            assign_target(prog, mut vm, env, target, cur)?
+            store_aug_target(prog, mut vm, env, cache, cur)?
             return
         }
     }
@@ -1043,12 +1120,11 @@ fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value
             let snapshot = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
             let same = rhs is .List(rid) && rid == lid
             if same {
-                // a += a duplicates the original snapshot
                 for x in snapshot { vm.lists[lid.to_u64()].push(x) }
             } else {
                 for x in extra { vm.lists[lid.to_u64()].push(x) }
             }
-            assign_target(prog, mut vm, env, target, cur)?
+            store_aug_target(prog, mut vm, env, cache, cur)?
             return
         }
         if op is .Mul && is_intlike(rhs) {
@@ -1061,7 +1137,7 @@ fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value
                 }
             }
             vm.lists[lid.to_u64()] = out
-            assign_target(prog, mut vm, env, target, cur)?
+            store_aug_target(prog, mut vm, env, cache, cur)?
             return
         }
     }
@@ -1070,22 +1146,22 @@ fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value
         if newv is .Set(nsid) {
             let items = vm.sets.get_cloned(nsid.to_u64()) ?? Vec.new()
             vm.sets[sid.to_u64()] = items
-            assign_target(prog, mut vm, env, target, cur)?
+            store_aug_target(prog, mut vm, env, cache, cur)?
             return
         }
-        assign_target(prog, mut vm, env, target, newv)?
+        store_aug_target(prog, mut vm, env, cache, newv)?
         return
     }
     if cur is .Dict(did) && op is .BitOr {
         if rhs is .Dict(rid) {
             let entries = vm.dicts.get_cloned(rid.to_u64()) ?? Vec.new()
             for pair in entries { dict_set(prog, mut vm, did, pair.0, pair.1)? }
-            assign_target(prog, mut vm, env, target, cur)?
+            store_aug_target(prog, mut vm, env, cache, cur)?
             return
         }
     }
     let newv = bin_op(prog, mut vm, op, cur, rhs)?
-    assign_target(prog, mut vm, env, target, newv)?
+    store_aug_target(prog, mut vm, env, cache, newv)?
 }
 
 // ---- expressions ---------------------------------------------------------
@@ -1565,7 +1641,8 @@ fn eval_fstring(prog: Program, mut vm: Vm, env: u32, parts: Vec<FPart>) -> Value
                     v
                 }
                 let piece: str = if spec != NO_ID {
-                    let sp = prog.str_pool.get_cloned(spec.to_u64()) ?? ""
+                    let spv = eval_expr(prog, mut vm, env, spec)?
+                    let sp = match spv { .Str(sid) => str_content(vm, sid), _ => py_str(prog, mut vm, spv)? }
                     format_value(prog, mut vm, converted, sp)?
                 } else {
                     py_str(prog, mut vm, converted)?

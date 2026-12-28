@@ -33,6 +33,7 @@ fn set_membership(prog: Program, mut vm: Vm, other: Value, x: Value) -> bool nee
 }
 
 pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    if b is .IntFromBytes { return int_from_bytes_impl(prog, mut vm, args, kwargs)? }
     if b is .DictFromkeys {
         need_count("fromkeys", args, 1, 2)?
         let d = new_dict_empty(mut vm)
@@ -301,15 +302,15 @@ pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value
         return Value.None
     }
     need_self(args, "method")?
-    let recv = args[0]
+    let recv = inst_base_value(vm, args[0]) ?? args[0]
     match recv {
         .List(lid) => list_method(prog, mut vm, b, lid, args, kwargs)?,
         .Tuple(tid) => tuple_method(prog, mut vm, b, tid, args)?,
         .Dict(did) => dict_method(prog, mut vm, b, did, args, kwargs)?,
         .Set(sid) => set_method(prog, mut vm, b, sid, args, kwargs)?,
         .Instance(fid) if vm.instances[fid.to_u64()].class == CLS_FROZENSET => set_method(prog, mut vm, b, 0, args, kwargs)?,
-        .Int(_) | .Bool(_) => int_method(b, recv)?,
-        .Big(_) => big_method(mut vm, b, recv)?,
+        .Int(_) | .Bool(_) => int_method(prog, mut vm, b, recv, args, kwargs)?,
+        .Big(_) => big_method(prog, mut vm, b, recv, args, kwargs)?,
         .Float(x) => {
             if b is .FloatHex { return new_str(mut vm, f64_hex(x)) }
             if b is .FloatAsIntegerRatio { return float_as_integer_ratio(mut vm, x)? }
@@ -694,8 +695,142 @@ fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<
     fail make_err(CLS_RUNTIME_ERROR, "set method not implemented")
 }
 
-fn int_method(b: BuiltinId, recv: Value) -> Value fails { PyErr } {
+fn int_from_bytes_impl(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    if args.len() < 1 || args.len() > 3 { fail make_err(CLS_TYPE_ERROR, "from_bytes() takes 1 to 3 arguments") }
+    let bid = match byteslike_id(vm, args[0]) {
+        .Some(id) => id,
+        .None => fail make_err(CLS_TYPE_ERROR, "from_bytes() argument must be bytes-like"),
+    }
+    let raw = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+    let bo_v = if args.len() >= 2 { args[1] } else { kw_lookup(vm, kwargs, "byteorder") ?? new_str(mut vm, "big") }
+    let bo = match bo_v { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "byteorder must be str") }
+    let little = if bo == "little" { true } else if bo == "big" { false } else { fail make_err(CLS_VALUE_ERROR, "byteorder must be either 'little' or 'big'") }
+    let signed = if args.len() >= 3 { truthy(prog, mut vm, args[2])? }
+        else if kw_lookup(vm, kwargs, "signed") is .Some(sv) { truthy(prog, mut vm, sv)? } else { false }
+    let mut_acc = big_zero()
+    if little {
+        let mut_i: i64 = raw.len().to_i64() - 1
+        while mut_i >= 0 {
+            mut_acc = big_add_small(big_mul_small(mut_acc, 256), raw[mut_i.to_u64()].to_u32())
+            mut_i -= 1
+        }
+    } else {
+        for i in 0..raw.len() {
+            mut_acc = big_add_small(big_mul_small(mut_acc, 256), raw[i].to_u32())
+        }
+    }
+    if signed && raw.len() > 0 {
+        let top = if little { raw[raw.len() - 1] } else { raw[0] }
+        if top >= 128 {
+            let pow2 = big_shl(big_one(), (raw.len() * 8).to_i64())
+            mut_acc = big_sub(mut_acc, pow2)
+        }
+    }
+    big_to_value(mut vm, mut_acc)
+}
+
+fn int_to_bytes_impl(mut vm: Vm, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    if args.len() < 3 { fail make_err(CLS_TYPE_ERROR, "to_bytes() takes length and byteorder") }
+    let len_i = py_index(vm, args[1])?
+    if len_i < 0 { fail make_err(CLS_VALUE_ERROR, "length argument must be non-negative") }
+    let length = len_i.to_u64()
+    let bo = match args[2] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "byteorder must be str") }
+    let little = if bo == "little" { true } else if bo == "big" { false } else { fail make_err(CLS_VALUE_ERROR, "byteorder must be either 'little' or 'big'") }
+    let signed = if args.len() >= 4 { truthy_dummy() } else { false }
+    let _ = signed
+    let mut_b = as_big(vm, recv) ?? big_zero()
+    let neg = mut_b.neg
+    let bits = length * 8
+    if signed {
+        // unreachable placeholder; signed parsed below
+    }
+    // signed parsed by caller helper; this branch handles unsigned
+    if neg { fail make_err(CLS_OVERFLOW_ERROR, "can't convert negative int to unsigned") }
+    let limit = big_shl(big_one(), bits.to_i64())
+    if big_cmp(mut_b, limit) >= 0 { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
+    let out: Vec<u8> = Vec.filled(length, 0)
+    let mut_i: u64 = 0
+    while mut_i < length {
+        let (q, r) = big_divmod(mut_b, big_from_u64(256, false))
+        let rv = big_fits_i64(r) ?? 0
+        let pos: u64 = if little { mut_i } else { length - 1 - mut_i }
+        out[pos] = rv.to_u8()
+        mut_b = q
+        mut_i += 1
+    }
+    new_bytes(mut vm, move out)
+}
+
+fn int_to_bytes_signed(mut vm: Vm, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    if args.len() < 3 { fail make_err(CLS_TYPE_ERROR, "to_bytes() takes length and byteorder") }
+    let len_i = py_index(vm, args[1])?
+    if len_i < 0 { fail make_err(CLS_VALUE_ERROR, "length argument must be non-negative") }
+    let length = len_i.to_u64()
+    let bo = match args[2] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "byteorder must be str") }
+    let little = if bo == "little" { true } else if bo == "big" { false } else { fail make_err(CLS_VALUE_ERROR, "byteorder must be either 'little' or 'big'") }
+    let signed = if args.len() >= 4 { (as_int(args[3]) ?? 0) != 0 } else { false }
+    let mut_b = as_big(vm, recv) ?? big_zero()
+    let neg = mut_b.neg
+    let mut_mag = if neg { big_neg(mut_b) } else { mut_b }
+    let bits = length * 8
+    let signed_arg = signed
+    if signed_arg {
+        let half = big_shl(big_one(), (if bits > 0 { bits - 1 } else { 0 }).to_i64())
+        if neg {
+            if big_cmp(mut_mag, half) > 0 { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
+            let full = big_shl(big_one(), bits.to_i64())
+            mut_mag = big_sub(full, mut_mag)
+        } else {
+            if big_cmp(mut_mag, half) >= 0 { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
+        }
+    } else {
+        if neg { fail make_err(CLS_OVERFLOW_ERROR, "can't convert negative int to unsigned") }
+        let limit = big_shl(big_one(), bits.to_i64())
+        if big_cmp(mut_mag, limit) >= 0 { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
+    }
+    let out: Vec<u8> = Vec.filled(length, 0)
+    let mut_i: u64 = 0
+    while mut_i < length {
+        let (q, r) = big_divmod(mut_mag, big_from_u64(256, false))
+        let rv = big_fits_i64(r) ?? 0
+        let pos: u64 = if little { mut_i } else { length - 1 - mut_i }
+        out[pos] = rv.to_u8()
+        mut_mag = q
+        mut_i += 1
+    }
+    new_bytes(mut vm, move out)
+}
+
+fn truthy_dummy() -> bool { false }
+
+fn int_to_bytes(prog: Program, mut vm: Vm, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let len_v: Value = if args.len() >= 2 { args[1] }
+        else if kw_lookup(vm, kwargs, "length") is .Some(lv) { lv }
+        else { fail make_err(CLS_TYPE_ERROR, "to_bytes() missing required argument 'length'") }
+    let bo_v: Value = if args.len() >= 3 { args[2] }
+        else if kw_lookup(vm, kwargs, "byteorder") is .Some(bv) { bv }
+        else { fail make_err(CLS_TYPE_ERROR, "to_bytes() missing required argument 'byteorder'") }
+    let mut_signed = false
+    if args.len() >= 4 { mut_signed = truthy(prog, mut vm, args[3])? }
+    else if kw_lookup(vm, kwargs, "signed") is .Some(sv) { mut_signed = truthy(prog, mut vm, sv)? }
+    let full: Vec<Value> = [recv, len_v, bo_v, if mut_signed { .Int(1) } else { .Int(0) }]
+    if mut_signed {
+        return int_to_bytes_signed(mut vm, recv, full, kwargs)?
+    }
+    int_to_bytes_impl(mut vm, recv, full, kwargs)?
+}
+
+fn int_method(prog: Program, mut vm: Vm, b: BuiltinId, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
     let n = as_int(recv) ?? 0
+    if b is .IntIndex { return .Int(n) }
+    if b is .IntAsIntegerRatio {
+        let pair: Vec<Value> = [.Int(n), .Int(1)]
+        return new_tuple(mut vm, move pair)
+    }
+    if b is .IntToBytes { return int_to_bytes(prog, mut vm, recv, args, kwargs)? }
+    if b is .IntFromBytes { return int_from_bytes_impl(prog, mut vm, args, kwargs)? }
     if b is .IntBitLength {
         let mag: u64 = if n < 0 { 0u64.wrapping_sub(n.to_u64()) } else { n.to_u64() }
         let bits: i64 = if mag == 0 { 0 } else { 64 - mag.leading_zeros().to_i64() }
@@ -714,12 +849,18 @@ fn int_method(b: BuiltinId, recv: Value) -> Value fails { PyErr } {
     fail make_err(CLS_RUNTIME_ERROR, "int method not implemented")
 }
 
-fn big_method(mut vm: Vm, b: BuiltinId, recv: Value) -> Value fails { PyErr } {
+fn big_method(prog: Program, mut vm: Vm, b: BuiltinId, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
     let bid = match recv {
         .Big(id) => id,
         _ => 0,
     }
     let bval = vm.bigs.get_cloned(bid.to_u64()) ?? big_zero()
+    if b is .IntIndex { return recv }
+    if b is .IntAsIntegerRatio {
+        let pair: Vec<Value> = [recv, .Int(1)]
+        return new_tuple(mut vm, move pair)
+    }
+    if b is .IntToBytes { return int_to_bytes(prog, mut vm, recv, args, kwargs)? }
     if b is .IntBitLength { return .Int(big_bit_len(bval).to_i64()) }
     if b is .IntBitCount { return .Int(big_bit_count(bval).to_i64()) }
     fail make_err(CLS_RUNTIME_ERROR, "int method not implemented")

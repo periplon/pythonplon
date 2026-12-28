@@ -241,7 +241,7 @@ fn stmt_has_yield(prog: Program, sid: u32) -> bool {
             false
         }
         .AugAssign { target, value, .. } => expr_has_yield(prog, target) || expr_has_yield(prog, value),
-        .AnnAssign { target, value } => expr_has_yield(prog, target) || (value != NO_ID && expr_has_yield(prog, value)),
+        .AnnAssign { target, ann, value } => expr_has_yield(prog, target) || (value != NO_ID && expr_has_yield(prog, value)),
         .Pass | .Break | .Continue | .Global(_) | .Nonlocal(_) | .Import { .. } | .ImportFrom { .. } => false,
         .Return(e) => e != NO_ID && expr_has_yield(prog, e),
         .Raise { exc, cause } => (exc != NO_ID && expr_has_yield(prog, exc)) || (cause != NO_ID && expr_has_yield(prog, cause)),
@@ -356,7 +356,7 @@ fn stmt_has_yield_from(prog: Program, sid: u32) -> bool {
             false
         }
         .AugAssign { target, value, .. } => expr_has_yield_from(prog, target) || expr_has_yield_from(prog, value),
-        .AnnAssign { target, value } => expr_has_yield_from(prog, target) || (value != NO_ID && expr_has_yield_from(prog, value)),
+        .AnnAssign { target, ann, value } => expr_has_yield_from(prog, target) || (value != NO_ID && expr_has_yield_from(prog, value)),
         .Pass | .Break | .Continue | .Global(_) | .Nonlocal(_) | .Import { .. } | .ImportFrom { .. } => false,
         .Return(e) => e != NO_ID && expr_has_yield_from(prog, e),
         .Raise { exc, cause } => (exc != NO_ID && expr_has_yield_from(prog, exc)) || (cause != NO_ID && expr_has_yield_from(prog, cause)),
@@ -720,7 +720,8 @@ fn compile_stmt(prog: Program, mut vm: Vm, mut c: Compiler, sid: u32) -> () fail
                 _ => fail syntax("illegal expression for augmented assignment", prog.stmts[sid.to_u64()].line),
             }
         }
-        .AnnAssign { target, value } => {
+        .AnnAssign { target, ann, value } => {
+            let _ = ann
             if value != NO_ID {
                 compile_expr(prog, mut vm, mut c, value)?
                 compile_store_target(prog, mut vm, mut c, target)?
@@ -1365,7 +1366,7 @@ fn gen_route_exception(prog: Program, mut vm: Vm, gid: u32, ip_for_lookup: u32, 
     }
     if mut_best < 0 {
         vm.gens[gid.to_u64()].state = .Finished
-        let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj }
+        let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
         fail owned
     }
     let t = tries[mut_best.to_u64()]
@@ -2105,7 +2106,7 @@ pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val:
                 let is_ge: bool = try { is_subclass(vm, e.cls, CLS_GENERATOR_EXIT)? } catch { PyErr { .. } => false }
                 if is_ge { return .Returned(.None) }
             }
-            let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj }
+            let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
             let is_stop: bool = try { is_subclass(vm, owned.cls, CLS_STOP_ITERATION)? } catch { PyErr { .. } => false }
             if is_stop {
                 let stop_inst = materialize_err(mut vm, owned.clone())

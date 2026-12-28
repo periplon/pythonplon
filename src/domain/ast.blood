@@ -151,7 +151,7 @@ pub enum StmtKind {
     Expr(u32)
     Assign { targets: Vec<u32>, value: u32 }
     AugAssign { target: u32, op: BinOp, value: u32 }
-    AnnAssign { target: u32, value: u32 }
+    AnnAssign { target: u32, ann: u32, value: u32 }
     Pass
     Break
     Continue

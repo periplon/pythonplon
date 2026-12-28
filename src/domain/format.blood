@@ -326,6 +326,9 @@ fn instance_repr(prog: Program, mut vm: Vm, v: Value) -> str needs { std.sys.Fs 
         if r is .Str(sid) { return str_content(vm, sid) }
         fail make_err(CLS_TYPE_ERROR, "__repr__ returned non-string (type ${type_name(vm, r)})")
     }
+    if inst_base_value(vm, v) is .Some(bv) {
+        return py_repr(prog, mut vm, bv)?
+    }
     if class_of(vm, v) >= CLS_BASE_EXCEPTION && is_subclass(vm, class_of(vm, v), CLS_BASE_EXCEPTION)? {
         let cname = class_name(vm, class_of(vm, v))
         let args = get_exc_args(vm, v)
@@ -1038,13 +1041,145 @@ pub fn str_percent_format(prog: Program, mut vm: Vm, fmt_val: Value, arg: Value)
     new_str(mut vm, out)
 }
 
+
+fn push_utf8_bytes(mut out: Vec<u8>, s: str) {
+    for i in 0..s.len() { out.push_byte(s.byte(i)) }
+}
+
+fn format_bytes_percent_one(prog: Program, mut vm: Vm, v: Value, spec_ch: u8, width: u64, prec: i64, left_align: bool, plus: bool, space: bool, alt: bool, zero: bool) -> Vec<u8> needs { std.sys.Fs } fails { PyErr } {
+    let out: Vec<u8> = Vec.new()
+    if spec_ch == 's' || spec_ch == 'r' || spec_ch == 'a' || spec_ch == 'b' {
+        let raw: Vec<u8> = if spec_ch == 's' {
+            if byteslike_id(vm, v) is .Some(bid) {
+                vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+            } else if get_dunder(mut vm, v, "__bytes__") is .Some(m) {
+                let r = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+                let rb = if byteslike_id(vm, r) is .Some(bid2) { vm.bytes_objs.get_cloned(bid2.to_u64()) ?? Vec.new() } else { Vec.new() }
+                rb
+            } else {
+                fail make_err(CLS_TYPE_ERROR, "%b requires a bytes-like object, or an object that implements __bytes__, not '${type_name(vm, v)}'")
+            }
+        } else if spec_ch == 'b' {
+            if byteslike_id(vm, v) is .Some(bid) { vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new() }
+            else { fail make_err(CLS_TYPE_ERROR, "%b requires a bytes-like object") }
+        } else {
+            let txt: str = if spec_ch == 'a' { ascii_only(py_repr(prog, mut vm, v)?) }
+                else if byteslike_id(vm, v) is .Some(bid) { bytes_repr(vm, bid) }
+                else { ascii_only(py_repr(prog, mut vm, v)?) }
+            let b: Vec<u8> = Vec.new()
+            push_utf8_bytes(mut b, txt)
+            b
+        }
+        let trimmed: Vec<u8> = if prec >= 0 && raw.len() > prec.to_u64() {
+            let t: Vec<u8> = Vec.new()
+            for i in 0..prec.to_u64() { t.push_byte(raw[i]) }
+            t
+        } else { raw }
+        let pad: u64 = if width > trimmed.len() { width - trimmed.len() } else { 0 }
+        if left_align {
+            for c in trimmed { out.push_byte(c) }
+            for _ in 0..pad { out.push_byte(' ') }
+        } else {
+            for _ in 0..pad { out.push_byte(' ') }
+            for c in trimmed { out.push_byte(c) }
+        }
+        return out
+    }
+    if spec_ch == 'c' {
+        let one: u8 = if byteslike_id(vm, v) is .Some(bid) {
+            let raw = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+            if raw.len() != 1 { fail make_err(CLS_TYPE_ERROR, "%c requires an integer in range(256) or a single byte") }
+            raw[0]
+        } else {
+            let n = as_int(v) ?? fail make_err(CLS_TYPE_ERROR, "%c requires an integer in range(256) or a single byte")
+            if n < 0 || n > 255 { fail make_err(CLS_VALUE_ERROR, "%c requires an integer in range(256) or a single byte") }
+            n.to_u8()
+        }
+        let pad: u64 = if width > 1 { width - 1 } else { 0 }
+        if left_align { out.push_byte(one); for _ in 0..pad { out.push_byte(' ') } }
+        else { for _ in 0..pad { out.push_byte(' ') }; out.push_byte(one) }
+        return out
+    }
+    let text = format_percent_one(prog, mut vm, v, spec_ch, width, prec, left_align, plus, space, alt, zero)?
+    push_utf8_bytes(mut out, text)
+    out
+}
+
+pub fn bytes_percent_format(prog: Program, mut vm: Vm, fmt_val: Value, arg: Value) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let fid = match byteslike_id(vm, fmt_val) { .Some(id) => id, .None => fail make_err(CLS_TYPE_ERROR, "%b requires a bytes-like object") }
+    let fmt = vm.bytes_objs.get_cloned(fid.to_u64()) ?? Vec.new()
+    let args: Vec<Value> = if arg is .Tuple(tid) {
+        vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
+    } else {
+        let one: Vec<Value> = [arg]
+        one
+    }
+    let out: Vec<u8> = Vec.new()
+    let ai: u64 = 0
+    let i: u64 = 0
+    let n = fmt.len()
+    while i < n {
+        let c = fmt[i]
+        if c != '%' {
+            out.push_byte(c)
+            i += 1
+        } else if i + 1 < n && fmt[i + 1] == '%' {
+            out.push_byte('%')
+            i += 2
+        } else {
+            i += 1
+            let left_align = false
+            let plus = false
+            let space = false
+            let alt = false
+            let zero = false
+            let more_flags = true
+            while more_flags && i < n {
+                let f = fmt[i]
+                if f == '-' { left_align = true; i += 1 }
+                else if f == '+' { plus = true; i += 1 }
+                else if f == ' ' { space = true; i += 1 }
+                else if f == '#' { alt = true; i += 1 }
+                else if f == '0' { zero = true; i += 1 }
+                else { more_flags = false }
+            }
+            let width: u64 = 0
+            while i < n && is_digit_byte(fmt[i]) {
+                width = width * 10 + (fmt[i] - '0').to_u64()
+                if width > 1000000 { fail make_err(CLS_VALUE_ERROR, "format width too large") }
+                i += 1
+            }
+            let prec: i64 = -1
+            if i < n && fmt[i] == '.' {
+                i += 1
+                let p: i64 = 0
+                while i < n && is_digit_byte(fmt[i]) {
+                    p = p * 10 + (fmt[i] - '0').to_i64()
+                    if p > 1000000 { fail make_err(CLS_VALUE_ERROR, "precision too large") }
+                    i += 1
+                }
+                prec = p
+            }
+            if i >= n { fail make_err(CLS_VALUE_ERROR, "incomplete format") }
+            let spec_ch = fmt[i]
+            i += 1
+            if ai >= args.len() { fail make_err(CLS_TYPE_ERROR, "not enough arguments for format string") }
+            let v = args[ai]
+            ai += 1
+            let piece = format_bytes_percent_one(prog, mut vm, v, spec_ch, width, prec, left_align, plus, space, alt, zero)?
+            for b in piece { out.push_byte(b) }
+        }
+    }
+    new_bytes(mut vm, move out)
+}
+
 fn format_percent_one(prog: Program, mut vm: Vm, v: Value, spec_ch: u8, width: u64, prec: i64, left_align: bool, plus: bool, space: bool, alt: bool, zero: bool) -> str needs { std.sys.Fs } fails { PyErr } {
     let align: u8 = if left_align { '<' } else if zero { '=' } else { '>' }
     let fill: u8 = if zero && !left_align { '0' } else { ' ' }
     let sign: u8 = if plus { '+' } else if space { ' ' } else { 0 }
     let spec: str = ""
-    if spec_ch == 's' || spec_ch == 'r' {
-        let text = if spec_ch == 'r' { py_repr(prog, mut vm, v)? } else { py_str(prog, mut vm, v)? }
+    if spec_ch == 's' || spec_ch == 'r' || spec_ch == 'a' {
+        let text = if spec_ch == 'r' { py_repr(prog, mut vm, v)? } else if spec_ch == 'a' { pythonplon.domain.ascii_only(py_repr(prog, mut vm, v)?) } else { py_str(prog, mut vm, v)? }
         let trimmed = if prec >= 0 { str_char_slice(text, 0, prec.to_u64()) } else { text }
         return align_text(trimmed, width, ' ', if left_align { '<' } else { '>' })
     }

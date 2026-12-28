@@ -205,6 +205,7 @@ pub fn py_len(prog: Program, mut vm: Vm, v: Value) -> u64 needs { std.sys.Fs } f
         }
         .Instance(_) => {
             if bytearray_id(vm, v) is .Some(bid) { return vm.bytes_objs[bid.to_u64()].len() }
+            if memoryview_id(vm, v) is .Some(bid) { return vm.bytes_objs[bid.to_u64()].len() }
             if frozenset_id(vm, v) is .Some(fsid) { return vm.sets[fsid.to_u64()].len() }
             if v is .Instance(iid) {
                 let vcls = vm.instances[iid.to_u64()].class
@@ -216,6 +217,9 @@ pub fn py_len(prog: Program, mut vm: Vm, v: Value) -> u64 needs { std.sys.Fs } f
                 let r = call_value(prog, mut vm, m, [], [])?
                 if r is .Int(n) && n >= 0 { return n.to_u64() }
                 fail make_err(CLS_TYPE_ERROR, "__len__() should return >= 0")
+            }
+            if inst_base_value(vm, v) is .Some(bv) {
+                return py_len(prog, mut vm, bv)?
             }
             fail make_err(CLS_TYPE_ERROR, "object of type '${type_name(vm, v)}' has no len()")
         }
@@ -663,11 +667,19 @@ pub fn rich_cmp(prog: Program, mut vm: Vm, op: CmpOp, a: Value, b: Value) -> boo
             let r = call_value(prog, mut vm, m, [b], Vec.new())?
             if !(r is .NotImplemented) { return truthy(prog, mut vm, r)? }
         }
+        if inst_base_value(vm, a) is .Some(ba) {
+            let bb = inst_base_value(vm, b) ?? b
+            return rich_cmp(prog, mut vm, op, ba, bb)?
+        }
     }
     if b_custom {
         if get_dunder(mut vm, b, rich_reflected_name(op)) is .Some(m) {
             let r = call_value(prog, mut vm, m, [a], Vec.new())?
             if !(r is .NotImplemented) { return truthy(prog, mut vm, r)? }
+        }
+        if inst_base_value(vm, b) is .Some(bb) {
+            let ba = inst_base_value(vm, a) ?? a
+            return rich_cmp(prog, mut vm, op, ba, bb)?
         }
     }
     if a_custom || b_custom {
@@ -733,6 +745,9 @@ pub fn values_identical(a: Value, b: Value) -> bool {
 // ---- membership ----------------------------------------------------------
 
 pub fn py_contains(prog: Program, mut vm: Vm, container: Value, item: Value) -> bool needs { std.sys.Fs } fails { PyErr } {
+    if container is .Instance(_) {
+        if inst_base_value(vm, container) is .Some(bv) { return py_contains(prog, mut vm, bv, item)? }
+    }
     match container {
         .List(id) => {
             let items = vm.lists.get_cloned(id.to_u64()) ?? Vec.new()
@@ -871,6 +886,9 @@ fn num_bin_err(opname: str, a: Value, b: Value, vm: Vm) -> PyErr {
 pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value needs { std.sys.Fs } fails { PyErr } {
     if op is .Mod && a is .Str(_) {
         return str_percent_format(prog, mut vm, a, b)?
+    }
+    if op is .Mod && a is .Bytes(_) {
+        return bytes_percent_format(prog, mut vm, a, b)?
     }
     // Instance dunders first (they may override anything); numeric fast paths after.
     if a is .Instance(_) && frozenset_id(vm, a) is .None && bytearray_id(vm, a) is .None {

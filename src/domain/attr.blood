@@ -417,12 +417,17 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
             }
             if name == "__dict__" {
                 let own = vm.instances[id.to_u64()].attrs.clone()
-                return attrs_to_dict_pub(prog, mut vm, own)?
+                let filtered: Vec<(u32, Value)> = Vec.new()
+                for pair in own {
+                    if sym_name(vm, pair.0) != "_base" { filtered.push(pair) }
+                }
+                return attrs_to_dict_pub(prog, mut vm, filtered)?
             }
             let nown = vm.instances[id.to_u64()].attrs.len()
             for i in 0..nown {
                 if vm.instances[id.to_u64()].attrs[i].0 == name_sym {
-                    return vm.instances[id.to_u64()].attrs[i].1
+                    let nm0 = sym_name(vm, name_sym)
+                    if nm0 != "_base" { return vm.instances[id.to_u64()].attrs[i].1 }
                 }
             }
             let cls = vm.instances[id.to_u64()].class
@@ -478,6 +483,23 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
             if is_subclass(vm, cls, CLS_BASE_EXCEPTION)? {
                 if name == "__cause__" || name == "__context__" { return Value.None }
                 if name == "__suppress_context__" { return .Bool(false) }
+                if is_subclass(vm, cls, CLS_OS_ERROR)? && (name == "errno" || name == "strerror" || name == "filename" || name == "filename2") {
+                    let eargs = get_exc_args(vm, obj)
+                    if name == "errno" {
+                        if eargs.len() >= 1 && (eargs[0] is .Int(_)) { return eargs[0] }
+                        return Value.None
+                    }
+                    if name == "strerror" {
+                        if eargs.len() >= 2 { return eargs[1] }
+                        return Value.None
+                    }
+                    if name == "filename" {
+                        if eargs.len() >= 3 { return eargs[2] }
+                        return Value.None
+                    }
+                    if eargs.len() >= 5 { return eargs[4] }
+                    return Value.None
+                }
                 if name == "value" && is_subclass(vm, cls, CLS_STOP_ITERATION)? {
                     let vargs = get_exc_args(vm, obj)
                     if vargs.len() > 0 { return vargs[0] }
@@ -541,6 +563,49 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
                 }
                 fail make_err(CLS_ATTRIBUTE_ERROR, "'bytearray' object has no attribute '${name}'")
             }
+            if cls == CLS_MEMORYVIEW {
+                let mbid = memoryview_id(vm, obj) ?? 0
+                let mbs = vm.bytes_objs.get_cloned(mbid.to_u64()) ?? Vec.new()
+                if name == "format" { return new_str(mut vm, "B") }
+                if name == "itemsize" { return .Int(1) }
+                if name == "nbytes" || name == "size" { return .Int(mbs.len().to_i64()) }
+                if name == "ndim" { return .Int(1) }
+                if name == "shape" {
+                    let pair: Vec<Value> = [.Int(mbs.len().to_i64())]
+                    return new_tuple(mut vm, move pair)
+                }
+                if name == "strides" {
+                    let pair: Vec<Value> = [.Int(1)]
+                    return new_tuple(mut vm, move pair)
+                }
+                if name == "readonly" {
+                    let ro_sym = vm_intern(mut vm, "_readonly")
+                    for pair in vm.instances[id.to_u64()].attrs {
+                        if pair.0 == ro_sym { return pair.1 }
+                    }
+                    return .Bool(true)
+                }
+                if name == "tolist" { return new_bound(mut vm, .Builtin(.MemoryViewTolist), obj) }
+                if name == "tobytes" { return new_bound(mut vm, .Builtin(.MemoryViewTobytes), obj) }
+                if name == "release" { return .Builtin(.NoopFalse) }
+                if name == "__len__" { return new_bound(mut vm, .Builtin(.Len), obj) }
+                if name == "__iter__" { return new_bound(mut vm, .Builtin(.Iter), obj) }
+                if name == "__getitem__" { return new_bound(mut vm, .Builtin(.DunderGetItem), obj) }
+                fail make_err(CLS_ATTRIBUTE_ERROR, "'memoryview' object has no attribute '${name}'")
+            }
+            if inst_base_value(vm, obj) is .Some(bv) {
+                if builtin_method_for(bv, name) is .Some(bm) { return new_bound(mut vm, .Builtin(bm), bv) }
+                if frozenset_id(vm, bv) is .Some(_) && frozenset_method(name) is .Some(fm) { return new_bound(mut vm, .Builtin(fm), bv) }
+                if name == "__len__" { return new_bound(mut vm, .Builtin(.Len), bv) }
+                if name == "__iter__" { return new_bound(mut vm, .Builtin(.Iter), bv) }
+                if name == "__next__" { return new_bound(mut vm, .Builtin(.Next), bv) }
+                if name == "__contains__" { return new_bound(mut vm, .Builtin(.DunderContains), bv) }
+                if name == "__getitem__" { return new_bound(mut vm, .Builtin(.DunderGetItem), bv) }
+                if name == "__setitem__" { return new_bound(mut vm, .Builtin(.DunderSetItem), bv) }
+                if name == "__delitem__" { return new_bound(mut vm, .Builtin(.DunderDelItem), bv) }
+            }
+            if name == "__module__" { return new_str(mut vm, "__main__") }
+            if name == "__qualname__" { return new_str(mut vm, class_name(vm, cls)) }
             if name == "__str__" { return new_bound(mut vm, .Builtin(.ObjectStr), obj) }
             if name == "__repr__" { return new_bound(mut vm, .Builtin(.ObjectRepr), obj) }
             if name == "__hash__" { return new_bound(mut vm, .Builtin(.ObjectHash), obj) }
@@ -564,9 +629,8 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
                 }
                 return attrs_to_dict_pub(prog, mut vm, attrs)?
             }
-            if cid == CLS_FUNCTION && (name == "__code__" || name == "__globals__" || name == "__closure__") {
-                return new_instance(mut vm, CLS_OBJECT)
-            }
+            if cid == CLS_FUNCTION && name == "__code__" { return new_instance(mut vm, CLS_CODE) }
+            if cid == CLS_FUNCTION && (name == "__globals__" || name == "__closure__") { return new_instance(mut vm, CLS_DESCRIPTOR) }
             if name == "__name__" { return new_str(mut vm, class_name(vm, cid)) }
             if name == "__doc__" {
                 let doc = vm.classes[cid.to_u64()].doc.clone()
@@ -728,7 +792,7 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
                 return new_tuple(mut vm, move vals)
             }
             if name == "__kwdefaults__" { return Value.None }
-            if name == "__code__" { return new_instance(mut vm, CLS_OBJECT) }
+            if name == "__code__" { return new_instance(mut vm, CLS_CODE) }
             if name == "__globals__" {
                 let menv = func_module_env(vm, id)
                 let d = new_dict_empty(mut vm)
@@ -765,6 +829,11 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
         .Builtin(b) => {
             if name == "__name__" { return new_str(mut vm, "$b") }
             fail make_err(CLS_ATTRIBUTE_ERROR, "'builtin_function_or_method' object has no attribute '${name}'")
+        }
+        .Iter(_) => {
+            if name == "__next__" { return new_bound(mut vm, .Builtin(.Next), obj) }
+            if name == "__iter__" { return new_bound(mut vm, .Builtin(.Iter), obj) }
+            fail make_err(CLS_ATTRIBUTE_ERROR, "'iterator' object has no attribute '${name}'")
         }
         .Range(rid) => {
             let r = vm.ranges[rid.to_u64()]
@@ -927,6 +996,13 @@ pub fn set_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32, val: Value
     match obj {
         .Instance(id) => {
             let cls = vm.instances[id.to_u64()].class
+            if lookup_class_attr(vm, cls, "__setattr__") is .Some(sa) {
+                let m = bind_if_method(mut vm, sa, obj)
+                let nm = sym_name(vm, name_sym)
+                let nv = new_str(mut vm, nm)
+                let _ = call_value(prog, mut vm, m, [nv, val], Vec.new())?
+                return
+            }
             if lookup_attr_fast_sym(vm, cls, name_sym) is .Some(cv) {
                 if cv is .Instance(pid) {
                     let pcls = vm.instances[pid.to_u64()].class
@@ -1187,12 +1263,37 @@ pub fn subscript_get(prog: Program, mut vm: Vm, obj: Value, key: Value) -> Value
                 }
             }
             if cg is .Some(cgv) {
+                let target = if cgv is .Func(_) { bind_if_method(mut vm, cgv, obj) } else { cgv }
                 let args: Vec<Value> = [key]
-                return call_value(prog, mut vm, cgv, move args, Vec.new())?
+                return call_value(prog, mut vm, target, move args, Vec.new())?
             }
             fail make_err(CLS_TYPE_ERROR, "'type' object is not subscriptable")
         }
         .Instance(_) => {
+            if memoryview_id(vm, obj) is .Some(mbid) {
+                let bs = vm.bytes_objs.get_cloned(mbid.to_u64()) ?? Vec.new()
+                let n = bs.len()
+                if key is .Slice(sl) {
+                    let (start, stop, step, count) = slice_bounds(vm, sl, n)?
+                    let out: Vec<u8> = Vec.new()
+                    let i: u64 = 0
+                    while i < count {
+                        let idx = start + (i.to_i64() * step)
+                        if idx >= 0 { out.push_byte(bs[idx.to_u64()]) }
+                        i += 1
+                    }
+                    let nid = vm.bytes_objs.len().to_u32()
+                    vm.bytes_objs.push(out)
+                    let mv = new_instance(mut vm, CLS_MEMORYVIEW)
+                    let sym = vm_intern(mut vm, "_bytes")
+                    if mv is .Instance(iid) { vars_set_pub(mut vm.instances[iid.to_u64()].attrs, sym, .Int(nid.to_i64())) }
+                    return mv
+                }
+                let i = py_index(vm, key)?
+                let adj = adjust_index(i, n)
+                if adj < 0 || adj >= n.to_i64() { fail make_err(CLS_INDEX_ERROR, "index out of bounds on dimension") }
+                return .Int(bs[adj.to_u64()].to_i64())
+            }
             if bytearray_id(vm, obj) is .Some(bid) {
                 let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
                 let n = bs.len()
@@ -1214,6 +1315,9 @@ pub fn subscript_get(prog: Program, mut vm: Vm, obj: Value, key: Value) -> Value
             }
             if get_dunder(mut vm, obj, "__getitem__") is .Some(m) {
                 return call_value(prog, mut vm, m, [key], [])?
+            }
+            if inst_base_value(vm, obj) is .Some(bv) {
+                return subscript_get(prog, mut vm, bv, key)?
             }
             fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, obj)}' object is not subscriptable")
         }
@@ -1423,6 +1527,10 @@ pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Val
                 let _ = call_value(prog, mut vm, m, [key, val], [])?
                 return
             }
+            if inst_base_value(vm, obj) is .Some(bv) {
+                subscript_set(prog, mut vm, bv, key, val)?
+                return
+            }
             fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, obj)}' object does not support item assignment")
         }
         _ => fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, obj)}' object does not support item assignment"),
@@ -1504,6 +1612,10 @@ pub fn subscript_del(prog: Program, mut vm: Vm, obj: Value, key: Value) -> () ne
             }
             if get_dunder(mut vm, obj, "__delitem__") is .Some(m) {
                 let _ = call_value(prog, mut vm, m, [key], [])?
+                return
+            }
+            if inst_base_value(vm, obj) is .Some(bv) {
+                subscript_del(prog, mut vm, bv, key)?
                 return
             }
             fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, obj)}' object does not support item deletion")

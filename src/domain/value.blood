@@ -11,6 +11,8 @@ namespace pythonplon.domain
 @derive(Copy, std.Eq, std.Show)
 pub enum BuiltinId {
     Print
+    Input
+    Breakpoint
     Len
     Range
     Int
@@ -141,6 +143,15 @@ pub enum BuiltinId {
     BytesRemovesuffix
     BytesHex
     BytesFromHex
+    BytesExpandtabs
+    BytesTranslate
+    BytesMaketrans
+    BytesIsalnum
+    BytesIsascii
+    BytesIsdecimal
+    BytesIsnumeric
+    BytesIstitle
+    BytesSwapcase
     ByteArrayAppend
     ByteArrayExtend
     ByteArrayInsert
@@ -175,6 +186,7 @@ pub enum BuiltinId {
     FsExists
     FsList
     FsStat
+    FsLstat
     FsRemove
     FsRmdir
     FsRename
@@ -225,6 +237,12 @@ pub enum BuiltinId {
     SetIsdisjoint
     IntBitLength
     IntBitCount
+    IntToBytes
+    IntFromBytes
+    IntAsIntegerRatio
+    IntIndex
+    MemoryViewTobytes
+    MemoryViewTolist
     FloatIsInteger
     FloatHex
     FloatFromHex
@@ -293,6 +311,7 @@ pub enum BuiltinId {
     SysExcInfo
     SysGetRefcount
     SysIntern
+    SysGetSizeof
     StdoutWrite
     StderrWrite
     StdoutFlush
@@ -343,6 +362,14 @@ pub enum BuiltinId {
     MathExpm
     MathModf
     MathRemainder
+    MathSinh
+    MathCosh
+    MathTanh
+    MathAsinh
+    MathAcosh
+    MathAtanh
+    MathFrexp
+    MathUlp
     SysExit
 }
 

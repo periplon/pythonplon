@@ -69,6 +69,8 @@ class proxy:
         object.__setattr__(self, "_obj", obj)
     def __getattr__(self, name):
         return getattr(object.__getattribute__(self, "_obj"), name)
+    def __setattr__(self, name, value):
+        setattr(object.__getattribute__(self, "_obj"), name, value)
     def __repr__(self):
         return repr(object.__getattribute__(self, "_obj"))
     def __hash__(self):
@@ -3625,8 +3627,10 @@ def abspath(p):
         return normpath(p)
     return normpath(join2(cwd[0], p))
 
-def _stat_tuple(p):
-    return __pythonplon_fs_stat(abspath(p))
+def _stat_tuple(p, follow=True):
+    if follow:
+        return __pythonplon_fs_stat(abspath(p))
+    return __pythonplon_fs_lstat(abspath(p))
 
 def exists(p):
     try:
@@ -3651,7 +3655,7 @@ def isfile(p):
 
 def islink(p):
     try:
-        t = _stat_tuple(p)
+        t = _stat_tuple(p, False)
         return t[0] == 2
     except OSError:
         return False
@@ -3802,7 +3806,7 @@ def chdir(path):
     _vfs.cwd[0] = p
 
 def stat(path, dir_fd=None, follow_symlinks=True):
-    t = _vfs._stat_tuple(path)
+    t = _vfs._stat_tuple(path, follow_symlinks)
     mode = t[2]
     if mode == 0:
         if t[0] == 1:
@@ -3812,7 +3816,7 @@ def stat(path, dir_fd=None, follow_symlinks=True):
     return stat_result(mode, t[1], 0, 0, t[6], t[7], t[8], t[4], t[3], t[5])
 
 def lstat(path, dir_fd=None):
-    return stat(path)
+    return stat(path, follow_symlinks=False)
 
 def access(path, mode, dir_fd=None, effective_ids=False, follow_symlinks=True):
     return _vfs.exists(path)
@@ -4927,6 +4931,378 @@ def register_error(name, handler):
 
 def unregister_error(name):
     pass
+"""))
+    out.push(("time", false, """
+import sys as _sys
+
+_ns = __pythonplon_time_monotonic_ns
+_mns = __pythonplon_time_monotonic
+_perf_ns = __pythonplon_time_perf_counter_ns
+_perf = __pythonplon_time_perf_counter
+_time_v = __pythonplon_time_time
+_time_ns_v = __pythonplon_time_time_ns
+_sleep = __pythonplon_time_sleep
+
+timezone = 0
+altzone = 0
+daylight = 0
+tzname = ("UTC", "UTC")
+
+CLOCK_REALTIME = 0
+CLOCK_MONOTONIC = 1
+CLOCK_PROCESS_CPUTIME_ID = 2
+CLOCK_THREAD_CPUTIME_ID = 3
+
+def time():
+    return _time_v()
+
+def time_ns():
+    return _time_ns_v()
+
+def monotonic():
+    return _mns()
+
+def monotonic_ns():
+    return _ns()
+
+def perf_counter():
+    return _perf()
+
+def perf_counter_ns():
+    return _perf_ns()
+
+def process_time():
+    return _mns()
+
+def process_time_ns():
+    return _ns()
+
+def thread_time():
+    return _mns()
+
+def thread_time_ns():
+    return _ns()
+
+def sleep(secs):
+    _sleep(secs)
+    return None
+
+def _leap(y):
+    return (y % 4 == 0 and y % 100 != 0) or y % 400 == 0
+
+_MDAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+def _month_len(y, m):
+    if m == 2 and _leap(y):
+        return 29
+    return _MDAYS[m - 1]
+
+def _days_from_civil(y, m, d):
+    yy = y - (1 if m <= 2 else 0)
+    era = (yy if yy >= 0 else yy - 399) // 400
+    yoe = yy - era * 400
+    mp = m + (-3 if m > 2 else 9)
+    doy = (153 * mp + 2) // 5 + d - 1
+    doe = yoe * 365 + yoe // 4 - yoe // 100 + doy
+    return era * 146097 + doe - 719468
+
+def _civil_from_days(z):
+    z = z + 719468
+    era = (z if z >= 0 else z - 146096) // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    d = doy - (153 * mp + 2) // 5 + 1
+    m = mp + (3 if mp < 10 else -9)
+    return (y + (1 if m <= 2 else 0), m, d)
+
+class struct_time:
+    def __init__(self, seq):
+        t = list(seq)
+        while len(t) < 9:
+            t.append(0)
+        if len(t) < 11:
+            t = t[:9]
+        self._t = tuple(t)
+        self.tm_year = t[0]
+        self.tm_mon = t[1]
+        self.tm_mday = t[2]
+        self.tm_hour = t[3]
+        self.tm_min = t[4]
+        self.tm_sec = t[5]
+        self.tm_wday = t[6]
+        self.tm_yday = t[7]
+        self.tm_isdst = t[8]
+    def __getitem__(self, i):
+        return self._t[i]
+    def __len__(self):
+        return len(self._t)
+    def __iter__(self):
+        return iter(self._t)
+    def __eq__(self, other):
+        if isinstance(other, struct_time):
+            return self._t == other._t
+        if isinstance(other, tuple):
+            return self._t == other
+        return False
+    def __ne__(self, other):
+        return not self.__eq__(other)
+    def __repr__(self):
+        return "time.struct_time(tm_year=" + repr(self.tm_year) + ", tm_mon=" + repr(self.tm_mon) + ", tm_mday=" + repr(self.tm_mday) + ", tm_hour=" + repr(self.tm_hour) + ", tm_min=" + repr(self.tm_min) + ", tm_sec=" + repr(self.tm_sec) + ", tm_wday=" + repr(self.tm_wday) + ", tm_yday=" + repr(self.tm_yday) + ", tm_isdst=" + repr(self.tm_isdst) + ")"
+
+def _split_epoch(secs):
+    secs = int(secs)
+    days = secs // 86400
+    rem = secs - days * 86400
+    y, m, d = _civil_from_days(days)
+    hh = rem // 3600
+    mm = (rem - hh * 3600) // 60
+    ss = rem - hh * 3600 - mm * 60
+    wday = (days + 4) % 7
+    yday = 1
+    mm0 = 1
+    while mm0 < m:
+        yday += _month_len(y, mm0)
+        mm0 += 1
+    yday += d - 1
+    return (y, m, d, hh, mm, ss, wday, yday, 0)
+
+def gmtime(secs=None):
+    if secs is None:
+        secs = time()
+    return struct_time(_split_epoch(secs))
+
+def localtime(secs=None):
+    return gmtime(secs)
+
+def mktime(t):
+    if not isinstance(t, struct_time):
+        t = struct_time(t)
+    days = _days_from_civil(int(t.tm_year), int(t.tm_mon), int(t.tm_mday))
+    secs = days * 86400 + int(t.tm_hour) * 3600 + int(t.tm_min) * 60 + int(t.tm_sec)
+    return float(secs)
+
+def asctime(t=None):
+    if t is None:
+        t = localtime()
+    elif not isinstance(t, struct_time):
+        t = struct_time(t)
+    days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    mons = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    return days[int(t.tm_wday)] + " " + mons[int(t.tm_mon) - 1] + " " + (" " if int(t.tm_mday) < 10 else "") + str(int(t.tm_mday)) + " " + ("0" if int(t.tm_hour) < 10 else "") + str(int(t.tm_hour)) + ":" + ("0" if int(t.tm_min) < 10 else "") + str(int(t.tm_min)) + ":" + ("0" if int(t.tm_sec) < 10 else "") + str(int(t.tm_sec)) + " " + str(int(t.tm_year))
+
+def ctime(secs=None):
+    return asctime(localtime(secs))
+
+def _pad2(n):
+    if n < 10:
+        return "0" + str(n)
+    return str(n)
+
+def _pad3(n):
+    if n < 10:
+        return "00" + str(n)
+    if n < 100:
+        return "0" + str(n)
+    return str(n)
+
+_WDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+_WDAYS_S = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+_MONS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+_MONS_S = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+def strftime(fmt, t=None):
+    if t is None:
+        t = localtime()
+    elif not isinstance(t, struct_time):
+        t = struct_time(t)
+    out = []
+    i = 0
+    n = len(fmt)
+    while i < n:
+        c = fmt[i]
+        if c != "%":
+            out.append(c)
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            break
+        d = fmt[i]
+        i += 1
+        y = int(t.tm_year)
+        mo = int(t.tm_mon)
+        da = int(t.tm_mday)
+        hh = int(t.tm_hour)
+        mi = int(t.tm_min)
+        ss = int(t.tm_sec)
+        wd = int(t.tm_wday)
+        yd = int(t.tm_yday)
+        if d == "Y": out.append(str(y))
+        elif d == "y": out.append(_pad2(y % 100))
+        elif d == "m": out.append(_pad2(mo))
+        elif d == "d": out.append(_pad2(da))
+        elif d == "e": out.append((" " if da < 10 else "") + str(da))
+        elif d == "H": out.append(_pad2(hh))
+        elif d == "I":
+            h12 = hh % 12
+            if h12 == 0:
+                h12 = 12
+            out.append(_pad2(h12))
+        elif d == "M": out.append(_pad2(mi))
+        elif d == "S": out.append(_pad2(ss))
+        elif d == "w": out.append(str((wd + 1) % 7))
+        elif d == "u": out.append(str(1 if wd == 6 else wd + 2))
+        elif d == "j": out.append(_pad3(yd))
+        elif d == "a": out.append(_WDAYS_S[wd])
+        elif d == "A": out.append(_WDAYS[wd])
+        elif d == "b" or d == "h": out.append(_MONS_S[mo - 1])
+        elif d == "B": out.append(_MONS[mo - 1])
+        elif d == "p": out.append("AM" if hh < 12 else "PM")
+        elif d == "P": out.append("am" if hh < 12 else "pm")
+        elif d == "C": out.append(_pad2(y // 100))
+        elif d == "F": out.append(str(y) + "-" + _pad2(mo) + "-" + _pad2(da))
+        elif d == "D": out.append(_pad2(mo) + "/" + _pad2(da) + "/" + _pad2(y % 100))
+        elif d == "T": out.append(_pad2(hh) + ":" + _pad2(mi) + ":" + _pad2(ss))
+        elif d == "R": out.append(_pad2(hh) + ":" + _pad2(mi))
+        elif d == "z" or d == "Z": out.append("")
+        elif d == "n": out.append(chr(10))
+        elif d == "t": out.append(chr(9))
+        elif d == "%": out.append("%")
+        elif d == "c": out.append(asctime(t)[:24] + str(y))
+        elif d == "x": out.append(_pad2(mo) + "/" + _pad2(da) + "/" + _pad2(y % 100))
+        elif d == "X": out.append(_pad2(hh) + ":" + _pad2(mi) + ":" + _pad2(ss))
+        else:
+            out.append("%" + d)
+    return "".join(out)
+
+def strptime(string, fmt):
+    fields = {"Y": 1900, "m": 1, "d": 1, "H": 0, "M": 0, "S": 0}
+    i = 0
+    j = 0
+    n = len(fmt)
+    L = len(string)
+    while i < n:
+        c = fmt[i]
+        if c != "%":
+            if c == " ":
+                while j < L and string[j] == " ":
+                    j += 1
+                i += 1
+                continue
+            if j >= L or string[j] != c:
+                raise ValueError("time data does not match format")
+            j += 1
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            break
+        d = fmt[i]
+        i += 1
+        if d == "%":
+            if j < L and string[j] == "%":
+                j += 1
+            else:
+                raise ValueError("bad directive")
+        elif d in "YmdHMSy":
+            k = j
+            while k < L and string[k].isdigit():
+                k += 1
+            if k == j:
+                raise ValueError("time data does not match format")
+            v = int(string[j:k])
+            if d == "y":
+                fields["Y"] = 2000 + v if v < 69 else 1900 + v
+            else:
+                fields[d] = v
+            j = k
+        elif d == "b" or d == "B":
+            matched = 0
+            for idx in range(12):
+                for cand in (_MONS_S[idx], _MONS[idx]):
+                    if string[j:j + len(cand)].lower() == cand.lower():
+                        fields["m"] = idx + 1
+                        j += len(cand)
+                        matched = 1
+                        break
+                if matched:
+                    break
+            if not matched:
+                raise ValueError("time data does not match format")
+        elif d == "a" or d == "A":
+            matched = 0
+            for idx in range(7):
+                for cand in (_WDAYS_S[idx], _WDAYS[idx]):
+                    if string[j:j + len(cand)].lower() == cand.lower():
+                        j += len(cand)
+                        matched = 1
+                        break
+                if matched:
+                    break
+            if not matched:
+                raise ValueError("time data does not match format")
+        elif d == "I":
+            k = j
+            while k < L and string[k].isdigit():
+                k += 1
+            fields["H"] = int(string[j:k])
+            j = k
+        else:
+            raise ValueError("unsupported directive")
+    y = fields["Y"]
+    mo = fields["m"]
+    da = fields["d"]
+    hh = fields["H"]
+    mi = fields["M"]
+    ss = fields["S"]
+    days = _days_from_civil(y, mo, da)
+    wday = (days + 4) % 7
+    yday = 1
+    mm0 = 1
+    while mm0 < mo:
+        yday += _month_len(y, mm0)
+        mm0 += 1
+    yday += da - 1
+    return struct_time((y, mo, da, hh, mi, ss, wday, yday, -1))
+
+def clock_gettime(clk_id):
+    if clk_id == CLOCK_REALTIME:
+        ns = _time_ns_v()
+        return (ns // 1000000000, ns % 1000000000)
+    ns = _ns()
+    return (ns // 1000000000, ns % 1000000000)
+
+def clock_gettime_ns(clk_id):
+    if clk_id == CLOCK_REALTIME:
+        return _time_ns_v()
+    return _ns()
+
+def clock_getres(clk_id):
+    return (0, 1)
+
+class _clock_info:
+    def __init__(self, implementation, monotonic, adjustable, resolution):
+        self.implementation = implementation
+        self.monotonic = monotonic
+        self.adjustable = adjustable
+        self.resolution = resolution
+    def __repr__(self):
+        return "namespace(implementation=" + repr(self.implementation) + ", monotonic=" + repr(self.monotonic) + ", adjustable=" + repr(self.adjustable) + ", resolution=" + repr(self.resolution) + ")"
+
+def get_clock_info(name):
+    if name == "time":
+        return _clock_info("clock_gettime(CLOCK_REALTIME)", False, True, 1e-09)
+    if name == "monotonic" or name == "perf_counter":
+        return _clock_info("clock_gettime(CLOCK_MONOTONIC)", True, False, 1e-09)
+    if name == "process_time" or name == "thread_time":
+        return _clock_info("clock_gettime(CLOCK_MONOTONIC)", True, False, 1e-09)
+    raise ValueError("unknown clock")
+
+def tzset():
+    return None
 """))
     out.push(("posixpath", false, """
 import _vfs

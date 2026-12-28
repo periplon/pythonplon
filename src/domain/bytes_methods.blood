@@ -106,6 +106,19 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         if mut_hi >= 0 { fail make_err(CLS_VALUE_ERROR, "non-hexadecimal number found in fromhex() arg") }
         return new_bytes(mut vm, move out)
     }
+    if b is .BytesMaketrans {
+        need_count("maketrans", args, 2, 2)?
+        let from_b = bs_arg_bytes(vm, args[0], "maketrans")?
+        let to_b = bs_arg_bytes(vm, args[1], "maketrans")?
+        if from_b.len() != to_b.len() { fail make_err(CLS_VALUE_ERROR, "the first two maketrans arguments must have equal length") }
+        let table: Vec<u8> = Vec.new()
+        for i in 0..256 { table.push_byte(i.to_u8()) }
+        for i in 0..from_b.len() {
+            let idx = from_b[i].to_u64()
+            table[idx] = to_b[i]
+        }
+        return new_bytes(mut vm, move table)
+    }
     if b is .BytesDecode {
         return bytes_decode_impl(mut vm, args)?
     }
@@ -195,6 +208,81 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         return new_bytearray(mut vm, move cp)
     }
     // Non-mutating methods (available on bytes and bytearray).
+    if b is .MemoryViewTobytes {
+        let cp = bs.clone()
+        return new_bytes(mut vm, move cp)
+    }
+    if b is .MemoryViewTolist {
+        let out: Vec<Value> = Vec.new()
+        for i in 0..bs.len() { out.push(.Int(bs[i].to_i64())) }
+        return new_list(mut vm, move out)
+    }
+    if b is .BytesTranslate {
+        need_count("translate", args, 2, 3)?
+        let mut_del: Vec<u8> = Vec.new()
+        if args.len() == 3 { mut_del = bs_arg_bytes(vm, args[2], "translate")? }
+        let out: Vec<u8> = Vec.new()
+        if byteslike_id(vm, args[1]) is .Some(tid) {
+            let table = bs_content(vm, tid)
+            if table.len() != 256 { fail make_err(CLS_VALUE_ERROR, "translation table must be 256 characters long") }
+            for i in 0..bs.len() {
+                let c = bs[i]
+                if bs_contains_byte(mut_del, c) { continue }
+                out.push_byte(table[c.to_u64()])
+            }
+        } else {
+            let table = args[1]
+            for i in 0..bs.len() {
+                let c = bs[i]
+                if bs_contains_byte(mut_del, c) { continue }
+                let key: Value = .Int(c.to_i64())
+                let item = if table is .Dict(did) {
+                    match dict_get_with_key(prog, mut vm, did, key)? { .Some(v) => v, .None => Value.None }
+                } else {
+                    fail make_err(CLS_TYPE_ERROR, "translation table must be a bytes object")
+                }
+                if item is .None { out.push_byte(c) }
+                else if item is .Int(nv) {
+                    if nv < 0 || nv > 255 { fail make_err(CLS_VALUE_ERROR, "byte must be in range(0, 256)") }
+                    out.push_byte(nv.to_u8())
+                } else if item is .Bytes(bid2) {
+                    let extra = bs_content(vm, bid2)
+                    for x in extra { out.push_byte(x) }
+                } else {
+                    fail make_err(CLS_TYPE_ERROR, "translation table entries must be int, bytes or None")
+                }
+            }
+        }
+        return bs_result(mut vm, is_ba, move out)
+    }
+    if b is .BytesExpandtabs {
+        let tabsize: i64 = if args.len() > 1 { py_index(vm, args[1])? } else { 8 }
+        let out: Vec<u8> = Vec.new()
+        let col: i64 = 0
+        let mut_col = col
+        for i in 0..bs.len() {
+            let c = bs[i]
+            if c == 9 {
+                let nsp = if tabsize > 0 { tabsize - (mut_col % tabsize) } else { 0 }
+                for _ in 0..nsp { out.push_byte(' ') }
+                mut_col += nsp
+            } else {
+                out.push_byte(c)
+                if c == 10 || c == 13 { mut_col = 0 } else { mut_col += 1 }
+            }
+        }
+        return bs_result(mut vm, is_ba, move out)
+    }
+    if b is .BytesSwapcase {
+        let out: Vec<u8> = Vec.new()
+        for i in 0..bs.len() {
+            let c = bs[i]
+            if c >= 'a' && c <= 'z' { out.push_byte(c - 32) }
+            else if c >= 'A' && c <= 'Z' { out.push_byte(c + 32) }
+            else { out.push_byte(c) }
+        }
+        return bs_result(mut vm, is_ba, move out)
+    }
     if b is .BytesUpper || b is .BytesLower || b is .BytesCapitalize || b is .BytesTitle {
         let out: Vec<u8> = Vec.new()
         let mut_prev_cased = false
@@ -479,12 +567,38 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
             }
         }
         .Bool(mut_ok)
-    } else if b is .BytesIsdigit || b is .BytesIsalpha || b is .BytesIsspace {
+    } else if b is .BytesIsascii {
+        for i in 0..bs.len() { if bs[i] >= 128 { return .Bool(false) } }
+        .Bool(true)
+    } else if b is .BytesIsdigit || b is .BytesIsalpha || b is .BytesIsspace || b is .BytesIsalnum || b is .BytesIsdecimal || b is .BytesIsnumeric || b is .BytesIstitle {
         if bs.len() == 0 { return .Bool(false) }
+        if b is .BytesIstitle {
+            let has_cased = false
+            let prev_cased = false
+            let mut_prev = prev_cased
+            for i in 0..bs.len() {
+                let c = bs[i]
+                let is_lo = c >= 'a' && c <= 'z'
+                let is_up = c >= 'A' && c <= 'Z'
+                if is_lo || is_up {
+                    has_cased = true
+                    if mut_prev {
+                        if is_up { return .Bool(false) }
+                    } else {
+                        if is_lo { return .Bool(false) }
+                    }
+                    mut_prev = true
+                } else {
+                    mut_prev = false
+                }
+            }
+            return .Bool(has_cased)
+        }
         for i in 0..bs.len() {
             let c = bs[i]
-            let ok = if b is .BytesIsdigit { c >= '0' && c <= '9' }
+            let ok = if b is .BytesIsdigit || b is .BytesIsdecimal || b is .BytesIsnumeric { c >= '0' && c <= '9' }
                 else if b is .BytesIsalpha { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+                else if b is .BytesIsalnum { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') }
                 else { bs_isspace_byte(c) }
             if !ok { return .Bool(false) }
         }
@@ -581,6 +695,11 @@ fn bs_slice(bs: [u8], a: u64, b: u64) -> Vec<u8> {
         mut_i += 1
     }
     out
+}
+
+fn bs_contains_byte(bs: [u8], c: u8) -> bool {
+    for i in 0..bs.len() { if bs[i] == c { return true } }
+    false
 }
 
 fn bs_isspace_byte(c: u8) -> bool {

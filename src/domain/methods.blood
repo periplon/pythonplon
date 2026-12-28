@@ -21,6 +21,8 @@ pub fn builtin_class_method(cid: u32, name: str) -> Option<BuiltinId> {
     if cid == CLS_DICT && name == "fromkeys" { return .Some(.DictFromkeys) }
     if cid == CLS_STR && name == "maketrans" { return .Some(.StrMaketrans) }
     if cid == CLS_BYTES && name == "fromhex" { return .Some(.BytesFromHex) }
+    if cid == CLS_BYTES && name == "maketrans" { return .Some(.BytesMaketrans) }
+    if cid == CLS_INT && name == "from_bytes" { return .Some(.IntFromBytes) }
     if cid == CLS_FLOAT && name == "fromhex" { return .Some(.FloatFromHex) }
     if cid == CLS_TYPE && name == "__new__" { return .Some(.TypeNew) }
     if cid == CLS_TYPE && name == "__call__" { return .Some(.TypeCall) }
@@ -119,6 +121,15 @@ fn bytes_method_id(name: str) -> Option<BuiltinId> {
     else if name == "removesuffix" { .Some(.BytesRemovesuffix) }
     else if name == "hex" { .Some(.BytesHex) }
     else if name == "fromhex" { .Some(.BytesFromHex) }
+    else if name == "expandtabs" { .Some(.BytesExpandtabs) }
+    else if name == "translate" { .Some(.BytesTranslate) }
+    else if name == "maketrans" { .Some(.BytesMaketrans) }
+    else if name == "isalnum" { .Some(.BytesIsalnum) }
+    else if name == "isascii" { .Some(.BytesIsascii) }
+    else if name == "isdecimal" { .Some(.BytesIsdecimal) }
+    else if name == "isnumeric" { .Some(.BytesIsnumeric) }
+    else if name == "istitle" { .Some(.BytesIstitle) }
+    else if name == "swapcase" { .Some(.BytesSwapcase) }
     else if name == "append" { .Some(.ByteArrayAppend) }
     else if name == "extend" { .Some(.ByteArrayExtend) }
     else if name == "insert" { .Some(.ByteArrayInsert) }
@@ -189,6 +200,9 @@ fn set_method_id(name: str) -> Option<BuiltinId> {
 fn int_method_id(name: str) -> Option<BuiltinId> {
     if name == "bit_length" { .Some(.IntBitLength) }
     else if name == "bit_count" { .Some(.IntBitCount) }
+    else if name == "to_bytes" { .Some(.IntToBytes) }
+    else if name == "as_integer_ratio" { .Some(.IntAsIntegerRatio) }
+    else if name == "__index__" { .Some(.IntIndex) }
     else { .None }
 }
 

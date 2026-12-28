@@ -12,7 +12,16 @@ fn host_io_error(e: std.sys.IoError) -> PyErr {
         _ => CLS_OS_ERROR
     }
     let msg0 = std.sys.IoKind.message(e.kind)
-    make_err(cls, "${msg0}: ${e.path}")
+    let eno: i64 = match e.kind {
+        .NotFound => 2
+        .Exists => 17
+        .IsDir => 21
+        .NotDir => 20
+        .Denied => 13
+        .NotPermitted => 1
+        _ => 5
+    }
+    PyErr { cls, msg: "${msg0}: ${e.path}", err_no: eno, err_filename: e.path.clone() }
 }
 
 fn host_arg_str(mut vm: Vm, args: [Value], idx: u64, fname: str) -> str fails { PyErr } {
@@ -81,6 +90,41 @@ pub fn host_fs_stat(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     no_kwargs("fs_stat", kwargs)?
     need_count("fs_stat", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_stat")?
+    let resolved: Option<str> = try { .Some(std.sys.Fs.resolve(path)?) } catch {
+        e => {
+            if e.kind is .NotFound { fail host_io_error(e) }
+            .None
+        }
+    }
+    let target = match resolved { .Some(r) => r, .None => path.clone() }
+    let st = std.sys.Fs.stat(target) catch { e => fail host_io_error(e) }
+    let kind: i64 = match st.kind {
+        .File => 0
+        .Dir => 1
+        .Symlink => 2
+        _ => 3
+    }
+    let mtime = st.modified.ns.to_f64() / 1000000000.0
+    let ctime = st.changed.ns.to_f64() / 1000000000.0
+    let vals: Vec<Value> = [
+        .Int(kind),
+        .Int(st.len.to_i64()),
+        .Int(st.mode.to_i64()),
+        .Float(mtime),
+        .Float(mtime),
+        .Float(ctime),
+        .Int(st.inode.to_i64()),
+        .Int(st.dev.to_i64()),
+        .Int(st.nlink.to_i64())
+    ]
+    new_tuple(mut vm, move vals)
+}
+
+pub fn host_fs_lstat(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    no_kwargs("fs_lstat", kwargs)?
+    need_count("fs_lstat", args, 1, 1)?
+    let path = host_arg_str(mut vm, args, 0, "fs_lstat")?
     let st = std.sys.Fs.stat(path) catch { e => fail host_io_error(e) }
     let kind: i64 = match st.kind {
         .File => 0

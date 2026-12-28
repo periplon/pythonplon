@@ -390,6 +390,8 @@ fn init_classes(mut vm: Vm) {
     add_exc_class(mut vm, "ImportWarning", CLS_WARNING)
     add_exc_class(mut vm, "UnicodeWarning", CLS_WARNING)
     add_exc_class(mut vm, "BytesWarning", CLS_WARNING)
+    add_class(mut vm, "code", [CLS_OBJECT])
+    add_class(mut vm, "member_descriptor", [CLS_OBJECT])
 }
 
 fn register_builtin(mut vm: Vm, name: str, f: BuiltinId) {
@@ -403,6 +405,13 @@ fn register_class_name(mut vm: Vm, name: str, cls: u32) {
 }
 
 fn init_builtins(mut vm: Vm) {
+    register_builtin(mut vm, "__pythonplon_time_monotonic", .TimeMonotonic)
+    register_builtin(mut vm, "__pythonplon_time_monotonic_ns", .TimeMonotonicNs)
+    register_builtin(mut vm, "__pythonplon_time_perf_counter", .TimePerfCounter)
+    register_builtin(mut vm, "__pythonplon_time_perf_counter_ns", .TimePerfCounterNs)
+    register_builtin(mut vm, "__pythonplon_time_time", .TimeTime)
+    register_builtin(mut vm, "__pythonplon_time_time_ns", .TimeTimeNs)
+    register_builtin(mut vm, "__pythonplon_time_sleep", .TimeSleep)
     register_builtin(mut vm, "open", .Open)
     register_builtin(mut vm, "__pythonplon_fs_readlink", .FsReadlink)
     register_builtin(mut vm, "__pythonplon_fs_resolve", .FsResolve)
@@ -412,11 +421,14 @@ fn init_builtins(mut vm: Vm) {
     register_builtin(mut vm, "__pythonplon_fs_rmdir", .FsRmdir)
     register_builtin(mut vm, "__pythonplon_fs_remove", .FsRemove)
     register_builtin(mut vm, "__pythonplon_fs_stat", .FsStat)
+    register_builtin(mut vm, "__pythonplon_fs_lstat", .FsLstat)
     register_builtin(mut vm, "__pythonplon_fs_list", .FsList)
     register_builtin(mut vm, "__pythonplon_fs_exists", .FsExists)
     register_builtin(mut vm, "__pythonplon_fs_write", .FsWrite)
     register_builtin(mut vm, "__pythonplon_fs_read", .FsRead)
     register_builtin(mut vm, "print", .Print)
+    register_builtin(mut vm, "input", .Input)
+    register_builtin(mut vm, "breakpoint", .Breakpoint)
     register_builtin(mut vm, "__import__", .ImportBuiltin)
     register_builtin(mut vm, "len", .Len)
     register_builtin(mut vm, "abs", .Abs)
@@ -625,8 +637,49 @@ pub fn bytearray_id(vm: Vm, v: Value) -> Option<u32> {
     Option.None
 }
 
+pub fn inst_base_value(vm: Vm, v: Value) -> Option<Value> {
+    if v is .Instance(iid) {
+        for pair in vm.instances[iid.to_u64()].attrs {
+            if sym_name(vm, pair.0) == "_base" { return Option.Some(pair.1) }
+        }
+    }
+    Option.None
+}
+
+pub fn builtin_storage_base(vm: Vm, cid: u32) -> Option<u32> {
+    let stack: Vec<u32> = Vec.new()
+    stack.push(cid)
+    while stack.len() > 0 {
+        let cur = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if cur < CLS_COUNT {
+            if cur == CLS_LIST || cur == CLS_DICT || cur == CLS_TUPLE || cur == CLS_STR || cur == CLS_SET || cur == CLS_FROZENSET || cur == CLS_BYTES || cur == CLS_BYTEARRAY {
+                return Option.Some(cur)
+            }
+        } else if cur.to_u64() < vm.classes.len() {
+            for b in vm.classes[cur.to_u64()].bases { stack.push(b) }
+        }
+    }
+    Option.None
+}
+
+pub fn memoryview_id(vm: Vm, v: Value) -> Option<u32> {
+    if v is .Instance(iid) {
+        if vm.instances[iid.to_u64()].class == CLS_MEMORYVIEW {
+            for pair in vm.instances[iid.to_u64()].attrs {
+                if sym_name(vm, pair.0) == "_bytes" {
+                    if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+                }
+            }
+        }
+    }
+    Option.None
+}
+
 pub fn byteslike_id(vm: Vm, v: Value) -> Option<u32> {
-    if v is .Bytes(id) { Option.Some(id) } else { bytearray_id(vm, v) }
+    if v is .Bytes(id) { Option.Some(id) }
+    else if bytearray_id(vm, v) is .Some(id) { Option.Some(id) }
+    else { memoryview_id(vm, v) }
 }
 
 pub fn new_bytearray(mut vm: Vm, move bs: Vec<u8>) -> Value {
@@ -973,7 +1026,15 @@ pub fn materialize_err(mut vm: Vm, e: PyErr) -> Value {
     if e.msg.len() > 0 {
         args.push(new_str(mut vm, e.msg.clone()))
     }
-    make_exc_instance(mut vm, e.cls, args)
+    let inst = make_exc_instance(mut vm, e.cls, args)
+    if e.err_no != 0 && inst is .Instance(iid) {
+        let en_sym = vm_intern(mut vm, "errno")
+        vars_set(mut vm.instances[iid.to_u64()].attrs, en_sym, .Int(e.err_no))
+        let fn_sym = vm_intern(mut vm, "filename")
+        let fnv = new_str(mut vm, e.err_filename.clone())
+        vars_set(mut vm.instances[iid.to_u64()].attrs, fn_sym, fnv)
+    }
+    inst
 }
 
 /// Builds a PyErr from a materialised exception instance.
