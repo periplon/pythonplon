@@ -504,8 +504,15 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   parameters, locals, literals, operators, control flow and non-I/O builtins run on a
   `vm_clone` deep copy of the VM on their OS thread while the shared VM is released; their output
   is merged back after completion and exceptions are re-raised in the shared VM. Thus independent
-  CPU-bound Python threads run simultaneously across cores, while shared-state threads use the
-  GIL handoff path. Verified by the threading checks in
+  CPU-bound Python threads run simultaneously across cores. For "mergeable" targets that update
+  shared globals/lists/dicts/sets (including lock-guarded counters and result lists), each thread
+  runs on a private `vm_clone` with a base snapshot; on completion the shared VM is reacquired
+  under its mutex and a transactional shared-heap merge (`merge_shared`) applies additive numeric
+  deltas, list appends/slot updates, dict/set key changes and env variable updates, so all CPU
+  targets run without the GIL. Real-time coordination primitives (`queue.Queue`, `Event.wait`,
+  `Condition.wait`, blocking handshakes) remain on the GIL-handoff path to release the shared VM
+  while waiting. Measured two-thread shared-result burn: 0.41s parallel vs 0.77s sequential
+  (~1.9x throughput). Verified by the threading checks in
   `t3_stdlib_and_language_gaps.py` (76 checks).
 - **Updated verification**: differential conformance **39 / 39** files (~2545 checks) including
   `t3_stdlib_and_language_gaps.py`; Blood tests **55 / 55**; CPython tests **15 / 15 files, 88

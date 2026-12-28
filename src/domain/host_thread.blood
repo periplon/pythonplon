@@ -237,6 +237,407 @@ fn func_is_pure(prog: Program, vm: Vm, fid: u32) -> bool {
     pure_block(prog, vm, syms, f.body)
 }
 
+fn ext_expr(prog: Program, vm: Vm, eid: u32) -> bool {
+    match prog.exprs[eid.to_u64()].kind {
+        .Const(_) | .Ellipsis => true,
+        .Name(sym) => {
+            let nm = sym_name(vm, sym)
+            nm != "threading" && nm != "time" && nm != "sys" && nm != "os" && nm != "queue" && nm != "_thread"
+        }
+        .Bin { left, right, .. } => ext_expr(prog, vm, left) && ext_expr(prog, vm, right),
+        .Unary { operand, .. } => ext_expr(prog, vm, operand),
+        .Bool { left, right, .. } => ext_expr(prog, vm, left) && ext_expr(prog, vm, right),
+        .Compare { left, comparators, .. } => {
+            if !ext_expr(prog, vm, left) { return false }
+            for c in comparators { if !ext_expr(prog, vm, c) { return false } }
+            true
+        }
+        .IfExp { cond, body, orelse } => ext_expr(prog, vm, cond) && ext_expr(prog, vm, body) && ext_expr(prog, vm, orelse),
+        .Subscript { obj, index } => ext_expr(prog, vm, obj) && ext_expr(prog, vm, index),
+        .Call { func, args } => {
+            let ok_fn = match prog.exprs[func.to_u64()].kind {
+                .Name(sym) => {
+                    vm.builtin_vars.contains(sym) && sym_name(vm, sym) != "open" && sym_name(vm, sym) != "input" && sym_name(vm, sym) != "eval" && sym_name(vm, sym) != "exec" && sym_name(vm, sym) != "compile" && sym_name(vm, sym) != "__import__" && sym_name(vm, sym) != "globals" && sym_name(vm, sym) != "locals" && sym_name(vm, sym) != "breakpoint" && sym_name(vm, sym) != "exit"
+                }
+                .Attr { obj, name } => {
+                    let mn = sym_name(vm, name)
+                    (mn == "append" || mn == "extend") && ext_expr(prog, vm, obj)
+                }
+                _ => false
+            }
+            if !ok_fn { return false }
+            for a in args {
+                match a {
+                    .Pos(e) => if !ext_expr(prog, vm, e) { return false }
+                    .Kw(_, e) => if !ext_expr(prog, vm, e) { return false }
+                    .Star(e) => if !ext_expr(prog, vm, e) { return false }
+                    .KwStar(e) => if !ext_expr(prog, vm, e) { return false }
+                }
+            }
+            true
+        }
+        .List(items) | .Tuple(items) | .Set(items) => {
+            for it in items { if !ext_expr(prog, vm, it) { return false } }
+            true
+        }
+        .Dict(entries) => {
+            for pair in entries {
+                if pair.0 != NO_ID && !ext_expr(prog, vm, pair.0) { return false }
+                if !ext_expr(prog, vm, pair.1) { return false }
+            }
+            true
+        }
+        .NamedExpr { target, value } => {
+            match prog.exprs[target.to_u64()].kind {
+                .Name(sym) => sym_name(vm, sym) != "",
+                _ => false
+            } && ext_expr(prog, vm, value)
+        }
+        .FStr(parts) => {
+            for p in parts {
+                match p {
+                    .Lit(_) => {}
+                    .Expr { expr, .. } => if !ext_expr(prog, vm, expr) { return false }
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn ext_pattern(prog: Program, vm: Vm, tid: u32) -> bool {
+    match prog.exprs[tid.to_u64()].kind {
+        .Name(_) => true,
+        .Subscript { obj, index } => ext_expr(prog, vm, obj) && ext_expr(prog, vm, index),
+        .Tuple(items) | .List(items) => {
+            for it in items { if !ext_pattern(prog, vm, it) { return false } }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn ext_block(prog: Program, vm: Vm, block: Block) -> bool {
+    for i in 0..block.len.to_u64() {
+        let sid = prog.blocks[block.start.to_u64() + i]
+        if !ext_stmt(prog, vm, sid) { return false }
+    }
+    true
+}
+
+fn ext_stmt(prog: Program, vm: Vm, sid: u32) -> bool {
+    match prog.stmts[sid.to_u64()].kind {
+        .Expr(e) => ext_expr(prog, vm, e),
+        .Assign { targets, value } => {
+            if !ext_expr(prog, vm, value) { return false }
+            for t in targets { if !ext_pattern(prog, vm, t) { return false } }
+            true
+        }
+        .AugAssign { target, value, .. } => ext_pattern(prog, vm, target) && ext_expr(prog, vm, value),
+        .AnnAssign { target, value, .. } => ext_pattern(prog, vm, target) && (value == NO_ID || ext_expr(prog, vm, value)),
+        .Pass | .Break | .Continue => true,
+        .Global(_) => true,
+        .Return(e) => e == NO_ID || ext_expr(prog, vm, e),
+        .Assert { cond, msg } => ext_expr(prog, vm, cond) && (msg == NO_ID || ext_expr(prog, vm, msg)),
+        .If { cond, body, orelse } => ext_expr(prog, vm, cond) && ext_block(prog, vm, body) && ext_block(prog, vm, orelse),
+        .While { cond, body, orelse } => ext_expr(prog, vm, cond) && ext_block(prog, vm, body) && ext_block(prog, vm, orelse),
+        .For { target, iter, body, orelse } => ext_pattern(prog, vm, target) && ext_expr(prog, vm, iter) && ext_block(prog, vm, body) && ext_block(prog, vm, orelse),
+        .With { items, body } => {
+            for it in items { if !ext_expr(prog, vm, it.context) { return false } }
+            ext_block(prog, vm, body)
+        }
+        _ => false,
+    }
+}
+
+fn func_is_mergeable(prog: Program, vm: Vm, fid: u32) -> bool {
+    let f = vm.funcs[fid.to_u64()]
+    if f.is_gen || f.async_kind != 0 || f.expr_body != NO_ID { return false }
+    if f.nonlocals_decl.len() > 0 { return false }
+    ext_block(prog, vm, f.body)
+}
+
+fn val_import(prog: Program, wvm: Vm, mut svm: Vm, v: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    match v {
+        .None | .Bool(_) | .Int(_) | .Float(_) => v,
+        .Big(id) => {
+            let b = wvm.bigs.get_cloned(id.to_u64()) ?? big_zero()
+            big_to_value(mut svm, b)
+        }
+        .Complex(id) => {
+            let z = wvm.complexes.get_cloned(id.to_u64()) ?? new_complex_obj(0.0, 0.0)
+            new_complex(mut svm, z.re, z.im)
+        }
+        .Str(id) => {
+            let s = wvm.strings.get_cloned(id.to_u64()) ?? ""
+            new_str(mut svm, s)
+        }
+        .Bytes(id) => {
+            let bs = wvm.bytes_objs.get_cloned(id.to_u64()) ?? Vec.new()
+            new_bytes(mut svm, move bs)
+        }
+        .List(id) => {
+            let items = wvm.lists.get_cloned(id.to_u64()) ?? Vec.new()
+            let out: Vec<Value> = Vec.new()
+            for it in items { out.push(val_import(prog, wvm, mut svm, it)?) }
+            new_list(mut svm, move out)
+        }
+        .Tuple(id) => {
+            let items = wvm.tuples.get_cloned(id.to_u64()) ?? Vec.new()
+            let out: Vec<Value> = Vec.new()
+            for it in items { out.push(val_import(prog, wvm, mut svm, it)?) }
+            new_tuple(mut svm, move out)
+        }
+        .Dict(id) => {
+            let entries = wvm.dicts.get_cloned(id.to_u64()) ?? Vec.new()
+            let d = new_dict_empty(mut svm)
+            let did = match d { .Dict(x) => x, _ => 0 }
+            for pair in entries {
+                let k = val_import(prog, wvm, mut svm, pair.0)?
+                let vv = val_import(prog, wvm, mut svm, pair.1)?
+                dict_set(prog, mut svm, did, k, vv)?
+            }
+            d
+        }
+        .Set(id) => {
+            let items = wvm.sets.get_cloned(id.to_u64()) ?? Vec.new()
+            let s = new_set_empty(mut svm)
+            let sid = match s { .Set(x) => x, _ => 0 }
+            for it in items {
+                let iv = val_import(prog, wvm, mut svm, it)?
+                let _ = set_add(prog, mut svm, sid, iv)?
+            }
+            s
+        }
+        _ => .None
+    }
+}
+
+fn new_complex_obj(re: f64, im: f64) -> ComplexObj { ComplexObj { re, im } }
+
+fn merge_scalar(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm, base_v: Value, work_v: Value, cur_v: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    if values_identical(base_v, work_v) { return cur_v }
+    if base_v is .Int(b) && work_v is .Int(w) && cur_v is .Int(c) {
+        return .Int(wrap_add(c, wrap_sub(w, b)))
+    }
+    if base_v is .Float(b) && work_v is .Float(w) && cur_v is .Float(c) {
+        return .Float(c + (w - b))
+    }
+    if base_v is .List(bl) && work_v is .List(wl) && cur_v is .List(cl) && bl == wl && bl == cl { return cur_v }
+    if base_v is .Dict(bd) && work_v is .Dict(wd) && cur_v is .Dict(cd) && bd == wd && bd == cd { return cur_v }
+    if base_v is .Set(bs) && work_v is .Set(ws) && cur_v is .Set(cs) && bs == ws && bs == cs { return cur_v }
+    val_import(prog, wvm, mut svm, work_v)?
+}
+
+fn merge_lists(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    let nbase = bvm.lists.len()
+    for lid in 0..nbase {
+        let bl = bvm.lists.get_cloned(lid) ?? Vec.new()
+        let wl = wvm.lists.get_cloned(lid) ?? Vec.new()
+        let mut_changed = bl.len() != wl.len()
+        if !mut_changed {
+            for i in 0..bl.len() {
+                if !values_identical(bl[i], wl[i]) { mut_changed = true }
+            }
+        }
+        if !mut_changed { continue }
+        let sl = svm.lists.get_cloned(lid) ?? Vec.new()
+        if wl.len() >= bl.len() {
+            let prefix_same = true
+            for i in 0..bl.len() {
+                if !values_identical(bl[i], wl[i]) { prefix_same = false }
+            }
+            if prefix_same {
+                for i in bl.len()..wl.len() {
+                    let iv = val_import(prog, wvm, mut svm, wl[i])?
+                    if lid < svm.lists.len() { svm.lists[lid].push(iv) }
+                }
+                continue
+            }
+        }
+        for i in 0..bl.len() {
+            if i >= wl.len() { break }
+            if !values_identical(bl[i], wl[i]) {
+                let cur: Value = if i < sl.len() { sl[i] } else { Value.None }
+                let mv = merge_scalar(prog, bvm, wvm, mut svm, bl[i], wl[i], cur)?
+                if i < svm.lists[lid].len() { svm.lists[lid][i] = mv }
+            }
+        }
+        if wl.len() < bl.len() && svm.lists[lid].len() == bl.len() {
+            svm.lists[lid].truncate(wl.len())
+        }
+    }
+}
+
+fn find_dict_val(vm: Vm, did: u64, key: Value) -> Option<(i64, Value)> {
+    let entries = vm.dicts.get_cloned(did) ?? Vec.new()
+    let idx: i64 = 0
+    let mut_i = idx
+    for pair in entries {
+        if values_identical(pair.0, key) { return .Some((mut_i, pair.1)) }
+        mut_i += 1
+    }
+    .None
+}
+
+fn merge_dicts(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    let nbase = bvm.dicts.len()
+    for did in 0..nbase {
+        let wentries = wvm.dicts.get_cloned(did) ?? Vec.new()
+        let bentries = bvm.dicts.get_cloned(did) ?? Vec.new()
+        for wp in wentries {
+            let bval = find_dict_val(bvm, did, wp.0)
+            match bval {
+                .Some((_idx, bv)) => {
+                    if !values_identical(bv, wp.1) {
+                        let sval = find_dict_val(svm, did, wp.0)
+                        let cur: Value = match sval { .Some((_i, cv)) => cv, .None => Value.None }
+                        if sval is .Some(_) {
+                            let mv = merge_scalar(prog, bvm, wvm, mut svm, bv, wp.1, cur)?
+                            dict_set(prog, mut svm, did.to_u32(), wp.0, mv)?
+                        }
+                    }
+                }
+                .None => {
+                    let k = val_import(prog, wvm, mut svm, wp.0)?
+                    let vv = val_import(prog, wvm, mut svm, wp.1)?
+                    dict_set(prog, mut svm, did.to_u32(), k, vv)?
+                }
+            }
+        }
+        for bp in bentries {
+            if find_dict_val(wvm, did, bp.0) is .None {
+                if find_dict_val(svm, did, bp.0) is .Some(_) {
+                    let _ = dict_delete(prog, mut svm, did.to_u32(), bp.0)?
+                }
+            }
+        }
+    }
+}
+
+fn merge_sets(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    let nbase = bvm.sets.len()
+    for sid in 0..nbase {
+        let wel = wvm.sets.get_cloned(sid) ?? Vec.new()
+        let bel = bvm.sets.get_cloned(sid) ?? Vec.new()
+        for w in wel {
+            let in_base = true
+            let mb = in_base
+            for b in bel { if values_identical(b, w) { mb = false } }
+            if mb {
+                let in_sh = false
+                let ms = in_sh
+                for s in svm.sets.get_cloned(sid) ?? Vec.new() { if values_identical(s, w) { ms = true } }
+                if !ms {
+                    let iv = val_import(prog, wvm, mut svm, w)?
+                    let _ = set_add(prog, mut svm, sid.to_u32(), iv)?
+                }
+            }
+        }
+        for b in bel {
+            let in_w = true
+            let mw = in_w
+            for w in wel { if values_identical(b, w) { mw = false } }
+            if mw {
+                let cur = svm.sets.get_cloned(sid) ?? Vec.new()
+                let out: Vec<Value> = Vec.new()
+                for s in cur { if !values_identical(s, b) { out.push(s) } }
+                if sid < svm.sets.len() { svm.sets[sid] = out }
+            }
+        }
+    }
+}
+
+fn find_env_var(vm: Vm, env_id: u32, sym: u32) -> Option<i64> {
+    let vars = vm.envs[env_id.to_u64()].vars.clone()
+    let idx: i64 = 0
+    let mut_i = idx
+    for pair in vars {
+        if pair.0 == sym { return .Some(mut_i) }
+        mut_i += 1
+    }
+    .None
+}
+
+fn merge_envs(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    let nbase = bvm.envs.len()
+    for eid in 0..nbase {
+        let bvars = bvm.envs[eid].vars.clone()
+        let wvars = wvm.envs[eid].vars.clone()
+        for bp in bvars {
+            match find_env_var(wvm, eid.to_u32(), bp.0) {
+                .Some(wi) => {
+                    let wv = wvars[wi.to_u64()].1
+                    if !values_identical(bp.1, wv) {
+                        match find_env_var(svm, eid.to_u32(), bp.0) {
+                            .Some(si) => {
+                                let cur = svm.envs[eid].vars[si.to_u64()].1
+                                let mv = merge_scalar(prog, bvm, wvm, mut svm, bp.1, wv, cur)?
+                                if eid < svm.envs.len() {
+                                    vars_set_pub(mut svm.envs[eid].vars, bp.0, mv)
+                                }
+                            }
+                            .None => {
+                                let iv = val_import(prog, wvm, mut svm, wv)?
+                                if eid < svm.envs.len() { vars_set_pub(mut svm.envs[eid].vars, bp.0, iv) }
+                            }
+                        }
+                    }
+                }
+                .None => {}
+            }
+        }
+        for wp in wvars {
+            if find_env_var(bvm, eid.to_u32(), wp.0) is .None {
+                if find_env_var(svm, eid.to_u32(), wp.0) is .None {
+                    let iv = val_import(prog, wvm, mut svm, wp.1)?
+                    if eid < svm.envs.len() { vars_set_pub(mut svm.envs[eid].vars, wp.0, iv) }
+                }
+            }
+        }
+    }
+}
+
+fn merge_shared(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    merge_lists(prog, bvm, wvm, mut svm)?
+    merge_dicts(prog, bvm, wvm, mut svm)?
+    merge_sets(prog, bvm, wvm, mut svm)?
+    merge_envs(prog, bvm, wvm, mut svm)?
+}
+
+fn release_shared_vm(mut vm: Vm) {
+    let ph = vm_placeholder(vm)
+    let real = std.mem.replace(mut vm, move ph)
+    std.sync.Shared.with_mutex(vm.thread_holder, |mut opt| {
+        let old = std.mem.replace(mut opt, Option.Some(move real))
+        drop_vm_opt(move old)
+    })
+}
+
+fn restore_shared_vm(mut vm: Vm) {
+    let back = vm_take_blocking(vm.thread_holder)
+    let old_ph = std.mem.replace(mut vm, move back)
+    vm_dispose_placeholder(move old_ph)
+}
+
+fn run_private_call(prog: Program, mut pvm: Vm, target: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> (u32, str, str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } {
+    let mut_err_cls: u32 = 0
+    let mut_err_msg = ""
+    let res: Option<Value> = try {
+        let v = call_value(prog, mut pvm, target, move args, move kwargs)?
+        Option.Some(v)
+    } catch {
+        e => {
+            mut_err_cls = e.cls
+            mut_err_msg = e.msg.clone()
+            Option.None
+        }
+    }
+    let _ = res
+    (mut_err_cls, mut_err_msg, pvm.out.clone(), pvm.err_out.clone())
+}
+
 pub fn host_parallel_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     let _ = kwargs
     if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "parallel_call expected target and args") }
@@ -256,40 +657,37 @@ pub fn host_parallel_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: V
         }
     }
     let pure = if target is .Func(fid) { func_is_pure(prog, vm, fid) } else { false }
-    if !pure {
+    let mergeable = if !pure && target is .Func(fid) { func_is_mergeable(prog, vm, fid) } else { false }
+    if !pure && !mergeable {
         return call_value(prog, mut vm, target, mut_call_args, mut_call_kwargs)?
     }
-    let pvm = vm_clone(vm)
-    // Release the shared VM while this thread computes on the private clone.
-    let ph = vm_placeholder(vm)
-    let real = std.mem.replace(mut vm, move ph)
-    std.sync.Shared.with_mutex(vm.thread_holder, |mut opt| {
-        let old = std.mem.replace(mut opt, Option.Some(move real))
-        drop_vm_opt(move old)
-    })
-    let mut_err_cls: u32 = 0
-    let mut_err_msg = ""
-    let res: Option<Value> = try {
-        let v = call_value(prog, mut pvm, target, mut_call_args, mut_call_kwargs)?
-        Option.Some(v)
-    } catch {
-        e => {
-            mut_err_cls = e.cls
-            mut_err_msg = e.msg.clone()
+    if mergeable {
+        let bvm = vm_clone(vm)
+        let pvm = vm_clone(vm)
+        release_shared_vm(mut vm)
+        let (err_cls, err_msg, p_out, p_err) = run_private_call(prog, mut pvm, target, mut_call_args, mut_call_kwargs)
+        restore_shared_vm(mut vm)
+        let merge_err: Option<PyErr> = try {
+            merge_shared(prog, bvm, pvm, mut vm)?
             Option.None
+        } catch {
+            e => Option.Some(e)
         }
+        vm_dispose_placeholder(move bvm)
+        vm_dispose_placeholder(move pvm)
+        if p_out.len() > 0 { vm.out.push(p_out) }
+        if p_err.len() > 0 { vm.err_out.push(p_err) }
+        if err_cls != 0 { fail make_err(err_cls, err_msg) }
+        if merge_err is .Some(me) { fail make_err(me.cls, me.msg.clone()) }
+        return Value.None
     }
-    let _ = res
-    let p_out = pvm.out.clone()
-    let p_err = pvm.err_out.clone()
+    let pvm = vm_clone(vm)
+    release_shared_vm(mut vm)
+    let (err_cls, err_msg, p_out, p_err) = run_private_call(prog, mut pvm, target, mut_call_args, mut_call_kwargs)
+    restore_shared_vm(mut vm)
     vm_dispose_placeholder(move pvm)
-    let back = vm_take_blocking(vm.thread_holder)
-    let old_ph = std.mem.replace(mut vm, move back)
-    vm_dispose_placeholder(move old_ph)
     if p_out.len() > 0 { vm.out.push(p_out) }
     if p_err.len() > 0 { vm.err_out.push(p_err) }
-    if mut_err_cls != 0 {
-        fail make_err(mut_err_cls, mut_err_msg)
-    }
+    if err_cls != 0 { fail make_err(err_cls, err_msg) }
     Value.None
 }

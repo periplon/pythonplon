@@ -496,4 +496,9 @@ remains future work.
   and non-I/O builtins (no attributes, subscripts, lambdas, comprehensions, globals/nonlocals or
   dynamic calls); such targets execute on a deep `vm_clone` private VM after releasing the shared
   VM, so their OS threads run bytecode simultaneously without the GIL, then reacquire the shared
-  VM, merge captured output and re-raise any uncaught error by class/message.
+  VM, merge captured output and re-raise any uncaught error by class/message. `func_is_mergeable`
+  extends the admitted subset with global names, subscript reads/writes, `append`/`extend`
+  calls, safe builtins and `with` blocks; those targets run on a private clone with a base
+  snapshot and their changes are merged into the shared VM under the holder mutex via
+  `merge_shared` (additive integer/float deltas, list prefix/suffix and element merges, dict/set
+  key diffs, env variable merges), so the shared heap has no concurrent unsynchronized writers.
