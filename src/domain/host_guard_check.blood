@@ -10,7 +10,7 @@ pub fn guard_target(s: str) -> str {
 
 /// Ask the host guard. `None` means allowed; `Some(reason)` means denied.
 pub fn guard_denial_reason(op: str, target: str, detail: str) -> Option<str> needs { pythonplon.ports.HostGuard } {
-    let req = pythonplon.ports.GuardRequest { op: op.clone(), target: guard_target(target.clone()), detail: guard_target(detail.clone()) }
+    let req = pythonplon.ports.GuardRequest { op: op.clone(), target: target.clone(), detail: guard_target(detail.clone()) }
     match pythonplon.ports.HostGuard.check(req) {
         .Allow => .None
         .Deny { reason } => .Some(reason.clone())
@@ -31,6 +31,20 @@ pub fn guard_denial(op: str, target: str, detail: str) -> Option<PyErr> needs { 
 pub fn guard_io_denial(op: str, target: str) -> Option<std.sys.IoError> needs { pythonplon.ports.HostGuard } {
     if guard_denial_reason(op, target.clone(), "".clone()) is .Some(_reason) {
         .Some(std.sys.io(.Denied, target.clone()))
+    } else {
+        .None
+    }
+}
+
+/// Filesystem guard that resolves symbolic links and `..` before asking the
+/// host policy, so a symlink inside an allowed prefix cannot alias a path
+/// outside it. The policy sees the canonical target; errors report the
+/// original path.
+pub fn guard_fs_denial(op: str, path: str) -> Option<std.sys.IoError> needs { pythonplon.ports.HostGuard, std.sys.Fs } {
+    let resolved: Option<str> = try { .Some(std.sys.Fs.resolve(path.clone())?) } catch { _ => .None }
+    let canonical = resolved ?? path.clone()
+    if guard_denial_reason(op, canonical.clone(), "requested:${guard_target(path.clone())}".clone()) is .Some(_reason) {
+        .Some(std.sys.io(.Denied, path.clone()))
     } else {
         .None
     }

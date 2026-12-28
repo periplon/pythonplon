@@ -39,7 +39,7 @@ pub fn host_fs_read(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     no_kwargs("fs_read", kwargs)?
     need_count("fs_read", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_read")?
-    if guard_io_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     let data = std.sys.Fs.read(path) catch { e => fail host_io_error(e) }
     let out: Vec<u8> = Vec.new()
     for b in data.view_of() { out.push_byte(b) }
@@ -51,7 +51,7 @@ pub fn host_fs_write(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     no_kwargs("fs_write", kwargs)?
     need_count("fs_write", args, 2, 2)?
     let path = host_arg_str(mut vm, args, 0, "fs_write")?
-    if guard_io_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     let bid = match byteslike_id(vm, args[1]) {
         .Some(id) => id,
         .None => fail make_err(CLS_TYPE_ERROR, "fs_write expected bytes-like data, not '${type_name(vm, args[1])}'")
@@ -66,7 +66,7 @@ pub fn host_fs_exists(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     no_kwargs("fs_exists", kwargs)?
     need_count("fs_exists", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_exists")?
-    if guard_io_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     let ok: bool = try {
         std.sys.Fs.exists(path)?
     } catch {
@@ -80,7 +80,7 @@ pub fn host_fs_list(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     no_kwargs("fs_list", kwargs)?
     need_count("fs_list", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_list")?
-    if guard_io_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     let entries = std.sys.Fs.list(path) catch { e => fail host_io_error(e) }
     let out: Vec<Value> = Vec.new()
     for e in entries {
@@ -94,7 +94,7 @@ pub fn host_fs_stat(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     no_kwargs("fs_stat", kwargs)?
     need_count("fs_stat", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_stat")?
-    if guard_io_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     let resolved: Option<str> = try { .Some(std.sys.Fs.resolve(path)?) } catch {
         e => {
             if e.kind is .NotFound { fail host_io_error(e) }
@@ -130,7 +130,7 @@ pub fn host_fs_lstat(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     no_kwargs("fs_lstat", kwargs)?
     need_count("fs_lstat", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_lstat")?
-    if guard_io_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     let st = std.sys.Fs.stat(path) catch { e => fail host_io_error(e) }
     let kind: i64 = match st.kind {
         .File => 0
@@ -159,7 +159,7 @@ pub fn host_fs_remove(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     no_kwargs("fs_remove", kwargs)?
     need_count("fs_remove", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_remove")?
-    if guard_io_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     let st = std.sys.Fs.stat(path) catch { e => fail host_io_error(e) }
     match st.kind {
         .Dir => fail make_err(CLS_IS_A_DIRECTORY_ERROR, "Is a directory: ${path}"),
@@ -174,7 +174,7 @@ pub fn host_fs_rmdir(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     no_kwargs("fs_rmdir", kwargs)?
     need_count("fs_rmdir", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_rmdir")?
-    if guard_io_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     let st = std.sys.Fs.stat(path) catch { e => fail host_io_error(e) }
     match st.kind {
         .Dir => {}
@@ -194,8 +194,8 @@ pub fn host_fs_rename(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     need_count("fs_rename", args, 2, 2)?
     let from = host_arg_str(mut vm, args, 0, "fs_rename")?
     let to = host_arg_str(mut vm, args, 1, "fs_rename")?
-    if guard_io_denial("fs.write".clone(), from.clone()) is .Some(e) { fail host_io_error(e) }
-    if guard_io_denial("fs.write".clone(), to.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.write".clone(), from.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.write".clone(), to.clone()) is .Some(e) { fail host_io_error(e) }
     std.sys.Fs.rename(from, to) catch { e => fail host_io_error(e) }
     Value.None
 }
@@ -205,7 +205,7 @@ pub fn host_fs_mkdir(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     no_kwargs("fs_mkdir", kwargs)?
     need_count("fs_mkdir", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_mkdir")?
-    if guard_io_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     std.sys.Fs.create_dir(path) catch { e => fail host_io_error(e) }
     Value.None
 }
@@ -215,7 +215,7 @@ pub fn host_fs_makedirs(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec
     no_kwargs("fs_makedirs", kwargs)?
     need_count("fs_makedirs", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_makedirs")?
-    if guard_io_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     std.sys.Fs.make_dir_all(path) catch { e => fail host_io_error(e) }
     Value.None
 }
@@ -225,7 +225,7 @@ pub fn host_fs_resolve(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<
     no_kwargs("fs_resolve", kwargs)?
     need_count("fs_resolve", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_resolve")?
-    if guard_io_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     let res = std.sys.Fs.resolve(path) catch { e => fail host_io_error(e) }
     new_str(mut vm, res)
 }
@@ -235,7 +235,7 @@ pub fn host_fs_readlink(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec
     no_kwargs("fs_readlink", kwargs)?
     need_count("fs_readlink", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_readlink")?
-    if guard_io_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     let res = std.sys.Fs.read_link(path) catch { e => fail host_io_error(e) }
     new_str(mut vm, res)
 }
@@ -246,7 +246,8 @@ pub fn host_fs_symlink(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<
     need_count("fs_symlink", args, 2, 2)?
     let target = host_arg_str(mut vm, args, 0, "fs_symlink")?
     let link = host_arg_str(mut vm, args, 1, "fs_symlink")?
-    if guard_io_denial("fs.write".clone(), link.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.write".clone(), target.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.write".clone(), link.clone()) is .Some(e) { fail host_io_error(e) }
     std.sys.Fs.symlink(target, link) catch { e => fail host_io_error(e) }
     Value.None
 }
@@ -256,7 +257,7 @@ pub fn host_fs_utime(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     no_kwargs("fs_utime", kwargs)?
     need_count("fs_utime", args, 3, 3)?
     let path = host_arg_str(mut vm, args, 0, "fs_utime")?
-    if guard_io_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial("fs.write".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
     let atime: std.sys.FileTime = if args[1] is .None { std.sys.FileTime.Now } else {
         let secs = as_float(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "utime expected float")
         std.sys.FileTime.At { value: std.time.Timestamp { ns: (secs * 1000000000.0).to_i64() } }

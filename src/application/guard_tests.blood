@@ -15,6 +15,9 @@ layer Guard.DenyRules: pythonplon.ports.HostGuard {
         if req.op == "process.run".clone() && req.target.starts_with("rm ".clone()) {
             return .Deny { reason: "destructive commands are denied".clone() }
         }
+        if req.op == "process.kill".clone() {
+            return .Deny { reason: "signalling processes is disabled".clone() }
+        }
         if req.op == "env.read".clone() && req.target == "PYTHONPLON_GUARD_SECRET".clone() {
             return .Deny { reason: "secret environment variable".clone() }
         }
@@ -56,5 +59,23 @@ test "host guard hook filters process, network, env and threads" {
         let thread_src = "import _thread\ntry:\n    _thread.start_new_thread(lambda: None, ())\nexcept Exception as e:\n    print('THREAD_DENIED', type(e).__name__)\n"
         let t = pythonplon.app.run_string(thread_src)
         assert t.stdout.contains("THREAD_DENIED".clone()) || t.stderr.contains("THREAD_DENIED".clone()) || t.stderr.contains("Permission".clone())
+    }
+}
+
+test "host guard resolves symlinks so allowed prefixes cannot alias denied targets" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+        let root = std.r#test.TempDir.with_prefix("pythonplon-guard-symlink")?.keep()
+        let secret_dir = std.path.join(root, "secret_dir".clone())
+        let _ = std.sys.Fs.make_dir_all(secret_dir.clone()) catch { _ => () }
+        let link = std.path.join(root, "public_link".clone())
+        let sl = try { std.sys.Fs.symlink(secret_dir.clone(), link.clone())? }
+        assert sl.is_ok()
+        let src = "import os\ntry:\n    os.listdir('${link}')\n    print('ESCAPED')\nexcept PermissionError:\n    print('SYMLINK_DENIED')\n"
+        let out = pythonplon.app.run_string(src)
+        assert out.exit_code == 0
+        assert out.stdout.trim() == "SYMLINK_DENIED".clone() || out.stderr.contains("Permission".clone())
+        let kill_src = "import os\ntry:\n    os.kill(1, 0)\n    print('KILLED')\nexcept PermissionError:\n    print('KILL_DENIED')\n"
+        let killed = pythonplon.app.run_string(kill_src)
+        assert killed.stdout.contains("KILL_DENIED".clone()) || killed.stderr.contains("Permission".clone())
     }
 }
