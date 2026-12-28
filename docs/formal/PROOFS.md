@@ -490,4 +490,10 @@ remains future work.
   releases the live VM to the holder before joining registry handles, preventing deadlock when
   unjoined/daemon threads remain at program exit. When threads are active, evaluation
   checkpoints (`vm_thread_checkpoint`) periodically perform a zero-duration yield so CPU-bound
-  threads interleave while the single-live-Vm invariant is preserved.
+  threads interleave while the single-live-Vm invariant is preserved. A conservative purity
+  checker (`func_is_pure`) admits function targets that touch only parameters/locals, constants,
+  arithmetic/boolean/comparison ops, control flow, containers built from pure subexpressions,
+  and non-I/O builtins (no attributes, subscripts, lambdas, comprehensions, globals/nonlocals or
+  dynamic calls); such targets execute on a deep `vm_clone` private VM after releasing the shared
+  VM, so their OS threads run bytecode simultaneously without the GIL, then reacquire the shared
+  VM, merge captured output and re-raise any uncaught error by class/message.

@@ -168,7 +168,9 @@ _main_ident = threading.get_ident()
 _lock = threading.Lock()
 _shared = [0]
 _worker_ids = []
+_go = threading.Barrier(4)
 def _worker():
+    _go.wait()
     _worker_ids.append(threading.get_ident())
     for _i in range(50):
         with _lock:

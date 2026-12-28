@@ -63,6 +63,7 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .ThreadStart => host_thread_start(prog, mut vm, args, kwargs)?,
         .ThreadYield => host_thread_yield(prog, mut vm, args, kwargs)?,
         .ThreadIdent => host_thread_ident(prog, mut vm, args, kwargs)?,
+        .ParallelCall => host_parallel_call(prog, mut vm, args, kwargs)?,
         .Len => {
             no_kwargs("len", kwargs)?
             need_count("len", args, 1, 1)?

@@ -228,7 +228,13 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   threads run concurrently. `get_ident`/`get_native_id` report real OS thread ids; locks,
   `RLock`, `Condition`, `Event`, `Semaphore`, `Barrier`, `Queue`, `local`, daemon flags,
   `excepthook`, thread registry (`active_count`/`enumerate`/`current_thread`) and `Thread.join`
-  work. CPU-bound Python code is serialized by the GIL (same as CPython 3.9).
+  work. Pure CPU-bound thread targets (functions whose AST only uses parameters/locals,
+  literals, operators, control flow and safe builtins such as `range`, `len`, `sum`, `print`,
+  with no global/nonlocal access, attributes, subscripts, lambdas or dynamic eval) are classified
+  by a conservative static purity pass and run on a deep-cloned private `Vm` without the GIL, so
+  independent CPU-bound threads execute truly in parallel (output is merged back on completion).
+  Threads sharing mutable Python state remain GIL-serialized to preserve Python shared-object
+  semantics.
 - Execution is bounded through `pythonplon.app.run_*_with_limits(max_steps, timeout_ms)` and CLI
   `--max-steps` / `--timeout-ms`, raising `TimeoutError` and returning exit code 1. There is not
   yet a cross-thread cancel flag or host interrupt hook.

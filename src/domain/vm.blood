@@ -315,6 +315,77 @@ fn drop_thread_vec(move list: Vec<std.sys.Thread<u64>>) {
     std.Vec.drain_with(move list, join_thread_handle)
 }
 
+pub fn vm_clone(vm: Vm) -> Vm {
+    let holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>> = std.sync.Shared.new_mutex(Option<Vm>.None)
+    let holder_vm = std.sync.Shared.share(holder)
+    let registry: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Thread<u64>>>> = std.sync.Shared.new_mutex(Vec.new())
+    let registry_vm = std.sync.Shared.share(registry)
+    let copy = Vm {
+        strings: vm.strings.clone(),
+        bytes_objs: vm.bytes_objs.clone(),
+        lists: vm.lists.clone(),
+        tuples: vm.tuples.clone(),
+        dicts: vm.dicts.clone(),
+        dict_index: vm.dict_index.clone(),
+        dict_next: vm.dict_next.clone(),
+        dict_hashes: vm.dict_hashes.clone(),
+        sets: vm.sets.clone(),
+        funcs: vm.funcs.clone(),
+        bigs: vm.bigs.clone(),
+        complexes: vm.complexes.clone(),
+        classes: vm.classes.clone(),
+        instances: vm.instances.clone(),
+        bounds: vm.bounds.clone(),
+        iters: vm.iters.clone(),
+        modules: vm.modules.clone(),
+        slices: vm.slices.clone(),
+        ranges: vm.ranges.clone(),
+        seq_pool: vm.seq_pool.clone(),
+        zip_pool: vm.zip_pool.clone(),
+        envs: vm.envs.clone(),
+        out: "",
+        err_out: "",
+        symbols: vm.symbols.clone(),
+        sym_map: vm.sym_map.clone(),
+        builtin_vars: vm.builtin_vars.clone(),
+        const_strings: vm.const_strings.clone(),
+        const_bytes: vm.const_bytes.clone(),
+        depth: 0,
+        max_depth: vm.max_depth,
+        exc_stack: Vec.new(),
+        argv: vm.argv.clone(),
+        supers: vm.supers.clone(),
+        cur_env: vm.cur_env,
+        cur_func: vm.cur_func,
+        cur_owner: vm.cur_owner,
+        filename: vm.filename.clone(),
+        expr_depth: 0,
+        repr_depth: 0,
+        eq_depth: 0,
+        codes: vm.codes.clone(),
+        gens: vm.gens.clone(),
+        genexp_codes: vm.genexp_codes.clone(),
+        last_stop_value: .None,
+        module_paths: vm.module_paths.clone(),
+        sys_modules: vm.sys_modules,
+        dyn_progs: vm.dyn_progs.clone(),
+        cur_dyn_prog: vm.cur_dyn_prog,
+        wall_epoch_ns: vm.wall_epoch_ns,
+        wall_perf_ns: vm.wall_perf_ns,
+        steps: 0,
+        max_steps: vm.max_steps,
+        deadline_ns: vm.deadline_ns,
+        thread_holder: holder_vm,
+        thread_registry: registry_vm,
+        env_vars: vm.env_vars.clone(),
+        has_threads: false,
+        thread_quantum: 0,
+    }
+    std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
+    std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
+    copy
+}
+
 pub fn vm_placeholder(vm: Vm) -> Vm {
     let hh = std.sync.Shared.share(vm.thread_holder)
     let tr = std.sync.Shared.share(vm.thread_registry)
@@ -591,6 +662,7 @@ fn init_builtins(mut vm: Vm) {
     register_builtin(mut vm, "__pythonplon_thread_start", .ThreadStart)
     register_builtin(mut vm, "__pythonplon_thread_yield", .ThreadYield)
     register_builtin(mut vm, "__pythonplon_thread_ident", .ThreadIdent)
+    register_builtin(mut vm, "__pythonplon_parallel_call", .ParallelCall)
     register_builtin(mut vm, "__pythonplon_fs_resolve", .FsResolve)
     register_builtin(mut vm, "__pythonplon_fs_makedirs", .FsMakedirs)
     register_builtin(mut vm, "__pythonplon_fs_mkdir", .FsMkdir)

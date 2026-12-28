@@ -141,7 +141,25 @@ def _bootstrap_wrapper(function, args, kwargs):
     finally:
         _release_sentinel_for_current()
 
+class _ThreadProxy:
+    def __init__(self, target):
+        self._target = target
+    def __call__(self, *args, **kwargs):
+        return __pythonplon_parallel_call(self._target, args, kwargs)
+
+def _wrap_thread_target(function):
+    owner = getattr(function, "__self__", None)
+    if owner is None:
+        return
+    fn = getattr(function, "__func__", None)
+    if fn is None or getattr(fn, "__name__", "") != "_bootstrap":
+        return
+    tgt = getattr(owner, "_target", None)
+    if tgt is not None and not isinstance(tgt, _ThreadProxy):
+        owner._target = _ThreadProxy(tgt)
+
 def start_new_thread(function, args, kwargs=None):
+    _wrap_thread_target(function)
     return __pythonplon_thread_start(_bootstrap_wrapper, function, args, kwargs)
 
 def _count():

@@ -68,7 +68,7 @@ PASS os_urandom (8, True)
 PASS os_chmod 384
 PASS threads_lock_counter 200
 PASS threads_active_after_join 1
-FAIL threads_distinct_idents False != True
+PASS threads_distinct_idents True
 PASS threads_names_alive True
 PASS threads_local (['worker'], 'main')
 PASS threads_event ['done']

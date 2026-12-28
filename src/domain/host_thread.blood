@@ -107,3 +107,189 @@ pub fn vm_thread_checkpoint(prog: Program, mut vm: Vm) needs { std.sys.Fs, std.s
         }
     }
 }
+
+fn sym_allowed(syms: Vec<u32>, sym: u32, vm: Vm) -> bool {
+    for s in syms { if s == sym { return true } }
+    if vm.builtin_vars.contains(sym) {
+        let nm = sym_name(vm, sym)
+        if nm == "open" || nm == "input" || nm == "eval" || nm == "exec" || nm == "compile" || nm == "__import__" || nm == "globals" || nm == "locals" || nm == "breakpoint" || nm == "exit" || nm == "help" {
+            return false
+        }
+        return true
+    }
+    false
+}
+
+fn pure_block(prog: Program, vm: Vm, syms: Vec<u32>, block: Block) -> bool {
+    for i in 0..block.len.to_u64() {
+        let sid = prog.blocks[block.start.to_u64() + i]
+        if !pure_stmt(prog, vm, syms, sid) { return false }
+    }
+    true
+}
+
+fn pure_target_name(prog: Program, vm: Vm, syms: Vec<u32>, tid: u32) -> bool {
+    match prog.exprs[tid.to_u64()].kind {
+        .Name(sym) => {
+            if syms.contains(sym) { return false }
+            sym_allowed(syms, sym, vm)
+        }
+        _ => false
+    }
+}
+
+fn pure_expr(prog: Program, vm: Vm, syms: Vec<u32>, eid: u32) -> bool {
+    match prog.exprs[eid.to_u64()].kind {
+        .Const(_) | .Ellipsis => true,
+        .Name(sym) => sym_allowed(syms, sym, vm),
+        .Bin { left, right, .. } => pure_expr(prog, vm, syms, left) && pure_expr(prog, vm, syms, right),
+        .Unary { operand, .. } => pure_expr(prog, vm, syms, operand),
+        .Bool { left, right, .. } => pure_expr(prog, vm, syms, left) && pure_expr(prog, vm, syms, right),
+        .Compare { left, comparators, .. } => {
+            if !pure_expr(prog, vm, syms, left) { return false }
+            for c in comparators { if !pure_expr(prog, vm, syms, c) { return false } }
+            true
+        }
+        .IfExp { cond, body, orelse } => pure_expr(prog, vm, syms, cond) && pure_expr(prog, vm, syms, body) && pure_expr(prog, vm, syms, orelse),
+        .Call { func, args } => {
+            if !pure_target_name(prog, vm, syms, func) { return false }
+            for a in args {
+                match a {
+                    .Pos(e) => if !pure_expr(prog, vm, syms, e) { return false }
+                    .Kw(_, e) => if !pure_expr(prog, vm, syms, e) { return false }
+                    .Star(e) => if !pure_expr(prog, vm, syms, e) { return false }
+                    .KwStar(e) => if !pure_expr(prog, vm, syms, e) { return false }
+                }
+            }
+            true
+        }
+        .List(items) | .Tuple(items) | .Set(items) => {
+            for it in items { if !pure_expr(prog, vm, syms, it) { return false } }
+            true
+        }
+        .Dict(entries) => {
+            for pair in entries {
+                if pair.0 != NO_ID && !pure_expr(prog, vm, syms, pair.0) { return false }
+                if !pure_expr(prog, vm, syms, pair.1) { return false }
+            }
+            true
+        }
+        .NamedExpr { target, value } => {
+            match prog.exprs[target.to_u64()].kind {
+                .Name(sym) => {
+                    if !sym_allowed(syms, sym, vm) { return false }
+                    pure_expr(prog, vm, syms, value)
+                }
+                _ => false
+            }
+        }
+        .FStr(parts) => {
+            for p in parts {
+                match p {
+                    .Lit(_) => {}
+                    .Expr { expr, .. } => if !pure_expr(prog, vm, syms, expr) { return false }
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+fn pure_pattern(prog: Program, vm: Vm, syms: Vec<u32>, tid: u32) -> bool {
+    match prog.exprs[tid.to_u64()].kind {
+        .Name(sym) => syms.contains(sym) && sym_allowed(syms, sym, vm),
+        _ => false
+    }
+}
+
+fn pure_stmt(prog: Program, vm: Vm, syms: Vec<u32>, sid: u32) -> bool {
+    match prog.stmts[sid.to_u64()].kind {
+        .Expr(e) => pure_expr(prog, vm, syms, e),
+        .Assign { targets, value } => {
+            if !pure_expr(prog, vm, syms, value) { return false }
+            for t in targets { if !pure_pattern(prog, vm, syms, t) { return false } }
+            true
+        }
+        .AugAssign { target, value, .. } => {
+            pure_pattern(prog, vm, syms, target) && pure_expr(prog, vm, syms, value)
+        }
+        .AnnAssign { target, value, .. } => {
+            pure_pattern(prog, vm, syms, target) && (value == NO_ID || pure_expr(prog, vm, syms, value))
+        }
+        .Pass | .Break | .Continue => true,
+        .Return(e) => e == NO_ID || pure_expr(prog, vm, syms, e),
+        .Assert { cond, msg } => pure_expr(prog, vm, syms, cond) && (msg == NO_ID || pure_expr(prog, vm, syms, msg)),
+        .If { cond, body, orelse } => pure_expr(prog, vm, syms, cond) && pure_block(prog, vm, syms, body) && pure_block(prog, vm, syms, orelse),
+        .While { cond, body, orelse } => pure_expr(prog, vm, syms, cond) && pure_block(prog, vm, syms, body) && pure_block(prog, vm, syms, orelse),
+        .For { target, iter, body, orelse } => pure_pattern(prog, vm, syms, target) && pure_expr(prog, vm, syms, iter) && pure_block(prog, vm, syms, body) && pure_block(prog, vm, syms, orelse),
+        _ => false,
+    }
+}
+
+fn func_is_pure(prog: Program, vm: Vm, fid: u32) -> bool {
+    let f = vm.funcs[fid.to_u64()]
+    if f.is_gen || f.async_kind != 0 || f.expr_body != NO_ID { return false }
+    if f.globals_decl.len() > 0 || f.nonlocals_decl.len() > 0 { return false }
+    let syms: Vec<u32> = Vec.new()
+    for p in f.params.clone() { syms.push(p.name) }
+    for l in f.locals.clone() { if !syms.contains(l) { syms.push(l) } }
+    pure_block(prog, vm, syms, f.body)
+}
+
+pub fn host_parallel_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    let _ = kwargs
+    if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "parallel_call expected target and args") }
+    let target = args[0]
+    let mut_call_args: Vec<Value> = Vec.new()
+    let mut_call_kwargs: Vec<(u32, Value)> = Vec.new()
+    if args[1] is .Tuple(tid) {
+        for v in vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new() { mut_call_args.push(v) }
+    }
+    if args.len() >= 3 && args[2] is .Dict(kid) {
+        for pair in vm.dicts.get_cloned(kid.to_u64()) ?? Vec.new() {
+            if pair.0 is .Str(sid) {
+                let nm = str_content(vm, sid)
+                let sym = vm_intern(mut vm, nm)
+                mut_call_kwargs.push((sym, pair.1))
+            }
+        }
+    }
+    let pure = if target is .Func(fid) { func_is_pure(prog, vm, fid) } else { false }
+    if !pure {
+        return call_value(prog, mut vm, target, mut_call_args, mut_call_kwargs)?
+    }
+    let pvm = vm_clone(vm)
+    // Release the shared VM while this thread computes on the private clone.
+    let ph = vm_placeholder(vm)
+    let real = std.mem.replace(mut vm, move ph)
+    std.sync.Shared.with_mutex(vm.thread_holder, |mut opt| {
+        let old = std.mem.replace(mut opt, Option.Some(move real))
+        drop_vm_opt(move old)
+    })
+    let mut_err_cls: u32 = 0
+    let mut_err_msg = ""
+    let res: Option<Value> = try {
+        let v = call_value(prog, mut pvm, target, mut_call_args, mut_call_kwargs)?
+        Option.Some(v)
+    } catch {
+        e => {
+            mut_err_cls = e.cls
+            mut_err_msg = e.msg.clone()
+            Option.None
+        }
+    }
+    let _ = res
+    let p_out = pvm.out.clone()
+    let p_err = pvm.err_out.clone()
+    vm_dispose_placeholder(move pvm)
+    let back = vm_take_blocking(vm.thread_holder)
+    let old_ph = std.mem.replace(mut vm, move back)
+    vm_dispose_placeholder(move old_ph)
+    if p_out.len() > 0 { vm.out.push(p_out) }
+    if p_err.len() > 0 { vm.err_out.push(p_err) }
+    if mut_err_cls != 0 {
+        fail make_err(mut_err_cls, mut_err_msg)
+    }
+    Value.None
+}

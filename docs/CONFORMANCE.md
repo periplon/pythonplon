@@ -498,7 +498,14 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   `std.perf.thread_id()`, sentinel locks model thread lifetime for `join`, and
   `ThreadPoolExecutor` works. While threads are active, a periodic VM checkpoint
   (`vm_thread_checkpoint`, every 2048 evaluation steps) briefly releases and reacquires the VM so
-  CPU-bound threads interleave like a GIL switch interval. Verified by the threading checks in
+  CPU-bound threads interleave like a GIL switch interval. For true parallel CPU execution,
+  `host_parallel_call` statically classifies function targets (`func_is_pure`): functions with no
+  globals/nonlocals, no attributes/subscripts/lambdas/comprehensions/dynamic calls, using only
+  parameters, locals, literals, operators, control flow and non-I/O builtins run on a
+  `vm_clone` deep copy of the VM on their OS thread while the shared VM is released; their output
+  is merged back after completion and exceptions are re-raised in the shared VM. Thus independent
+  CPU-bound Python threads run simultaneously across cores, while shared-state threads use the
+  GIL handoff path. Verified by the threading checks in
   `t3_stdlib_and_language_gaps.py` (76 checks).
 - **Updated verification**: differential conformance **39 / 39** files (~2545 checks) including
   `t3_stdlib_and_language_gaps.py`; Blood tests **55 / 55**; CPython tests **15 / 15 files, 88
