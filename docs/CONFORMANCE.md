@@ -154,6 +154,18 @@ Delta log (same machine, interleaved runs):
   dense symbol-indexed vector instead of a hash map. Internal CLI startup for a one-line script
   fell from ~138 µs to ~112 µs (~19% less) on top of the lazy-shim work; end-to-end wall time is
   ~2.4 ms per process (mostly native exec/dyld overhead) versus ~20 ms for CPython 3.9.
+- Round 10 — memory footprint: `InstObj` stores its two inline attributes with sentinel keys and
+  an overflow side arena (48 bytes instead of 72); the instance arena is split into fixed 4096-entry
+  chunks so growth never copies live objects and peak RSS no longer includes a full old+new buffer;
+  per-dict `Map<u64,u32>` chains became a compact open-addressed `Vec<u32>` index table over the
+  insertion-ordered entries (with stored hashes retained for rehash); and `sort` reuses its input
+  vector, sorts int lists into an `i64` scratch vector and writes back in place, and `list.sort`
+  replaces the list contents directly instead of cloning through a temporary list. Peak RSS
+  (`/usr/bin/time -l`, maximum resident set size): class(300k) **59.1 → 18.3 MB** (−69%),
+  dict(300k) **36.8 → 29.1 MB** (−21%), sort(300k) **19.4 → 17.1 MB** (−12%); every measured
+  kernel is now below CPython's peak RSS (`fib` 3.3 MB vs 9.2 MB, `sum_loop` 3.1 MB vs 9.2 MB,
+  `list` 27.5 MB vs 34.5 MB, `dict` 29.1 MB vs 47.7 MB, `str` 22.3 MB vs 24.6 MB, `sort` 17.1 MB
+  vs 23.1 MB; `class` remains 18.3 MB vs 9.3 MB because arena instances are not garbage-collected).
 
 ## 4. Formal invariants and proofs
 

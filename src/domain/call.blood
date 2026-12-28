@@ -432,7 +432,7 @@ pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value
         let new_kw: Vec<(u32, Value)> = kwargs.clone()
         let made = match nf {
             .Func(_) | .Builtin(_) => call_value(prog, mut vm, nf, move new_args, move new_kw)?,
-            .Instance(did) if vm.instances[did.to_u64()].class == CLS_STATICMETHOD => {
+            .Instance(did) if inst_class(vm, did.to_u64()) == CLS_STATICMETHOD => {
                 let inner = desc_get(vm, nf, "func") ?? Value.None
                 call_value(prog, mut vm, inner, move new_args, move new_kw)?
             }

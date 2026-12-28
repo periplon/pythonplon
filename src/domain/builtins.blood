@@ -547,9 +547,9 @@ fn builtin_sorted(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
     sort_values(prog, mut vm, move items, key_v, reverse)?
 }
 
-/// Stable sort helper shared by `sorted` and `list.sort`.
-pub fn sort_values(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
-    let pairs: Vec<(Value, Value)> = Vec.new()
+/// Stable sort helper shared by `sorted` and `list.sort`; reuses the input
+/// buffer instead of allocating a parallel output vector.
+pub fn sort_sequence(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> Vec<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     let use_key = key_v is .Some(kv) && !(kv is .None)
     if !use_key {
         let mut_all_int = true
@@ -562,25 +562,28 @@ pub fn sort_values(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: Opt
                 if x is .Int(n) { nums.push(n) }
             }
             nums.sort()
-            let out: Vec<Value> = Vec.with_capacity(nums.len())
+            items.clear()
             if reverse {
                 let ri = nums.len()
                 while ri > 0 {
                     ri -= 1
-                    out.push(.Int(nums[ri]))
+                    items.push(.Int(nums[ri]))
                 }
             } else {
-                for n in nums { out.push(.Int(n)) }
+                for n in nums { items.push(.Int(n)) }
             }
-            return new_list(mut vm, move out)
+            return items
         }
+        items.sort_by({ a, b => {
+            let base = py_order(prog, mut vm, a, b, "<")?
+            let lt = if reverse { base > 0 } else { base < 0 }
+            if lt { .Less } else { .Greater }
+        } })?
+        return items
     }
+    let pairs: Vec<(Value, Value)> = Vec.with_capacity(items.len())
     for x in items {
-        let k: Value = if key_v is .Some(kv) && !(kv is .None) {
-            call_value(prog, mut vm, kv, [x], Vec.new())?
-        } else {
-            x
-        }
+        let k: Value = call_value(prog, mut vm, match key_v { .Some(kv) => kv, .None => .None }, [x], Vec.new())?
         pairs.push((k, x))
     }
     pairs.sort_by({ a, b => {
@@ -588,9 +591,13 @@ pub fn sort_values(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: Opt
         let lt = if reverse { base > 0 } else { base < 0 }
         if lt { .Less } else { .Greater }
     } })?
-    let out: Vec<Value> = Vec.new()
-    for pair in pairs { out.push(pair.1) }
-    let _ = use_key
+    items.clear()
+    for pair in pairs { items.push(pair.1) }
+    items
+}
+
+pub fn sort_values(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    let out = sort_sequence(prog, mut vm, move items, key_v, reverse)?
     new_list(mut vm, move out)
 }
 
@@ -830,7 +837,7 @@ fn builtin_type_new(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     // __set_name__ hooks
     for pair in attrs {
         if pair.1 is .Instance(did) {
-            let dcls = vm.instances[did.to_u64()].class
+            let dcls = inst_class(vm, did.to_u64())
             if lookup_class_attr(vm, dcls, "__set_name__") is .Some(setter) {
                 let m = bind_if_method(mut vm, setter, pair.1)
                 let key = sym_name(vm, pair.0)
@@ -1296,7 +1303,7 @@ fn builtin_dir(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
 for pair in _iattrs_1 {
             names.push(new_str(mut vm, sym_name(vm, pair.0)))
         }
-        let icls = vm.instances[id.to_u64()].class
+        let icls = inst_class(vm, id.to_u64())
         if icls.to_u64() < vm.classes.len() {
             for pair in vm.classes[icls.to_u64()].attrs {
                 names.push(new_str(mut vm, sym_name(vm, pair.0)))

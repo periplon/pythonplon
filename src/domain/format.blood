@@ -308,7 +308,7 @@ fn instance_repr(prog: Program, mut vm: Vm, v: Value) -> str needs {std.sys.Fs, 
         return out
     }
     if v is .Instance(iid) {
-        let vcls = vm.instances[iid.to_u64()].class
+        let vcls = inst_class(vm, iid.to_u64())
         if vcls == CLS_DICT_KEYS || vcls == CLS_DICT_VALUES || vcls == CLS_DICT_ITEMS {
             let label = if vcls == CLS_DICT_KEYS { "dict_keys" } else if vcls == CLS_DICT_VALUES { "dict_values" } else { "dict_items" }
             let items = collect_iter(prog, mut vm, v)?

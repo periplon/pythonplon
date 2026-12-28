@@ -1808,7 +1808,7 @@ fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepO
                 } else {
                     fail make_err(CLS_TYPE_ERROR, "object ${type_name(vm, inner)} can't be used in 'await' expression")
                 }
-            } else if inner is .Instance(iid) && vm.instances[iid.to_u64()].class == CLS_ASYNC_OP {
+            } else if inner is .Instance(iid) && inst_class(vm, iid.to_u64()) == CLS_ASYNC_OP {
                 mut_deleg = make_asyncgen_wrap(mut vm, inner)?
             } else {
                 let awaitm: Option<Value> = if inner is .Instance(_) {

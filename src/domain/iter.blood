@@ -68,7 +68,7 @@ pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value needs {std.sys.Fs, 
                 return it
             }
             if v is .Instance(iid) {
-                let vcls = vm.instances[iid.to_u64()].class
+                let vcls = inst_class(vm, iid.to_u64())
                 if (vcls == CLS_DICT_KEYS || vcls == CLS_DICT_VALUES || vcls == CLS_DICT_ITEMS) && dict_view_dict_id(vm, iid) is .Some(did) {
                     let it = if vcls == CLS_DICT_KEYS { new_iter(mut vm, .DictKeys(did)) }
                         else if vcls == CLS_DICT_VALUES { new_iter(mut vm, .DictValues(did)) }

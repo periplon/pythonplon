@@ -219,7 +219,7 @@ pub fn py_len(prog: Program, mut vm: Vm, v: Value) -> u64 needs {std.sys.Fs, std
             if memoryview_id(vm, v) is .Some(bid) { return vm.bytes_objs[bid.to_u64()].len() }
             if frozenset_id(vm, v) is .Some(fsid) { return vm.sets[fsid.to_u64()].len() }
             if v is .Instance(iid) {
-                let vcls = vm.instances[iid.to_u64()].class
+                let vcls = inst_class(vm, iid.to_u64())
                 if (vcls == CLS_DICT_KEYS || vcls == CLS_DICT_VALUES || vcls == CLS_DICT_ITEMS) && dict_view_dict_id(vm, iid) is .Some(did) {
                     return vm.dicts[did.to_u64()].len()
                 }
@@ -436,10 +436,10 @@ fn set_eq(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool needs {std.sys.Fs, 
 
 fn dict_view_eq(prog: Program, mut vm: Vm, a: Value, b: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     if a is .Instance(aid) {
-        let acls = vm.instances[aid.to_u64()].class
+        let acls = inst_class(vm, aid.to_u64())
         if acls == CLS_DICT_KEYS || acls == CLS_DICT_ITEMS {
             if b is .Instance(bid) {
-                let bcls = vm.instances[bid.to_u64()].class
+                let bcls = inst_class(vm, bid.to_u64())
                 if bcls == acls {
                     let xs = collect_iter(prog, mut vm, a)?
                     let ys = collect_iter(prog, mut vm, b)?
@@ -455,7 +455,7 @@ fn dict_view_eq(prog: Program, mut vm: Vm, a: Value, b: Value) -> bool needs {st
 
 fn instance_eq(prog: Program, mut vm: Vm, inst: Value, other: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     if inst is .Instance(iid) {
-        let cls = vm.instances[iid.to_u64()].class
+        let cls = inst_class(vm, iid.to_u64())
         if cls == CLS_DICT_KEYS || cls == CLS_DICT_ITEMS {
             if dict_view_eq(prog, mut vm, inst, other)? { return true }
         }
@@ -827,7 +827,7 @@ pub fn py_contains(prog: Program, mut vm: Vm, container: Value, item: Value) -> 
                 return false
             }
             if container is .Instance(iid) {
-                let vcls = vm.instances[iid.to_u64()].class
+                let vcls = inst_class(vm, iid.to_u64())
                 if (vcls == CLS_DICT_KEYS || vcls == CLS_DICT_VALUES || vcls == CLS_DICT_ITEMS) && dict_view_dict_id(vm, iid) is .Some(did) {
                     let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
                     if vcls == CLS_DICT_KEYS {

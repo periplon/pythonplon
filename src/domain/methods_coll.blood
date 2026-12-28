@@ -308,7 +308,7 @@ pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value
         .Tuple(tid) => tuple_method(prog, mut vm, b, tid, args)?,
         .Dict(did) => dict_method(prog, mut vm, b, did, args, kwargs)?,
         .Set(sid) => set_method(prog, mut vm, b, sid, args, kwargs)?,
-        .Instance(fid) if vm.instances[fid.to_u64()].class == CLS_FROZENSET => set_method(prog, mut vm, b, 0, args, kwargs)?,
+        .Instance(fid) if inst_class(vm, fid.to_u64()) == CLS_FROZENSET => set_method(prog, mut vm, b, 0, args, kwargs)?,
         .Int(_) | .Bool(_) => int_method(prog, mut vm, b, recv, args, kwargs)?,
         .Big(_) => big_method(prog, mut vm, b, recv, args, kwargs)?,
         .Float(x) => {
@@ -390,23 +390,14 @@ fn list_method(prog: Program, mut vm: Vm, b: BuiltinId, lid: u32, args: Vec<Valu
         let key_v = kw_lookup(vm, kwargs, "key")
         let rev_v = kw_lookup(vm, kwargs, "reverse")
         let reverse = if rev_v is .Some(rv) { truthy(prog, mut vm, rv)? } else { false }
-        let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
-        let sorted = sort_values(prog, mut vm, move items, key_v, reverse)?
-        if sorted is .List(nid) {
-            let new_items = vm.lists.get_cloned(nid.to_u64()) ?? Vec.new()
-            list_contents_to(mut vm, lid, move new_items)
-        }
+        let empty: Vec<Value> = Vec.new()
+        let items = std.mem.replace(mut vm.lists[lid.to_u64()], move empty)
+        let sorted_items = sort_sequence(prog, mut vm, move items, key_v, reverse)?
+        vm.lists[lid.to_u64()] = sorted_items
         return .None
     }
     if b is .ListReverse {
-        let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
-        let out: Vec<Value> = Vec.new()
-        let mut_i: i64 = items.len().to_i64() - 1
-        while mut_i >= 0 {
-            out.push(items[mut_i.to_u64()])
-            mut_i -= 1
-        }
-        list_contents_to(mut vm, lid, move out)
+        vm.lists[lid.to_u64()].reverse()
         return .None
     }
     if b is .ListClear {
@@ -546,7 +537,6 @@ fn dict_method(prog: Program, mut vm: Vm, b: BuiltinId, did: u32, args: Vec<Valu
     } else if b is .DictClear {
         vm.dicts[did.to_u64()].truncate(0)
         vm.dict_hashes[did.to_u64()].truncate(0)
-        vm.dict_next[did.to_u64()].truncate(0)
         vm.dict_index[did.to_u64()].clear()
         .None
     } else if b is .DictCopy {

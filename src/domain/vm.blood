@@ -61,14 +61,14 @@ pub struct ClassObj {
     has_setattr: bool
 }
 
+@derive(Copy)
 pub struct InstObj {
+    a0v: Value
+    a1v: Value
     class: u32
     a0s: u32
-    a0v: Value
     a1s: u32
-    a1v: Value
-    n_inline: u8
-    attrs: Vec<(u32, Value)>
+    overflow_id: u32
 }
 
 @derive(Copy)
@@ -143,15 +143,15 @@ pub struct Vm {
     lists: Vec<Vec<Value>>
     tuples: Vec<Vec<Value>>
     dicts: Vec<Vec<(Value, Value)>>
-    dict_index: Vec<Map<u64, u32>>
-    dict_next: Vec<Vec<u32>>
+    dict_index: Vec<Vec<u32>>
     dict_hashes: Vec<Vec<u64>>
     sets: Vec<Vec<Value>>
     funcs: Vec<FuncObj>
     bigs: Vec<BigInt>
     complexes: Vec<ComplexObj>
     classes: Vec<ClassObj>
-    instances: Vec<InstObj>
+    instances: Vec<Vec<InstObj>>
+    instance_extra: Vec<Vec<(u32, Value)>>
     bounds: Vec<BoundObj>
     iters: Vec<IterObj>
     modules: Vec<ModuleObj>
@@ -219,7 +219,6 @@ pub fn vm_init(prog: Program) -> Vm {
         tuples: Vec.new(),
         dicts: Vec.new(),
         dict_index: Vec.new(),
-        dict_next: Vec.new(),
         dict_hashes: Vec.new(),
         sets: Vec.new(),
         funcs: Vec.new(),
@@ -227,6 +226,7 @@ pub fn vm_init(prog: Program) -> Vm {
         complexes: Vec.new(),
         classes: Vec.with_capacity(140),
         instances: Vec.new(),
+        instance_extra: Vec.new(),
         bounds: Vec.new(),
         iters: Vec.new(),
         modules: Vec.new(),
@@ -344,7 +344,6 @@ pub fn vm_clone(vm: Vm) -> Vm {
         tuples: vm.tuples.clone(),
         dicts: vm.dicts.clone(),
         dict_index: vm.dict_index.clone(),
-        dict_next: vm.dict_next.clone(),
         dict_hashes: vm.dict_hashes.clone(),
         sets: vm.sets.clone(),
         funcs: vm.funcs.clone(),
@@ -352,6 +351,7 @@ pub fn vm_clone(vm: Vm) -> Vm {
         complexes: vm.complexes.clone(),
         classes: vm.classes.clone(),
         instances: vm.instances.clone(),
+        instance_extra: vm.instance_extra.clone(),
         bounds: vm.bounds.clone(),
         iters: vm.iters.clone(),
         modules: vm.modules.clone(),
@@ -415,7 +415,6 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         tuples: Vec.new(),
         dicts: Vec.new(),
         dict_index: Vec.new(),
-        dict_next: Vec.new(),
         dict_hashes: Vec.new(),
         sets: Vec.new(),
         funcs: Vec.new(),
@@ -423,6 +422,7 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         complexes: Vec.new(),
         classes: Vec.new(),
         instances: Vec.new(),
+        instance_extra: Vec.new(),
         bounds: Vec.new(),
         iters: Vec.new(),
         modules: Vec.new(),
@@ -927,7 +927,7 @@ pub fn new_tuple(mut vm: Vm, move items: Vec<Value>) -> Value {
 /// Returns the backing set id when `v` is a frozenset instance.
 pub fn frozenset_id(vm: Vm, v: Value) -> Option<u32> {
     if v is .Instance(iid) {
-        if vm.instances[iid.to_u64()].class == CLS_FROZENSET {
+        if inst_class(vm, iid.to_u64()) == CLS_FROZENSET {
             let _iattrs_1 = inst_attr_all(vm, iid)
 for pair in _iattrs_1 {
                 if sym_name(vm, pair.0) == "_set" {
@@ -955,7 +955,7 @@ pub fn new_frozenset_from_set(mut vm: Vm, sid: u32) -> Value {
 
 pub fn bytearray_id(vm: Vm, v: Value) -> Option<u32> {
     if v is .Instance(iid) {
-        if vm.instances[iid.to_u64()].class == CLS_BYTEARRAY {
+        if inst_class(vm, iid.to_u64()) == CLS_BYTEARRAY {
             let _iattrs_2 = inst_attr_all(vm, iid)
 for pair in _iattrs_2 {
                 if sym_name(vm, pair.0) == "_bytes" {
@@ -996,7 +996,7 @@ pub fn builtin_storage_base(vm: Vm, cid: u32) -> Option<u32> {
 
 pub fn memoryview_id(vm: Vm, v: Value) -> Option<u32> {
     if v is .Instance(iid) {
-        if vm.instances[iid.to_u64()].class == CLS_MEMORYVIEW {
+        if inst_class(vm, iid.to_u64()) == CLS_MEMORYVIEW {
             let _iattrs_4 = inst_attr_all(vm, iid)
 for pair in _iattrs_4 {
                 if sym_name(vm, pair.0) == "_bytes" {
@@ -1048,8 +1048,7 @@ for pair in _iattrs_5 {
 pub fn new_dict_empty(mut vm: Vm) -> Value {
     let id = vm.dicts.len().to_u32()
     vm.dicts.push(Vec.new())
-    vm.dict_index.push(Map.new())
-    vm.dict_next.push(Vec.new())
+    vm.dict_index.push(Vec.new())
     vm.dict_hashes.push(Vec.new())
     .Dict(id)
 }
@@ -1073,108 +1072,172 @@ pub fn new_generic_alias(prog: Program, mut vm: Vm, origin: Value, args_val: Val
     push_instance_attrs(mut vm, CLS_GENERIC_ALIAS, move attrs)
 }
 
-pub fn make_inst_obj(class: u32, move attrs: Vec<(u32, Value)>) -> InstObj {
+pub const INST_CHUNK_SHIFT: u64 = 12
+pub const INST_CHUNK_MASK: u64 = 4095
+pub const INST_CHUNK_CAP: u64 = 4096
+
+pub fn inst_count(vm: Vm) -> u32 {
+    let nc = vm.instances.len()
+    if nc == 0 { return 0 }
+    ((nc - 1) * INST_CHUNK_CAP + vm.instances[nc - 1].len()).to_u32()
+}
+
+fn push_inst(mut vm: Vm, obj: InstObj) -> u32 {
+    let id = inst_count(vm)
+    let ci = id.to_u64() >> INST_CHUNK_SHIFT
+    if ci >= vm.instances.len() {
+        vm.instances.push(Vec.with_capacity(INST_CHUNK_CAP))
+    }
+    vm.instances[ci].push(obj)
+    id
+}
+
+fn inst_at(vm: Vm, iid: u32) -> InstObj {
+    let u = iid.to_u64()
+    vm.instances[u >> INST_CHUNK_SHIFT][u & INST_CHUNK_MASK]
+}
+
+fn inst_put(mut vm: Vm, iid: u32, obj: InstObj) {
+    let u = iid.to_u64()
+    vm.instances[u >> INST_CHUNK_SHIFT][u & INST_CHUNK_MASK] = obj
+}
+
+pub fn inst_class(vm: Vm, idx: u64) -> u32 {
+    vm.instances[idx >> INST_CHUNK_SHIFT][idx & INST_CHUNK_MASK].class
+}
+
+fn build_inst_with_overflow(mut vm: Vm, class: u32, move attrs: Vec<(u32, Value)>) -> InstObj {
     let n = attrs.len()
     if n == 0 {
-        return InstObj { class, a0s: 0, a0v: .None, a1s: 0, a1v: .None, n_inline: 0, attrs: Vec.new() }
+        return InstObj { a0v: .None, a1v: .None, class, a0s: std.u32.MAX, a1s: std.u32.MAX, overflow_id: std.u32.MAX }
     }
     if n == 1 {
         let p0 = attrs[0]
-        return InstObj { class, a0s: p0.0, a0v: p0.1, a1s: 0, a1v: .None, n_inline: 1, attrs: Vec.new() }
+        return InstObj { a0v: p0.1, a1v: .None, class, a0s: p0.0, a1s: std.u32.MAX, overflow_id: std.u32.MAX }
     }
     let p0 = attrs[0]
     let p1 = attrs[1]
-    let rest: Vec<(u32, Value)> = Vec.new()
-    if n > 2 {
-        for i in 2..n { rest.push(attrs[i]) }
+    if n == 2 {
+        return InstObj { a0v: p0.1, a1v: p1.1, class, a0s: p0.0, a1s: p1.0, overflow_id: std.u32.MAX }
     }
-    InstObj { class, a0s: p0.0, a0v: p0.1, a1s: p1.0, a1v: p1.1, n_inline: 2, attrs: rest }
+    let rest: Vec<(u32, Value)> = Vec.with_capacity(n - 2)
+    let mut_i: u64 = 2
+    while mut_i < n {
+        rest.push(attrs[mut_i])
+        mut_i += 1
+    }
+    let oid = vm.instance_extra.len().to_u32()
+    vm.instance_extra.push(rest)
+    InstObj { a0v: p0.1, a1v: p1.1, class, a0s: p0.0, a1s: p1.0, overflow_id: oid }
 }
 
 pub fn push_instance_attrs(mut vm: Vm, class: u32, move attrs: Vec<(u32, Value)>) -> Value {
-    let id = vm.instances.len().to_u32()
-    vm.instances.push(make_inst_obj(class, move attrs))
+    let obj = build_inst_with_overflow(mut vm, class, move attrs)
+    let id = push_inst(mut vm, obj)
     .Instance(id)
 }
 
 pub fn new_instance(mut vm: Vm, class: u32) -> Value {
-    let id = vm.instances.len().to_u32()
-    vm.instances.push(InstObj { class, a0s: 0, a0v: .None, a1s: 0, a1v: .None, n_inline: 0, attrs: Vec.new() })
+    let obj = InstObj { a0v: .None, a1v: .None, class, a0s: std.u32.MAX, a1s: std.u32.MAX, overflow_id: std.u32.MAX }
+    let id = push_inst(mut vm, obj)
     .Instance(id)
 }
 
 pub fn inst_attr_len(vm: Vm, iid: u32) -> u64 {
-    vm.instances[iid.to_u64()].n_inline.to_u64() + vm.instances[iid.to_u64()].attrs.len()
+    let o = inst_at(vm, iid)
+    let mut_n: u64 = 0
+    if o.a0s != std.u32.MAX { mut_n += 1 }
+    if o.a1s != std.u32.MAX { mut_n += 1 }
+    if o.overflow_id != std.u32.MAX {
+        mut_n += vm.instance_extra[o.overflow_id.to_u64()].len()
+    }
+    mut_n
 }
 
 pub fn inst_attr_at(vm: Vm, iid: u32, idx: u64) -> (u32, Value) {
-    let nin = vm.instances[iid.to_u64()].n_inline.to_u64()
-    if idx < nin {
-        if idx == 0 { return (vm.instances[iid.to_u64()].a0s, vm.instances[iid.to_u64()].a0v) }
-        return (vm.instances[iid.to_u64()].a1s, vm.instances[iid.to_u64()].a1v)
+    let o = inst_at(vm, iid)
+    let mut_i = idx
+    if o.a0s != std.u32.MAX {
+        if mut_i == 0 { return (o.a0s, o.a0v) }
+        mut_i -= 1
     }
-    vm.instances[iid.to_u64()].attrs[idx - nin]
+    if o.a1s != std.u32.MAX {
+        if mut_i == 0 { return (o.a1s, o.a1v) }
+        mut_i -= 1
+    }
+    vm.instance_extra[o.overflow_id.to_u64()][mut_i]
 }
 
 pub fn inst_attr_find(vm: Vm, iid: u32, sym: u32) -> Option<Value> {
-    let nin = vm.instances[iid.to_u64()].n_inline
-    if nin > 0 && vm.instances[iid.to_u64()].a0s == sym { return .Some(vm.instances[iid.to_u64()].a0v) }
-    if nin > 1 && vm.instances[iid.to_u64()].a1s == sym { return .Some(vm.instances[iid.to_u64()].a1v) }
-    let n = vm.instances[iid.to_u64()].attrs.len()
-    for i in 0..n {
-        if vm.instances[iid.to_u64()].attrs[i].0 == sym { return .Some(vm.instances[iid.to_u64()].attrs[i].1) }
+    let o = inst_at(vm, iid)
+    if o.a0s == sym { return .Some(o.a0v) }
+    if o.a1s == sym { return .Some(o.a1v) }
+    if o.overflow_id != std.u32.MAX {
+        let ov = o.overflow_id.to_u64()
+        let n = vm.instance_extra[ov].len()
+        for i in 0..n {
+            if vm.instance_extra[ov][i].0 == sym { return .Some(vm.instance_extra[ov][i].1) }
+        }
     }
     .None
 }
 
 pub fn inst_attr_set(mut vm: Vm, iid: u32, sym: u32, v: Value) {
-    let nin = vm.instances[iid.to_u64()].n_inline
-    if nin > 0 && vm.instances[iid.to_u64()].a0s == sym {
-        vm.instances[iid.to_u64()].a0v = v
+    let o = inst_at(vm, iid)
+    if o.a0s == sym {
+        inst_put(mut vm, iid, InstObj { a0v: v, a1v: o.a1v, class: o.class, a0s: o.a0s, a1s: o.a1s, overflow_id: o.overflow_id })
         return
     }
-    if nin > 1 && vm.instances[iid.to_u64()].a1s == sym {
-        vm.instances[iid.to_u64()].a1v = v
+    if o.a1s == sym {
+        inst_put(mut vm, iid, InstObj { a0v: o.a0v, a1v: v, class: o.class, a0s: o.a0s, a1s: o.a1s, overflow_id: o.overflow_id })
         return
     }
-    if nin == 0 {
-        vm.instances[iid.to_u64()].a0s = sym
-        vm.instances[iid.to_u64()].a0v = v
-        vm.instances[iid.to_u64()].n_inline = 1
+    if o.a0s == std.u32.MAX {
+        inst_put(mut vm, iid, InstObj { a0v: v, a1v: o.a1v, class: o.class, a0s: sym, a1s: o.a1s, overflow_id: o.overflow_id })
         return
     }
-    if nin == 1 {
-        vm.instances[iid.to_u64()].a1s = sym
-        vm.instances[iid.to_u64()].a1v = v
-        vm.instances[iid.to_u64()].n_inline = 2
+    if o.a1s == std.u32.MAX {
+        inst_put(mut vm, iid, InstObj { a0v: o.a0v, a1v: v, class: o.class, a0s: o.a0s, a1s: sym, overflow_id: o.overflow_id })
         return
     }
-    let n = vm.instances[iid.to_u64()].attrs.len()
+    let mut_oid = o.overflow_id
+    if mut_oid == std.u32.MAX {
+        mut_oid = vm.instance_extra.len().to_u32()
+        vm.instance_extra.push(Vec.with_capacity(2))
+        inst_put(mut vm, iid, InstObj { a0v: o.a0v, a1v: o.a1v, class: o.class, a0s: o.a0s, a1s: o.a1s, overflow_id: mut_oid })
+    }
+    let ov = mut_oid.to_u64()
+    let n = vm.instance_extra[ov].len()
     for i in 0..n {
-        if vm.instances[iid.to_u64()].attrs[i].0 == sym {
-            vm.instances[iid.to_u64()].attrs[i] = (sym, v)
+        if vm.instance_extra[ov][i].0 == sym {
+            vm.instance_extra[ov][i] = (sym, v)
             return
         }
     }
-    vm.instances[iid.to_u64()].attrs.push((sym, v))
+    vm.instance_extra[ov].push((sym, v))
 }
 
 pub fn inst_attr_all(vm: Vm, iid: u32) -> Vec<(u32, Value)> {
-    let nin = vm.instances[iid.to_u64()].n_inline.to_u64()
-    let nov = vm.instances[iid.to_u64()].attrs.len()
+    let o = inst_at(vm, iid)
+    let nin: u64 = (if o.a0s != std.u32.MAX { 1 } else { 0 }) + (if o.a1s != std.u32.MAX { 1 } else { 0 })
+    let nov = if o.overflow_id != std.u32.MAX { vm.instance_extra[o.overflow_id.to_u64()].len() } else { 0 }
     let out: Vec<(u32, Value)> = Vec.with_capacity(nin + nov)
-    if nin > 0 { out.push((vm.instances[iid.to_u64()].a0s, vm.instances[iid.to_u64()].a0v)) }
-    if nin > 1 { out.push((vm.instances[iid.to_u64()].a1s, vm.instances[iid.to_u64()].a1v)) }
-    for i in 0..nov {
-        out.push(vm.instances[iid.to_u64()].attrs[i])
+    if o.a0s != std.u32.MAX { out.push((o.a0s, o.a0v)) }
+    if o.a1s != std.u32.MAX { out.push((o.a1s, o.a1v)) }
+    if o.overflow_id != std.u32.MAX {
+        let ov = o.overflow_id.to_u64()
+        for i in 0..nov { out.push(vm.instance_extra[ov][i]) }
     }
     out
 }
 
 pub fn inst_set_all_attrs(mut vm: Vm, iid: u32, move attrs: Vec<(u32, Value)>) {
-    let cls = vm.instances[iid.to_u64()].class
-    let obj = make_inst_obj(cls, move attrs)
-    vm.instances[iid.to_u64()] = obj
+    let o = inst_at(vm, iid)
+    if o.overflow_id != std.u32.MAX {
+        vm.instance_extra[o.overflow_id.to_u64()].clear()
+    }
+    let obj = build_inst_with_overflow(mut vm, o.class, move attrs)
+    inst_put(mut vm, iid, obj)
 }
 
 pub fn inst_attr_del(mut vm: Vm, iid: u32, sym: u32) -> bool {
@@ -1388,7 +1451,7 @@ pub fn class_of(vm: Vm, v: Value) -> u32 {
         .Class(id) => {
             if id.to_u64() < vm.classes.len() { vm.classes[id.to_u64()].metaclass } else { CLS_TYPE }
         }
-        .Instance(id) => vm.instances[id.to_u64()].class
+        .Instance(id) => inst_class(vm, id.to_u64())
         .Bound(_) => CLS_METHOD
         .Iter(id) => match vm.iters[id.to_u64()].kind {
             .List(_) => CLS_LIST_ITERATOR

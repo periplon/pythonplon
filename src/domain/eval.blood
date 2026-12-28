@@ -75,7 +75,7 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs {std.s
                             let p = vm.envs[env.to_u64()].vars[mut_i]
                             if p.0 == osym {
                                 if p.1 is .Instance(iid) {
-                                    let cls = vm.instances[iid.to_u64()].class
+                                    let cls = inst_class(vm, iid.to_u64())
                                     if !vm.classes[cls.to_u64()].setattr_checked {
                                         let sa_opt = sym_lookup(vm, "__setattr__")
                                         let has_sa = if sa_opt is .Some(sa_sym) { lookup_attr_fast_sym(vm, cls, sa_sym) is .Some(_) } else { false }
@@ -712,7 +712,7 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
         if pair.1 is .Func(fid) {
             vm.funcs[fid.to_u64()].owner_class = cid
         } else if pair.1 is .Instance(did) {
-            let dcls = vm.instances[did.to_u64()].class
+            let dcls = inst_class(vm, did.to_u64())
             let dattrs = inst_attr_all(vm, did)
             for dp in dattrs {
                 let dn = sym_name(vm, dp.0)
@@ -729,7 +729,7 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
     let own_attrs = vm.classes[cid.to_u64()].attrs.clone()
     for pair in own_attrs {
         if pair.1 is .Instance(did) {
-            let dcls = vm.instances[did.to_u64()].class
+            let dcls = inst_class(vm, did.to_u64())
             if lookup_class_attr(vm, dcls, "__set_name__") is .Some(setter) {
                 let m = bind_if_method(mut vm, setter, pair.1)
                 let nm = sym_name(vm, pair.0)
@@ -2229,7 +2229,7 @@ fn eval_call(prog: Program, mut vm: Vm, env: u32, func_e: u32, args: Vec<CallArg
             if !sym_is(vm, name, "__class__") && !sym_is(vm, name, "__dict__") {
                 let mut_shadow = inst_attr_find(vm, iid, name) is .Some(_)
                 if !mut_shadow {
-                    let cls = vm.instances[iid.to_u64()].class
+                    let cls = inst_class(vm, iid.to_u64())
                     if lookup_attr_fast_sym(vm, cls, name) is .Some(.Func(fid)) {
                         if nargs_call == 0 {
                             return call_function_fast(prog, mut vm, fid, o, .None, .None, 1)?
@@ -2348,7 +2348,7 @@ fn eval_call_with_callee(prog: Program, mut vm: Vm, env: u32, callee: Value, arg
 
 fn is_mapping_instance(vm: Vm, v: Value) -> bool {
     if v is .Instance(id) {
-        let cls = vm.instances[id.to_u64()].class
+        let cls = inst_class(vm, id.to_u64())
         lookup_class_attr(vm, cls, "keys") is .Some(_)
     } else {
         false
