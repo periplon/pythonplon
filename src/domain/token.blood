@@ -1,0 +1,117 @@
+/// Python token kinds and the token record produced by the lexer.
+namespace pythonplon.domain
+
+@derive(Copy, std.Eq, std.Show)
+pub enum TokKind {
+    Eof
+    Newline
+    Indent
+    Dedent
+    Name
+    Int
+    Float
+    Str
+    Bytes
+    FString
+    KwFalse
+    KwNone
+    KwTrue
+    KwAnd
+    KwAs
+    KwAssert
+    KwAsync
+    KwAwait
+    KwBreak
+    KwClass
+    KwContinue
+    KwDef
+    KwDel
+    KwElif
+    KwElse
+    KwExcept
+    KwFinally
+    KwFor
+    KwFrom
+    KwGlobal
+    KwIf
+    KwImport
+    KwIn
+    KwIs
+    KwLambda
+    KwNonlocal
+    KwNot
+    KwOr
+    KwPass
+    KwRaise
+    KwReturn
+    KwTry
+    KwWhile
+    KwWith
+    KwYield
+    Plus
+    Minus
+    Star
+    StarStar
+    Slash
+    SlashSlash
+    Percent
+    At
+    LShift
+    RShift
+    Amp
+    Pipe
+    Caret
+    Tilde
+    LT
+    GT
+    LE
+    GE
+    EQ
+    NE
+    LParen
+    RParen
+    LBracket
+    RBracket
+    LBrace
+    RBrace
+    Comma
+    Colon
+    Dot
+    Semicolon
+    Assign
+    Arrow
+    Walrus
+    Ellipsis
+    PlusEq
+    MinusEq
+    StarEq
+    StarStarEq
+    SlashEq
+    SlashSlashEq
+    PercentEq
+    AtEq
+    LShiftEq
+    RShiftEq
+    AmpEq
+    PipeEq
+    CaretEq
+}
+
+/// String literal prefix flags carried in `Token.flags`.
+pub const FLAG_RAW: u32 = 1
+pub const FLAG_BYTES: u32 = 2
+pub const FLAG_FSTRING: u32 = 4
+/// Set when an integer literal does not fit in `i64`.
+pub const FLAG_BIG: u32 = 8
+
+@derive(Copy)
+pub struct Token {
+    kind: TokKind = .Eof
+    text: u32 = 0
+    bytes: u32 = 0
+    num: i64 = 0
+    fnum: f64 = 0.0
+    line: u32 = 0
+    col: u32 = 0
+    flags: u32 = 0
+}

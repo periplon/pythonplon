@@ -1,0 +1,53 @@
+/// Core Python value representation.
+///
+/// A `Value` is a small, `Copy` tagged union. Composite objects live in typed
+/// arenas on `Vm` and are referenced by index, which gives Python reference
+/// semantics (aliasing, mutation through closures) while passing values is a
+/// plain register copy. See ADR 0002.
+namespace pythonplon.domain
+
+@derive(Copy, std.Show)
+pub enum Value {
+    None
+    Bool(bool)
+    Int(i64)
+    Float(f64)
+    Str(u32)
+    Bytes(u32)
+    List(u32)
+    Tuple(u32)
+    Dict(u32)
+    Set(u32)
+    Func(u32)
+    Builtin(u32)
+    Class(u32)
+    Instance(u32)
+    Bound(u32)
+    Iter(u32)
+    Module(u32)
+    Slice(u32)
+    NotImplemented
+    Ellipsis
+}
+
+/// A source constant stored in the program arena. Strings and bytes index the
+/// program pools; the loader materialises them into the VM before execution.
+@derive(Copy, std.Show)
+pub enum Const {
+    None
+    Bool(bool)
+    Int(i64)
+    BigInt(u32)
+    Float(f64)
+    Str(u32)
+    Bytes(u32)
+    Ellipsis
+}
+
+/// A slice descriptor `start:stop:step`; `None` marks an omitted bound.
+@derive(Copy, std.Show)
+pub struct SliceSpec {
+    lower: Option<i64>
+    upper: Option<i64>
+    step: Option<i64>
+}

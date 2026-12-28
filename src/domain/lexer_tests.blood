@@ -1,0 +1,105 @@
+namespace pythonplon.domain
+
+
+fn kinds(src: str) -> Vec<TokKind> fails { PyErr } {
+    let out = lex(src)?
+    let ks: Vec<TokKind> = Vec.new()
+    for t in out.tokens { ks.push(t.kind) }
+    ks
+}
+
+test "empty source yields eof" {
+    let ks = kinds("")?
+    assert ks.len() == 1
+    assert ks[0] == .Eof
+}
+
+test "newlines and indentation" {
+    let out = lex("if x:\n    y = 1\nz = 2\n")?
+    let ks = kinds("if x:\n    y = 1\nz = 2\n")?
+    // if x : NEWLINE INDENT y = 1 NEWLINE DEDENT z = 2 NEWLINE EOF
+    assert ks == [.KwIf, .Name, .Colon, .Newline, .Indent, .Name, .Assign, .Int, .Newline, .Dedent, .Name, .Assign, .Int, .Newline, .Eof]
+    assert out.tokens.len() == 15
+}
+
+test "nested indentation and dedent" {
+    let ks = kinds("if a:\n  if b:\n    c\n  d\ne\n")?
+    assert ks == [.KwIf, .Name, .Colon, .Newline, .Indent, .KwIf, .Name, .Colon, .Newline, .Indent, .Name, .Newline, .Dedent, .Name, .Newline, .Dedent, .Name, .Newline, .Eof]
+}
+
+test "blank lines and comments ignored" {
+    let ks = kinds("# hello\n\n  \nx = 1  # tail\n# end")?
+    assert ks == [.Name, .Assign, .Int, .Newline, .Eof]
+}
+
+test "operators maximal munch" {
+    let ks = kinds("a **= b // c -> d != e <= f == g := h ...")?
+    assert ks == [.Name, .StarStarEq, .Name, .SlashSlash, .Name, .Arrow, .Name, .NE, .Name, .LE, .Name, .EQ, .Name, .Walrus, .Name, .Ellipsis, .Newline, .Eof]
+}
+
+test "implicit line joining in brackets" {
+    let ks = kinds("x = (\n  1 +\n  2\n)\n")?
+    assert ks == [.Name, .Assign, .LParen, .Int, .Plus, .Int, .RParen, .Newline, .Eof]
+}
+
+test "explicit line continuation" {
+    let ks = kinds("x = 1 + \\\n  2\n")?
+    assert ks == [.Name, .Assign, .Int, .Plus, .Int, .Newline, .Eof]
+}
+
+test "numbers" {
+    let out = lex("42 0xFF 0o17 0b1010 1_000 3.14 1e3 2.5e-2 .5 1. 0x_FF")?
+    let ks: Vec<TokKind> = Vec.new()
+    for t in out.tokens { ks.push(t.kind) }
+    assert ks == [.Int, .Int, .Int, .Int, .Int, .Float, .Float, .Float, .Float, .Float, .Int, .Newline, .Eof]
+    assert out.tokens[0].num == 42
+    assert out.tokens[1].num == 255
+    assert out.tokens[2].num == 15
+    assert out.tokens[3].num == 10
+    assert out.tokens[4].num == 1000
+    assert out.tokens[5].fnum == 3.14
+    assert out.tokens[6].fnum == 1000.0
+    assert out.tokens[7].fnum == 0.025
+    assert out.tokens[8].fnum == 0.5
+    assert out.tokens[9].fnum == 1.0
+    assert out.tokens[10].num == 255
+}
+
+test "big int flag" {
+    let out = lex("123456789012345678901234567890")?
+    assert (out.tokens[0].flags & FLAG_BIG) != 0
+}
+
+test "strings simple and escapes" {
+    let out = lex("'abc' \"d\\ne\" 'it\\'s' r'raw\\n' b'bytes\\x00'")?
+    assert out.tokens[0].kind == .Str
+    assert out.strings[out.tokens[0].text] == "abc"
+    assert out.tokens[1].kind == .Str
+    assert out.strings[out.tokens[1].text] == "d\ne"
+    assert out.strings[out.tokens[2].text] == "it's"
+    assert out.strings[out.tokens[3].text] == "raw\\n"
+    assert out.tokens[4].kind == .Bytes
+    assert out.tokens[4].bytes == 0
+}
+
+test "triple quoted string" {
+    let out = lex("x = \"\"\"line1\nline2\"\"\"\n")?
+    assert out.tokens[2].kind == .Str
+    assert out.strings[out.tokens[2].text] == "line1\nline2"
+    assert out.tokens[3].kind == .Newline
+}
+
+test "keywords vs names" {
+    let ks = kinds("def foo(if_): return None")?
+    assert ks == [.KwDef, .Name, .LParen, .Name, .RParen, .Colon, .KwReturn, .KwNone, .Newline, .Eof]
+}
+
+test "semicolon separates statements" {
+    let ks = kinds("a = 1; b = 2\n")?
+    assert ks == [.Name, .Assign, .Int, .Semicolon, .Name, .Assign, .Int, .Newline, .Eof]
+}
+
+test "tabs indent" {
+    let ks = kinds("if x:\n\ty\n")?
+    assert ks == [.KwIf, .Name, .Colon, .Newline, .Indent, .Name, .Newline, .Dedent, .Eof]
+}

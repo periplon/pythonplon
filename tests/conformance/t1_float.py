@@ -1,0 +1,70 @@
+# Tier 1: float literals, arithmetic, repr, comparisons and conversions.
+passed = 0
+failed = 0
+
+
+def check(label, got, want):
+    global passed, failed
+    if got == want:
+        passed += 1
+        print("PASS", label, repr(got))
+    else:
+        failed += 1
+        print("FAIL", label, repr(got), "!=", repr(want))
+
+
+check("float_literal", 3.5, 3.5)
+check("float_from_int", float(4), 4.0)
+check("float_from_str", float("2.25"), 2.25)
+check("float_str_exp", float("1e3"), 1000.0)
+check("float_neg_str", float("-0.5"), -0.5)
+check("float_repr_int_valued", repr(2.0), "2.0")
+check("float_repr_fraction", repr(0.25), "0.25")
+check("float_repr_tenth", repr(0.1), "0.1")
+check("float_repr_sum", repr(0.1 + 0.2), "0.30000000000000004")
+check("float_repr_big", repr(1e20), "1e+20")
+check("float_repr_small", repr(1e-5), "1e-05")
+check("float_repr_small_plain", repr(0.0001), "0.0001")
+check("float_str", str(1.5), "1.5")
+check("float_add", 1.5 + 2.25, 3.75)
+check("float_sub", 1.5 - 2.25, -0.75)
+check("float_mul", 1.5 * 2.0, 3.0)
+check("float_div", 7.0 / 2.0, 3.5)
+check("float_floor_div", 7.0 // 2.0, 3.0)
+check("float_floor_div_neg", -7.0 // 2.0, -4.0)
+check("float_mod", 7.5 % 2.0, 1.5)
+check("float_mod_neg", -7.5 % 2.0, 0.5)
+check("float_power", 2.0 ** 3.0, 8.0)
+check("float_power_frac", 4.0 ** 0.5, 2.0)
+check("mixed_int_float_add", 1 + 2.5, 3.5)
+check("mixed_int_float_mul", 3 * 0.5, 1.5)
+check("mixed_int_float_eq", 1 == 1.0, True)
+check("mixed_int_float_lt", 1.5 < 2, True)
+check("int_to_float_big", float(2 ** 53), 9007199254740992.0)
+check("round_half_even_1", round(2.5), 2)
+check("round_half_even_2", round(3.5), 4)
+check("round_half_even_neg", round(-2.5), -2)
+check("round_digits", round(3.14159, 2), 3.14)
+check("round_ndigits_zero", round(2.675, 2), 2.67)
+check("abs_float", abs(-3.25), 3.25)
+check("cmp_float", (1.0 < 2.0, 2.0 <= 2.0, 3.0 > 2.0, 2.0 >= 2.0), (True, True, True, True))
+check("nan_not_equal_self", (float("nan") == float("nan")), False)
+check("nan_not_less", (float("nan") < 1.0), False)
+check("inf_positive", float("inf") > 1e308, True)
+check("inf_negative", float("-inf") < -1e308, True)
+check("inf_add", float("inf") + 1.0, float("inf"))
+check("inf_repr", repr(float("inf")), "inf")
+check("neg_inf_repr", repr(float("-inf")), "-inf")
+check("nan_repr", repr(float("nan")), "nan")
+check("is_float_check", isinstance(1.0, float), True)
+check("int_float_type", isinstance(1.0, int), False)
+check("zero_float_repr", repr(-0.0), "-0.0")
+check("negative_zero_eq", -0.0 == 0.0, True)
+check("float_bool_zero", bool(0.0), False)
+check("float_bool_nonzero", bool(0.1), True)
+check("float_from_int_div", 1 / 3, 0.3333333333333333)
+check("float_repr_1_3", repr(1 / 3), "0.3333333333333333")
+check("float_is_integer", (2.0).is_integer(), True)
+check("float_is_integer_false", (2.5).is_integer(), False)
+check("float_hex_basic", (1.0).hex(), "0x1.0000000000000p+0")
+print("SUMMARY passed=%d failed=%d" % (passed, failed))

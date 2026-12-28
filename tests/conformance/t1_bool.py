@@ -1,0 +1,71 @@
+# Tier 1: booleans, truthiness, logical operators and comparisons.
+passed = 0
+failed = 0
+
+
+def check(label, got, want):
+    global passed, failed
+    if got == want:
+        passed += 1
+        print("PASS", label, repr(got))
+    else:
+        failed += 1
+        print("FAIL", label, repr(got), "!=", repr(want))
+
+
+check("true_literal", True, True)
+check("false_literal", False, False)
+check("bool_repr_true", repr(True), "True")
+check("bool_repr_false", repr(False), "False")
+check("bool_is_subclass", issubclass(bool, int), True)
+check("bool_true_plus_one", True + 1, 2)
+check("bool_false_plus_one", False + 1, 1)
+check("bool_true_times", True * 7, 7)
+check("bool_false_times", False * 7, 0)
+check("bool_call_zero", bool(0), False)
+check("bool_call_one", bool(1), True)
+check("bool_call_empty_str", bool(""), False)
+check("bool_call_nonempty_str", bool("x"), True)
+check("bool_call_zero_space_str", bool(" "), True)
+check("bool_call_empty_list", bool([]), False)
+check("bool_call_nonempty_list", bool([0]), True)
+check("bool_call_empty_tuple", bool(()), False)
+check("bool_call_empty_dict", bool({}), False)
+check("bool_call_empty_set", bool(set()), False)
+check("bool_call_none", bool(None), False)
+check("bool_call_float_zero", bool(0.0), False)
+check("bool_call_float_neg_zero", bool(-0.0), False)
+check("bool_call_float_nonzero", bool(-0.5), True)
+check("not_true", not True, False)
+check("not_false", not False, True)
+check("not_zero", not 0, True)
+check("not_nonzero", not -3, False)
+check("and_returns_value", 1 and 2, 2)
+check("and_short_circuits", 0 and 2, 0)
+check("and_empty_str", "" and "x", "")
+check("or_returns_first_truthy", 0 or 5, 5)
+check("or_returns_second", 3 or 5, 3)
+check("or_empty", "" or [], [])
+check("and_chain", 1 and 2 and 3, 3)
+check("or_chain", 0 or "" or 7, 7)
+check("nested_bool_expr", (1 and 0) or (2 and 3), 3)
+check("not_and_precedence", not False and False, False)
+check("not_precedence2", not (False and False), True)
+check("eq_int", 1 == 1, True)
+check("neq_int", 1 != 1, False)
+check("lt_int", 1 < 2, True)
+check("le_equal", 2 <= 2, True)
+check("gt_int", 2 > 2, False)
+check("ge_int", 2 >= 2, True)
+check("str_comparison", ("abc" < "abd", "abc" == "abc"), (True, True))
+check("bool_comparison", True == 1, True)
+check("bool_comparison2", False == 0, True)
+check("bool_identity_singleton", (True is True, False is False), (True, True))
+check("chained_and", 1 < 2 and 2 < 3, True)
+check("comparison_chain", 0 <= 1 <= 2 <= 3, True)
+check("comparison_chain_fail", 0 <= 1 <= 0, False)
+check("bool_of_if", "yes" if True else "no", "yes")
+check("ternary_false", "yes" if False else "no", "no")
+check("ternary_nested", 1 if 0 else (2 if 3 else 4), 2)
+check("bool_from_comparison_type", type(1 < 2).__name__, "bool")
+print("SUMMARY passed=%d failed=%d" % (passed, failed))

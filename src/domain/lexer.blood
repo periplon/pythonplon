@@ -1,0 +1,770 @@
+/// Python 3 tokenizer: indentation (INDENT/DEDENT), implicit line joining
+/// inside brackets, explicit backslash continuation, comments, numeric and
+/// string literals, keywords and operators.
+namespace pythonplon.domain
+
+
+pub struct LexOut {
+    tokens: Vec<Token>
+    strings: Vec<str>
+    byte_pools: Vec<Vec<u8>>
+}
+
+pub struct LexState {
+    pos: u64
+    line: u32
+    col: u32
+    tokens: Vec<Token>
+    strings: Vec<str>
+    byte_pools: Vec<Vec<u8>>
+    indents: Vec<u32>
+    paren_depth: u32
+    at_line_start: bool
+}
+
+@inline
+fn byte_at(src: str, pos: u64) -> u8 {
+    if pos < src.len() { src.byte(pos) } else { 0 }
+}
+
+@inline
+fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+@inline
+fn is_hex_digit(c: u8) -> bool {
+    is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+@inline
+fn is_oct_digit(c: u8) -> bool { c >= '0' && c <= '7' }
+
+@inline
+fn is_bin_digit(c: u8) -> bool { c == '0' || c == '1' }
+
+fn is_digit_for(c: u8, radix: u32) -> bool {
+    if radix == 16 { is_hex_digit(c) }
+    else if radix == 8 { is_oct_digit(c) }
+    else if radix == 2 { is_bin_digit(c) }
+    else { is_digit(c) }
+}
+
+@inline
+fn is_ident_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 128
+}
+
+@inline
+fn is_ident_cont(c: u8) -> bool { is_ident_start(c) || is_digit(c) }
+
+@inline
+fn adv(mut st: LexState, n: u64) {
+    st.pos += n
+    st.col += n.to_u32()
+}
+
+/// Keyword lookup for an identifier word.
+pub fn keyword_kind(word: str) -> TokKind {
+    if word == "False" { .KwFalse }
+    else if word == "None" { .KwNone }
+    else if word == "True" { .KwTrue }
+    else if word == "and" { .KwAnd }
+    else if word == "as" { .KwAs }
+    else if word == "assert" { .KwAssert }
+    else if word == "async" { .KwAsync }
+    else if word == "await" { .KwAwait }
+    else if word == "break" { .KwBreak }
+    else if word == "class" { .KwClass }
+    else if word == "continue" { .KwContinue }
+    else if word == "def" { .KwDef }
+    else if word == "del" { .KwDel }
+    else if word == "elif" { .KwElif }
+    else if word == "else" { .KwElse }
+    else if word == "except" { .KwExcept }
+    else if word == "finally" { .KwFinally }
+    else if word == "for" { .KwFor }
+    else if word == "from" { .KwFrom }
+    else if word == "global" { .KwGlobal }
+    else if word == "if" { .KwIf }
+    else if word == "import" { .KwImport }
+    else if word == "in" { .KwIn }
+    else if word == "is" { .KwIs }
+    else if word == "lambda" { .KwLambda }
+    else if word == "nonlocal" { .KwNonlocal }
+    else if word == "not" { .KwNot }
+    else if word == "or" { .KwOr }
+    else if word == "pass" { .KwPass }
+    else if word == "raise" { .KwRaise }
+    else if word == "return" { .KwReturn }
+    else if word == "try" { .KwTry }
+    else if word == "while" { .KwWhile }
+    else if word == "with" { .KwWith }
+    else if word == "yield" { .KwYield }
+    else { .Name }
+}
+
+fn lower_byte(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+/// String prefix flags for a prefix word, if it is a valid string prefix.
+fn prefix_flags(word: str) -> Option<u32> {
+    let n = word.len()
+    if n == 1 {
+        let c = lower_byte(word.byte(0))
+        if c == 'r' { .Some(FLAG_RAW) }
+        else if c == 'b' { .Some(FLAG_BYTES) }
+        else if c == 'u' { .Some(0) }
+        else if c == 'f' { .Some(FLAG_FSTRING) }
+        else { .None }
+    } else if n == 2 {
+        let a = lower_byte(word.byte(0))
+        let b = lower_byte(word.byte(1))
+        if (a == 'r' && b == 'b') || (a == 'b' && b == 'r') { .Some(FLAG_RAW | FLAG_BYTES) }
+        else if (a == 'r' && b == 'f') || (a == 'f' && b == 'r') { .Some(FLAG_RAW | FLAG_FSTRING) }
+        else { .None }
+    } else {
+        .None
+    }
+}
+
+fn push_token(mut st: LexState, kind: TokKind, text: u32, line: u32, col: u32) {
+    st.tokens.push(Token { kind, text, line, col })
+}
+
+fn own_slice(src: str, from: u64, to: u64) -> str {
+    let v: view str = src[from..to]
+    v.to_owned()
+}
+
+fn strip_underscores(raw: str) -> str {
+    let out: str = ""
+    for i in 0..raw.len() {
+        let c = raw.byte(i)
+        if c != '_' { out.push_byte(c) }
+    }
+    out
+}
+
+test "strip underscores" {
+    assert strip_underscores("1_000_000") == "1000000"
+}
+
+/// Scans a run of digits in `radix`; underscores must sit between digits.
+fn scan_digit_run(src: str, mut st: LexState, radix: u32) -> u64 fails { PyErr } {
+    let ndigits: u64 = 0
+    loop {
+        let c = byte_at(src, st.pos)
+        if c == '_' {
+            let prev_ok = ndigits > 0
+            let nxt = byte_at(src, st.pos + 1)
+            if !prev_ok || !is_digit_for(nxt, radix) {
+                fail syntax("invalid numeric literal", st.line)
+            }
+            st.pos += 1
+            st.col += 1
+        } else if is_digit_for(c, radix) {
+            ndigits += 1
+            st.pos += 1
+            st.col += 1
+        } else {
+            break
+        }
+    }
+    ndigits
+}
+
+fn parse_int_radix(clean: str, radix: u32) -> Option<i64> {
+    let v: i64 = if radix == 10 {
+        std.num.parse_i64(clean) ?? -1
+    } else {
+        std.num.parse_i64_radix(clean, radix.to_u8()) ?? -1
+    }
+    if v >= 0 { .Some(v) } else { .None }
+}
+
+fn all_zeros(clean: str) -> bool {
+    for i in 0..clean.len() {
+        if clean.byte(i) != '0' { return false }
+    }
+    true
+}
+
+fn scan_number(src: str, mut st: LexState) -> Token fails { PyErr } {
+    let line = st.line
+    let col = st.col
+    let start = st.pos
+    let parse_start = st.pos
+    let c0 = byte_at(src, st.pos)
+    let is_float = false
+    let is_radix = false
+    let radix: u32 = 10
+    if c0 == '.' {
+        adv(mut st, 1)
+        let nf = scan_digit_run(src, mut st, 10)?
+        if nf == 0 { fail syntax("invalid numeric literal", st.line) }
+        is_float = true
+    } else if c0 == '0' {
+        let c1 = byte_at(src, st.pos + 1)
+        let r: u32 = if c1 == 'x' || c1 == 'X' { 16 }
+            else if c1 == 'o' || c1 == 'O' { 8 }
+            else if c1 == 'b' || c1 == 'B' { 2 }
+            else { 0 }
+        if r != 0 {
+            adv(mut st, 2)
+            parse_start = st.pos
+            if byte_at(src, st.pos) == '_' {
+                let nxt = byte_at(src, st.pos + 1)
+                if is_digit_for(nxt, r) {
+                    adv(mut st, 1)
+                    parse_start = st.pos
+                }
+            }
+            let nd = scan_digit_run(src, mut st, r)?
+            if nd == 0 { fail syntax("invalid numeric literal", st.line) }
+            is_radix = true
+            radix = r
+        } else {
+            let _ = scan_digit_run(src, mut st, 10)?
+        }
+    } else {
+        let _ = scan_digit_run(src, mut st, 10)?
+    }
+    if !is_radix {
+        if byte_at(src, st.pos) == '.' {
+            let nxt = byte_at(src, st.pos + 1)
+            if nxt != '.' {
+                is_float = true
+                adv(mut st, 1)
+                let _ = scan_digit_run(src, mut st, 10)?
+            }
+        }
+        let e = byte_at(src, st.pos)
+        if e == 'e' || e == 'E' {
+            let p1 = byte_at(src, st.pos + 1)
+            let has_sign = p1 == '+' || p1 == '-'
+            let d0 = if has_sign { byte_at(src, st.pos + 2) } else { p1 }
+            if is_digit(d0) {
+                is_float = true
+                adv(mut st, if has_sign { 2 } else { 1 })
+                let ne = scan_digit_run(src, mut st, 10)?
+                if ne == 0 { fail syntax("invalid numeric literal", st.line) }
+            } else if is_digit(p1) || p1 == '_' {
+                fail syntax("invalid numeric literal", st.line)
+            }
+        }
+    }
+    // A number may not be immediately followed by a non-keyword identifier.
+    let tail = byte_at(src, st.pos)
+    if is_ident_start(tail) {
+        let ws = st.pos
+        let we = scan_word_end(src, ws)
+        let word = own_slice(src, ws, we)
+        if keyword_kind(word) is .Name {
+            fail syntax("invalid decimal literal", st.line)
+        }
+    }
+    if c0 == '0' && !is_radix && !is_float {
+        let raw0 = own_slice(src, start, st.pos)
+        let clean0 = strip_underscores(raw0)
+        if clean0.len() > 1 && !all_zeros(clean0) {
+            fail syntax("leading zeros in decimal integer literals are not permitted", st.line)
+        }
+    }
+    let raw = own_slice(src, start, st.pos)
+    let clean = strip_underscores(own_slice(src, parse_start, st.pos))
+    if is_float {
+        let fv = std.num.parse_f64(clean) ?? 0.0
+        st.strings.push(raw)
+        let id = (st.strings.len() - 1).to_u32()
+        return Token { kind: .Float, text: id, fnum: fv, line, col }
+    }
+    st.strings.push(raw)
+    let id = (st.strings.len() - 1).to_u32()
+    match parse_int_radix(clean, radix) {
+        .Some(v) => Token { kind: .Int, text: id, num: v, line, col }
+        .None => Token { kind: .Int, text: id, flags: FLAG_BIG, line, col }
+    }
+}
+
+fn scan_word_end(src: str, from: u64) -> u64 {
+    let p = from
+    while is_ident_cont(byte_at(src, p)) { p += 1 }
+    p
+}
+
+@inline
+fn hex_value(c: u8) -> u32 {
+    if c >= '0' && c <= '9' { (c - '0').to_u32() }
+    else if c >= 'a' && c <= 'f' { (c - 'a' + 10).to_u32() }
+    else { (c - 'A' + 10).to_u32() }
+}
+
+/// Decodes one backslash escape starting at `st.pos` (which points at `\`).
+/// Appends the decoded scalar to `out` (str mode) or byte to `outb` (bytes mode).
+fn scan_escape(src: str, mut st: LexState, mut out: str, mut outb: Vec<u8>, is_bytes: bool) fails { PyErr } {
+    let line = st.line
+    adv(mut st, 1)
+    let c = byte_at(src, st.pos)
+    let simple: u8 = match c {
+        '\\' => '\\'
+        '\'' => '\''
+        '"' => '"'
+        'a' => 7
+        'b' => 8
+        'f' => 12
+        'n' => 10
+        'r' => 13
+        't' => 9
+        'v' => 11
+        _ => 255
+    }
+    if simple != 255 {
+        adv(mut st, 1)
+        if is_bytes {
+            outb.push_byte(simple)
+        } else {
+            out.push_scalar(simple.to_u32())
+        }
+        return
+    }
+    if c == '\n' || c == '\r' {
+        if c == '\r' && byte_at(src, st.pos + 1) == '\n' { adv(mut st, 2) } else { adv(mut st, 1) }
+        st.line += 1
+        st.col = 0
+        return
+    }
+    if c == 'x' || c == 'u' || c == 'U' {
+        let want: u32 = if c == 'x' { 2 } else if c == 'u' { 4 } else { 8 }
+        adv(mut st, 1)
+        let cp: u32 = 0
+        for _ in 0..want {
+            let d = byte_at(src, st.pos)
+            if !is_hex_digit(d) {
+                fail syntax("truncated escape sequence", line)
+            }
+            cp = cp * 16 + hex_value(d)
+            adv(mut st, 1)
+        }
+        if is_bytes {
+            if cp > 255 { fail syntax("bytes can only contain ASCII literal characters", line) }
+            outb.push_byte(cp.to_u8())
+        } else {
+            if cp > 0x10FFFF { fail syntax("illegal Unicode character", line) }
+            out.push_scalar(cp)
+        }
+        return
+    }
+    if c >= '0' && c <= '7' {
+        let val: u32 = 0
+        let n: u32 = 0
+        loop {
+            let off = n.to_u64()
+            let d = byte_at(src, st.pos + off)
+            if d < '0' || d > '7' || n >= 3 { break }
+            val = val * 8 + (d - '0').to_u32()
+            n += 1
+        }
+        adv(mut st, n.to_u64())
+        if is_bytes {
+            if val > 255 { fail syntax("bytes can only contain ASCII literal characters", line) }
+            outb.push_byte(val.to_u8())
+        } else {
+            out.push_scalar(val)
+        }
+        return
+    }
+    // Unknown escape: Python keeps the backslash and the character.
+    if c == 0 {
+        fail syntax("unterminated string literal", line)
+    }
+    adv(mut st, 1)
+    if is_bytes {
+        outb.push_byte('\\')
+        outb.push_byte(c)
+    } else {
+        out.push("\\")
+        out.push_scalar(c.to_u32())
+    }
+}
+
+/// Appends literal source bytes to the string/bytes builder. For f-string
+/// bodies the raw text is sliced later, so nothing is built here.
+fn append_plain(src: str, mut st: LexState, n: u64, mut out: str, mut outb: Vec<u8>, is_bytes: bool, is_fstr: bool) fails { PyErr } {
+    if is_fstr {
+        if is_bytes {
+            fail syntax("cannot mix bytes and nonbytes literals", st.line)
+        }
+        adv(mut st, n)
+        return
+    }
+    let at = st.pos
+    if is_bytes {
+        for i in 0..n {
+            let c = src.byte(at + i)
+            if c >= 128 { fail syntax("bytes can only contain ASCII literal characters", st.line) }
+            outb.push_byte(c)
+        }
+    } else {
+        let piece: view str = src[at..at + n]
+        out.push(piece)
+    }
+    adv(mut st, n)
+}
+
+/// Scans a string literal starting at the opening quote.
+fn scan_string(src: str, mut st: LexState, flags: u32) -> Token fails { PyErr } {
+    let line = st.line
+    let col = st.col
+    let quote = byte_at(src, st.pos)
+    let raw = (flags & FLAG_RAW) != 0
+    let is_bytes = (flags & FLAG_BYTES) != 0
+    let is_fstr = (flags & FLAG_FSTRING) != 0
+    let triple = byte_at(src, st.pos + 1) == quote && byte_at(src, st.pos + 2) == quote
+    if triple { adv(mut st, 3) } else { adv(mut st, 1) }
+    let body_start = st.pos
+    let out: str = ""
+    let outb: Vec<u8> = Vec.new()
+    let done = false
+    while !done {
+        if st.pos >= src.len() {
+            let msg = if triple { "unterminated triple-quoted string literal" } else { "unterminated string literal" }
+            fail syntax(msg, line)
+        }
+        let c = byte_at(src, st.pos)
+        if c == quote {
+            if triple {
+                if byte_at(src, st.pos + 1) == quote && byte_at(src, st.pos + 2) == quote {
+                    done = true
+                } else {
+                    append_plain(src, mut st, 1, mut out, mut outb, is_bytes, is_fstr)?
+                }
+            } else {
+                done = true
+            }
+        } else if c == '\n' || c == '\r' {
+            if !triple {
+                fail syntax("unterminated string literal", line)
+            }
+            let nl: u64 = if c == '\r' && byte_at(src, st.pos + 1) == '\n' { 2 } else { 1 }
+            append_plain(src, mut st, nl, mut out, mut outb, is_bytes, is_fstr)?
+            st.line += 1
+            st.col = 0
+        } else if c == '\\' {
+            if raw || is_fstr {
+                let nxt = byte_at(src, st.pos + 1)
+                let n: u64 = if nxt == '\r' && byte_at(src, st.pos + 2) == '\n' { 3 } else { 2 }
+                let n2 = if st.pos + n > src.len() { src.len() - st.pos } else { n }
+                append_plain(src, mut st, n2, mut out, mut outb, is_bytes, is_fstr)?
+                if nxt == '\n' || nxt == '\r' {
+                    st.line += 1
+                    st.col = 0
+                }
+            } else {
+                scan_escape(src, mut st, mut out, mut outb, is_bytes)?
+            }
+        } else {
+            append_plain(src, mut st, 1, mut out, mut outb, is_bytes, is_fstr)?
+        }
+    }
+    let body_end = st.pos
+    if triple { adv(mut st, 3) } else { adv(mut st, 1) }
+    if is_fstr {
+        let body = own_slice(src, body_start, body_end)
+        st.strings.push(body)
+        let id = (st.strings.len() - 1).to_u32()
+        return Token { kind: .FString, text: id, line, col, flags }
+    }
+    if is_bytes {
+        st.byte_pools.push(outb)
+        let id = (st.byte_pools.len() - 1).to_u32()
+        return Token { kind: .Bytes, bytes: id, line, col, flags }
+    }
+    st.strings.push(out)
+    let id = (st.strings.len() - 1).to_u32()
+    Token { kind: .Str, text: id, line, col, flags }
+}
+
+fn scan_operator(src: str, mut st: LexState) -> Token fails { PyErr } {
+    let line = st.line
+    let col = st.col
+    let c = byte_at(src, st.pos)
+    let n1 = byte_at(src, st.pos + 1)
+    let n2 = byte_at(src, st.pos + 2)
+    let kind: TokKind = .Eof
+    let width: u64 = 1
+    if c == '+' {
+        if n1 == '=' { kind = .PlusEq; width = 2 } else { kind = .Plus }
+    } else if c == '-' {
+        if n1 == '=' { kind = .MinusEq; width = 2 }
+        else if n1 == '>' { kind = .Arrow; width = 2 }
+        else { kind = .Minus }
+    } else if c == '*' {
+        if n1 == '*' && n2 == '=' { kind = .StarStarEq; width = 3 }
+        else if n1 == '*' { kind = .StarStar; width = 2 }
+        else if n1 == '=' { kind = .StarEq; width = 2 }
+        else { kind = .Star }
+    } else if c == '/' {
+        if n1 == '/' && n2 == '=' { kind = .SlashSlashEq; width = 3 }
+        else if n1 == '/' { kind = .SlashSlash; width = 2 }
+        else if n1 == '=' { kind = .SlashEq; width = 2 }
+        else { kind = .Slash }
+    } else if c == '%' {
+        if n1 == '=' { kind = .PercentEq; width = 2 } else { kind = .Percent }
+    } else if c == '@' {
+        if n1 == '=' { kind = .AtEq; width = 2 } else { kind = .At }
+    } else if c == '<' {
+        if n1 == '<' && n2 == '=' { kind = .LShiftEq; width = 3 }
+        else if n1 == '<' { kind = .LShift; width = 2 }
+        else if n1 == '=' { kind = .LE; width = 2 }
+        else { kind = .LT }
+    } else if c == '>' {
+        if n1 == '>' && n2 == '=' { kind = .RShiftEq; width = 3 }
+        else if n1 == '>' { kind = .RShift; width = 2 }
+        else if n1 == '=' { kind = .GE; width = 2 }
+        else { kind = .GT }
+    } else if c == '=' {
+        if n1 == '=' { kind = .EQ; width = 2 } else { kind = .Assign }
+    } else if c == '!' {
+        if n1 == '=' { kind = .NE; width = 2 } else { fail syntax("invalid syntax", line) }
+    } else if c == ':' {
+        if n1 == '=' { kind = .Walrus; width = 2 } else { kind = .Colon }
+    } else if c == '&' {
+        if n1 == '=' { kind = .AmpEq; width = 2 } else { kind = .Amp }
+    } else if c == '|' {
+        if n1 == '=' { kind = .PipeEq; width = 2 } else { kind = .Pipe }
+    } else if c == '^' {
+        if n1 == '=' { kind = .CaretEq; width = 2 } else { kind = .Caret }
+    } else if c == '~' {
+        kind = .Tilde
+    } else if c == '.' {
+        if n1 == '.' && n2 == '.' { kind = .Ellipsis; width = 3 } else { kind = .Dot }
+    } else if c == '(' {
+        kind = .LParen
+        st.paren_depth += 1
+    } else if c == ')' {
+        if st.paren_depth == 0 { fail syntax("unmatched ')'", line) }
+        st.paren_depth -= 1
+        kind = .RParen
+    } else if c == '[' {
+        kind = .LBracket
+        st.paren_depth += 1
+    } else if c == ']' {
+        if st.paren_depth == 0 { fail syntax("unmatched ']'", line) }
+        st.paren_depth -= 1
+        kind = .RBracket
+    } else if c == '{' {
+        kind = .LBrace
+        st.paren_depth += 1
+    } else if c == '}' {
+        if st.paren_depth == 0 { fail syntax("unmatched '}'", line) }
+        st.paren_depth -= 1
+        kind = .RBrace
+    } else if c == ',' {
+        kind = .Comma
+    } else if c == ';' {
+        kind = .Semicolon
+    } else {
+        fail syntax("invalid syntax", line)
+    }
+    adv(mut st, width)
+    Token { kind, line, col }
+}
+
+/// Measures the indentation of a new logical line and emits INDENT/DEDENT.
+/// Blank and comment-only lines are skipped while staying at_line_start.
+fn handle_indent(src: str, mut st: LexState) fails { PyErr } {
+    let width: u32 = 0
+    let p = st.pos
+    let scanning = true
+    while scanning {
+        let c = byte_at(src, p)
+        if c == ' ' {
+            width += 1
+            p += 1
+        } else if c == '\t' {
+            width = (width / 8 + 1) * 8
+            p += 1
+        } else if c == '\x0c' {
+            width += 1
+            p += 1
+        } else {
+            scanning = false
+        }
+    }
+    let nxt = byte_at(src, p)
+    if nxt == '\n' || nxt == '\r' || nxt == '#' || nxt == 0 {
+        // Blank or comment-only line: consume through the newline, no tokens.
+        let q = p
+        if nxt == '#' {
+            let more = true
+            while more {
+                if q >= src.len() { more = false } else {
+                    let d = byte_at(src, q)
+                    if d == '\n' || d == '\r' { more = false } else { q += 1 }
+                }
+            }
+        }
+        if q < src.len() {
+            let d = byte_at(src, q)
+            if d == '\r' {
+                q += 1
+                if byte_at(src, q) == '\n' { q += 1 }
+            } else if d == '\n' {
+                q += 1
+            }
+            st.line += 1
+            st.col = 0
+        }
+        st.pos = q
+        return
+    }
+    let top = st.indents[st.indents.len() - 1]
+    if width > top {
+        st.indents.push(width)
+        push_token(mut st, .Indent, 0, st.line, 0)
+    } else if width < top {
+        let popping = true
+        while popping {
+            let t = st.indents[st.indents.len() - 1]
+            if t <= width { popping = false } else {
+                st.indents.truncate(st.indents.len() - 1)
+                push_token(mut st, .Dedent, 0, st.line, 0)
+            }
+        }
+        let t2 = st.indents[st.indents.len() - 1]
+        if t2 != width {
+            fail indentation("unindent does not match any outer indentation level", st.line)
+        }
+    }
+    st.pos = p
+    st.col = width
+    st.at_line_start = false
+}
+
+fn run(src: str, mut st: LexState) fails { PyErr } {
+    while true {
+        if st.at_line_start && st.paren_depth == 0 {
+            if st.pos >= src.len() {
+                break
+            }
+            handle_indent(src, mut st)?
+            if st.at_line_start {
+                continue
+            }
+        }
+        // Skip horizontal whitespace within a line.
+        let skipping = true
+        while skipping {
+            let c = byte_at(src, st.pos)
+            if c == ' ' || c == '\t' || c == '\x0c' {
+                st.pos += 1
+                st.col += 1
+            } else {
+                skipping = false
+            }
+        }
+        if st.pos >= src.len() {
+            break
+        }
+        let c = byte_at(src, st.pos)
+        if c == '#' {
+            let more = true
+            while more {
+                if st.pos >= src.len() { more = false } else {
+                    let d = byte_at(src, st.pos)
+                    if d == '\n' || d == '\r' { more = false } else { st.pos += 1 }
+                }
+            }
+        } else if c == '\n' || c == '\r' {
+            let nl: u64 = if c == '\r' && byte_at(src, st.pos + 1) == '\n' { 2 } else { 1 }
+            if st.paren_depth == 0 && !st.at_line_start {
+                push_token(mut st, .Newline, 0, st.line, st.col)
+                st.at_line_start = true
+            }
+            st.pos += nl
+            st.line += 1
+            st.col = 0
+        } else if c == '\\' {
+            let n1 = byte_at(src, st.pos + 1)
+            if n1 == '\n' {
+                st.pos += 2
+                st.line += 1
+                st.col = 0
+            } else if n1 == '\r' {
+                let w: u64 = if byte_at(src, st.pos + 2) == '\n' { 3 } else { 2 }
+                st.pos += w
+                st.line += 1
+                st.col = 0
+            } else {
+                fail syntax("unexpected character after line continuation character", st.line)
+            }
+        } else if is_digit(c) || (c == '.' && is_digit(byte_at(src, st.pos + 1))) {
+            let tok = scan_number(src, mut st)?
+            st.tokens.push(tok)
+        } else if is_ident_start(c) {
+            let start = st.pos
+            let line = st.line
+            let col = st.col
+            let end = scan_word_end(src, start)
+            let nxt = byte_at(src, end)
+            let word = own_slice(src, start, end)
+            let handled = false
+            if nxt == '\'' || nxt == '"' {
+                if prefix_flags(word) is .Some(flags) {
+                    st.pos = end
+                    st.col += (end - start).to_u32()
+                    let tok = scan_string(src, mut st, flags)?
+                    st.tokens.push(tok)
+                    handled = true
+                }
+            }
+            if !handled {
+                let kind = keyword_kind(word)
+                if kind is .Name {
+                    st.strings.push(word)
+                    let id = (st.strings.len() - 1).to_u32()
+                    push_token(mut st, .Name, id, line, col)
+                } else {
+                    push_token(mut st, kind, 0, line, col)
+                }
+                st.pos = end
+                st.col += (end - start).to_u32()
+            }
+        } else if c == '\'' || c == '"' {
+            let tok = scan_string(src, mut st, 0)?
+            st.tokens.push(tok)
+        } else {
+            let tok = scan_operator(src, mut st)?
+            st.tokens.push(tok)
+        }
+    }
+    // End of file: terminate the last logical line, close indentation, emit EOF.
+    if st.paren_depth > 0 {
+        fail syntax("unexpected EOF while parsing", st.line)
+    }
+    if !st.at_line_start && st.tokens.len() > 0 {
+        push_token(mut st, .Newline, 0, st.line, st.col)
+    }
+    while st.indents.len() > 1 {
+        st.indents.truncate(st.indents.len() - 1)
+        push_token(mut st, .Dedent, 0, st.line, 0)
+    }
+    push_token(mut st, .Eof, 0, st.line, st.col)
+}
+
+/// Tokenizes Python source text.
+pub fn lex(source: str) -> LexOut fails { PyErr } {
+    let st = LexState {
+        pos: 0,
+        line: 1,
+        col: 0,
+        tokens: Vec.new(),
+        strings: Vec.new(),
+        byte_pools: Vec.new(),
+        indents: [0],
+        paren_depth: 0,
+        at_line_start: true,
+    }
+    run(source, mut st)?
+    LexOut { tokens: st.tokens, strings: st.strings, byte_pools: st.byte_pools }
+}
