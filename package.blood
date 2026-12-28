@@ -1,0 +1,5 @@
+Package {
+    name: "pythonplon"
+    version: "0.1.0"
+    entry: "pythonplon.adapters.cli.main"
+}

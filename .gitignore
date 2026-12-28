@@ -1,0 +1,7 @@
+.blood/
+/bloodsmoke
+/pythonplon
+/target/
+*.o
+*.obj
+__pycache__/
