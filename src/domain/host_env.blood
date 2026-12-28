@@ -1,0 +1,19 @@
+/// Host environment enumeration for `os.environ` via `std.sys.Env`.
+namespace pythonplon.domain
+
+pub fn host_env_vars(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Env, std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = args
+    let _ = kwargs
+    let vars = std.sys.Env.vars()
+    let out: Vec<Value> = Vec.new()
+    for pair in vars {
+        let k = pair.0.clone()
+        let v = pair.1.clone()
+        let kv = new_str(mut vm, k)
+        let vv = new_str(mut vm, v)
+        let tup: Vec<Value> = [kv, vv]
+        out.push(new_tuple(mut vm, move tup))
+    }
+    new_list(mut vm, move out)
+}

@@ -223,7 +223,7 @@ fn range_method_id(name: str) -> Option<BuiltinId> {
 
 // ---- set operations ------------------------------------------------------
 
-pub fn set_union(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs { std.sys.Fs } fails { PyErr } {
+pub fn set_union(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env } fails { PyErr } {
     let out = new_set_empty(mut vm)
     if out is .Set(oid) {
         let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
@@ -234,7 +234,7 @@ pub fn set_union(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs { std
     out
 }
 
-pub fn set_intersection(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs { std.sys.Fs } fails { PyErr } {
+pub fn set_intersection(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env } fails { PyErr } {
     let out = new_set_empty(mut vm)
     if out is .Set(oid) {
         let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
@@ -247,7 +247,7 @@ pub fn set_intersection(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value need
     out
 }
 
-pub fn set_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs { std.sys.Fs } fails { PyErr } {
+pub fn set_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env } fails { PyErr } {
     let out = new_set_empty(mut vm)
     if out is .Set(oid) {
         let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
@@ -260,7 +260,7 @@ pub fn set_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs 
     out
 }
 
-pub fn set_symmetric_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs { std.sys.Fs } fails { PyErr } {
+pub fn set_symmetric_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env } fails { PyErr } {
     let out = new_set_empty(mut vm)
     if out is .Set(oid) {
         let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
@@ -279,7 +279,7 @@ pub fn set_symmetric_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Va
     out
 }
 
-pub fn dict_merge(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs { std.sys.Fs } fails { PyErr } {
+pub fn dict_merge(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env } fails { PyErr } {
     let d = new_dict_empty(mut vm)
     if d is .Dict(did) {
         let ea = vm.dicts.get_cloned(a.to_u64()) ?? Vec.new()

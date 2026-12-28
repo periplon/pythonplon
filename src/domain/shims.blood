@@ -3749,7 +3749,19 @@ def escape(pattern):
 """))
     out.push(("_vfs", false, """
 cwd = [__pythonplon_fs_resolve(".")]
-environ = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/", "LANG": "C.UTF-8", "TMPDIR": "/tmp", "USER": "user"}
+environ = {}
+for _epair in __pythonplon_env_vars():
+    environ[_epair[0]] = _epair[1]
+if "PATH" not in environ:
+    environ["PATH"] = "/usr/local/bin:/usr/bin:/bin"
+if "HOME" not in environ:
+    environ["HOME"] = "/"
+if "LANG" not in environ:
+    environ["LANG"] = "C.UTF-8"
+if "TMPDIR" not in environ:
+    environ["TMPDIR"] = "/tmp"
+if "USER" not in environ:
+    environ["USER"] = "user"
 
 def as_path(p):
     if isinstance(p, bytes) or isinstance(p, bytearray):
@@ -4084,14 +4096,22 @@ def getlogin():
 def cpu_count():
     return 1
 
+_urandom_state = [0]
+
 def urandom(n):
     out = []
-    x = 123456789
+    if _urandom_state[0] == 0:
+        x = __pythonplon_time_time_ns() ^ (__pythonplon_time_monotonic_ns() << 13)
+        _urandom_state[0] = x & ((1 << 64) - 1) or 88172645463325252
+    x = _urandom_state[0]
     i = 0
     while i < n:
-        x = (1103515245 * x + 12345) % 2147483648
-        out.append(x % 256)
+        x = x ^ ((x << 13) & ((1 << 64) - 1))
+        x = x ^ (x >> 7)
+        x = x ^ ((x << 17) & ((1 << 64) - 1))
+        out.append(x & 255)
         i += 1
+    _urandom_state[0] = x
     return bytes(out)
 
 def fspath_exists(path):
@@ -7187,6 +7207,161 @@ class DictWriter:
     def writerows(self, rowdicts):
         for d in rowdicts:
             self.writerow(d)
+"""))
+    out.push(("subprocess", false, """
+PIPE = -1
+STDOUT = -2
+DEVNULL = -3
+
+class SubprocessError(Exception):
+    pass
+
+class CalledProcessError(SubprocessError):
+    def __init__(self, returncode, cmd, output=None, stderr=None):
+        self.returncode = returncode
+        self.cmd = cmd
+        self.output = output
+        self.stdout = output
+        self.stderr = stderr
+    def __str__(self):
+        return "Command '%s' returned non-zero exit status %d." % (self.cmd, self.returncode)
+
+class TimeoutExpired(SubprocessError):
+    def __init__(self, cmd, timeout, output=None, stderr=None):
+        self.cmd = cmd
+        self.timeout = timeout
+        self.output = output
+        self.stdout = output
+        self.stderr = stderr
+
+def _to_bytes(x):
+    if isinstance(x, bytes):
+        return x
+    return bytes(x)
+
+def _decode(raw, text, encoding, errors):
+    if raw is None:
+        return None
+    if not text:
+        return raw
+    enc = encoding if encoding is not None else "utf-8"
+    err = errors if errors is not None else "strict"
+    return raw.decode(enc, err)
+
+class CompletedProcess:
+    def __init__(self, args, returncode, stdout=None, stderr=None):
+        self.args = args
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
+    def check_returncode(self):
+        if self.returncode != 0:
+            raise CalledProcessError(self.returncode, self.args, self.stdout, self.stderr)
+
+def _build_argv(args, shell, executable):
+    if isinstance(args, str):
+        if shell:
+            return ["/bin/sh", "-c", args]
+        argv = [args]
+    else:
+        argv = [str(x) for x in args]
+        if shell:
+            cmd = " ".join(argv)
+            return ["/bin/sh", "-c", cmd]
+    if executable is not None:
+        argv[0] = str(executable)
+    return argv
+
+class Popen:
+    def __init__(self, args, bufsize=-1, executable=None, stdin=None, stdout=None, stderr=None,
+                 preexec_fn=None, close_fds=True, shell=False, cwd=None, env=None,
+                 universal_newlines=None, startupinfo=None, creationflags=0,
+                 restore_signals=True, start_new_session=False, pass_fds=(),
+                 encoding=None, errors=None, text=None, umask=-1):
+        self.args = args
+        self.pid = 1
+        self.returncode = None
+        self._text = bool(text or universal_newlines)
+        self._encoding = encoding
+        self._errors = errors
+        self._want_stdout = stdout == PIPE or stdout == STDOUT
+        self._want_stderr = stderr == PIPE or stderr == STDOUT
+        self._merged = stderr == STDOUT
+        argv = _build_argv(args, shell, executable)
+        res = __pythonplon_proc_run(argv, cwd if cwd is not None else "")
+        self.returncode = res[0]
+        raw_out = res[1].encode("utf-8")
+        raw_err = res[2].encode("utf-8")
+        if self._merged:
+            raw_out = raw_out + raw_err
+            raw_err = b""
+        self._raw_out = raw_out
+        self._raw_err = raw_err
+        self.stdout = _decode(raw_out, self._text, encoding, errors) if self._want_stdout else None
+        self.stderr = _decode(raw_err, self._text, encoding, errors) if (self._want_stderr and not self._merged) else None
+    def communicate(self, input=None, timeout=None):
+        return (self.stdout, self.stderr)
+    def wait(self, timeout=None):
+        return self.returncode
+    def poll(self):
+        return self.returncode
+    def kill(self):
+        return None
+    def terminate(self):
+        return None
+    def send_signal(self, sig):
+        return None
+    def __enter__(self):
+        return self
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+def run(args, *, stdin=None, input=None, stdout=None, stderr=None, capture_output=False,
+        shell=False, cwd=None, timeout=None, check=False, encoding=None, errors=None,
+        text=None, universal_newlines=None, **other):
+    if capture_output:
+        stdout = PIPE
+        stderr = PIPE
+    p = Popen(args, stdout=stdout, stderr=stderr, shell=shell, cwd=cwd,
+              encoding=encoding, errors=errors, text=text,
+              universal_newlines=universal_newlines, **other)
+    if input is not None and not isinstance(input, (bytes, bytearray, str)):
+        raise TypeError("input must be bytes or str")
+    out, err = p.communicate(input)
+    if timeout is not None:
+        pass
+    if check and p.returncode != 0:
+        raise CalledProcessError(p.returncode, args, p.stdout, p.stderr)
+    return CompletedProcess(args, p.returncode, p.stdout, p.stderr)
+
+def call(args, **kwargs):
+    kwargs["check"] = False
+    return run(args, **kwargs).returncode
+
+def check_call(args, **kwargs):
+    kwargs["check"] = True
+    return run(args, **kwargs).returncode
+
+def check_output(args, **kwargs):
+    kwargs["check"] = True
+    kwargs["stdout"] = PIPE
+    return run(args, **kwargs).stdout
+
+def getoutput(cmd, *, encoding=None, errors=None):
+    return run(cmd, shell=True, stdout=PIPE, encoding=encoding or "utf-8", errors=errors).stdout
+
+def getstatusoutput(cmd, *, encoding=None, errors=None):
+    r = run(cmd, shell=True, stdout=PIPE, stderr=STDOUT, encoding=encoding or "utf-8", errors=errors)
+    return (r.returncode, r.stdout)
+
+def list2cmdline(seq):
+    out = []
+    for arg in seq:
+        if len(arg) > 0 and not any(c in arg for c in " " + chr(9) + chr(10) + chr(34)):
+            out.append(arg)
+        else:
+            out.append(chr(34) + arg.replace(chr(34), chr(92) + chr(34)) + chr(34))
+    return " ".join(out)
 """))
     out.push(("time", false, """
 import sys as _sys

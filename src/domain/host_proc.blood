@@ -1,0 +1,41 @@
+/// Host process execution for `subprocess` via the `std.sys.Process` service.
+namespace pythonplon.domain
+
+pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Process, std.sys.Fs, std.sys.Env } fails { PyErr } {
+    let _ = kwargs
+    if args.len() < 1 {
+        fail make_err(CLS_TYPE_ERROR, "proc_run expected argv list")
+    }
+    let argv = collect_iter(prog, mut vm, args[0])?
+    if argv.len() == 0 {
+        fail make_err(CLS_VALUE_ERROR, "empty argv")
+    }
+    let mut_prog = ""
+    match argv[0] {
+        .Str(sid) => { mut_prog = str_content(vm, sid) }
+        _ => fail make_err(CLS_TYPE_ERROR, "argv entries must be str")
+    }
+    let mut_cmd = std.sys.command(mut_prog.clone())
+    for i in 1..argv.len() {
+        match argv[i] {
+            .Str(sid) => { let a = str_content(vm, sid); std.sys.arg(mut mut_cmd, a.clone()) }
+            _ => fail make_err(CLS_TYPE_ERROR, "argv entries must be str")
+        }
+    }
+    if args.len() >= 2 && args[1] is .Str(cwd_id) {
+        let cwd = str_content(vm, cwd_id)
+        if cwd.len() > 0 { std.sys.in_dir(mut mut_cmd, cwd) }
+    }
+    let out = std.sys.Process.run_status(mut_cmd) catch {
+        e => fail make_err(CLS_OS_ERROR, "process execution failed: ${e.path}")
+    }
+    let code: i64 = match out.status {
+        .Code { code } => code.to_i64(),
+        .Signal { number } => 0 - number.to_i64(),
+        .Unknown => -1
+    }
+    let stdout_v = new_str(mut vm, out.stdout.clone())
+    let stderr_v = new_str(mut vm, out.stderr.clone())
+    let tup: Vec<Value> = [.Int(code), stdout_v, stderr_v]
+    new_tuple(mut vm, move tup)
+}

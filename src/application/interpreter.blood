@@ -29,13 +29,13 @@ pub struct EmbeddedOutcome {
 }
 
 /// Executes `source` under `filename` with the given `argv` (sys.argv).
-pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome  needs { std.sys.Fs } {
+pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Env } {
     run_with_bindings(source, filename, argv, Vec.new()).outcome
 }
 
 /// Executes `source` with `wall_ns` as the UTC Unix-epoch wall clock base
 /// (for hosts that read a real wall clock, e.g. `std.time.wall_ns()`).
-pub fn run_source_with_wall_clock(source: str, filename: str, argv: Vec<str>, wall_ns: i64) -> Outcome  needs { std.sys.Fs } {
+pub fn run_source_with_wall_clock(source: str, filename: str, argv: Vec<str>, wall_ns: i64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Env } {
     let prog: pythonplon.domain.Program = pythonplon.domain.parse_source(source, filename) catch {
         e => {
             let text: str = ""
@@ -51,19 +51,19 @@ pub fn run_source_with_wall_clock(source: str, filename: str, argv: Vec<str>, wa
     run_parsed_with_bindings(prog, filename, argv, Vec.new()).outcome
 }
 
-pub fn run_string_with_wall_clock(source: str, wall_ns: i64) -> Outcome  needs { std.sys.Fs } {
+pub fn run_string_with_wall_clock(source: str, wall_ns: i64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Env } {
     run_source_with_wall_clock(source, "<string>", ["<string>"], wall_ns)
 }
 
 /// Convenience entry point for tests.
-pub fn run_string(source: str) -> Outcome  needs { std.sys.Fs } {
+pub fn run_string(source: str) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Env } {
     run_source(source, "<string>", ["<string>"])
 }
 
 /// Executes `source` with host-provided globals (`bindings`) injected into the
 /// module namespace before the first statement runs, and returns the captured
 /// outcome together with scalar module globals read after execution.
-pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs { std.sys.Fs } {
+pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Env } {
     let prog: pythonplon.domain.Program = pythonplon.domain.parse_source(source, filename) catch {
         e => {
             let text: str = ""
@@ -80,7 +80,7 @@ pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: V
 
 /// Executes an already-parsed program (with any preloaded file modules in
 /// `prog.mod_infos`) and optional host bindings.
-pub fn run_parsed_with_bindings(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs { std.sys.Fs } {
+pub fn run_parsed_with_bindings(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Env } {
     let vm = pythonplon.domain.vm_init(prog)
     vm.argv = argv.clone()
     pythonplon.domain.register_main_module(prog, mut vm, filename)
@@ -122,12 +122,12 @@ pub fn run_parsed_with_bindings(prog: pythonplon.domain.Program, filename: str, 
 }
 
 /// Executes a parsed program with no host bindings.
-pub fn run_program(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>) -> Outcome  needs { std.sys.Fs } {
+pub fn run_program(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Env } {
     run_parsed_with_bindings(prog, filename, argv, Vec.new()).outcome
 }
 
 /// Convenience wrapper for embedded use with no argv beyond the filename.
-pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs { std.sys.Fs } {
+pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Env } {
     run_with_bindings(source, "<embedded>", ["<embedded>"], bindings)
 }
 
