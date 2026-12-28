@@ -203,10 +203,20 @@ def _reset_caches(cls):
     pass
 """))
     out.push(("itertools", false, """
-__all__ = ["chain", "count", "cycle", "repeat", "islice", "starmap", "tee",
+__all__ = ["pairwise", "chain", "count", "cycle", "repeat", "islice", "starmap", "tee",
            "product", "permutations", "combinations",
            "combinations_with_replacement", "zip_longest", "accumulate",
            "filterfalse", "takewhile", "dropwhile", "compress", "groupby"]
+
+def pairwise(iterable):
+    it = iter(iterable)
+    try:
+        a = next(it)
+    except StopIteration:
+        return
+    for b in it:
+        yield (a, b)
+        a = b
 
 def chain(*iterables):
     for it in iterables:
@@ -4073,7 +4083,7 @@ def unsetenv(key):
         del environ[key]
 
 def getpid():
-    return 1
+    return __pythonplon_proc_pid()
 
 def getppid():
     return 0
@@ -4117,11 +4127,33 @@ def urandom(n):
 def fspath_exists(path):
     return _vfs.exists(path)
 
+class ScandirIterator:
+    def __init__(self, entries):
+        self._entries = entries
+        self._i = 0
+        self._closed = False
+    def __iter__(self):
+        return self
+    def __next__(self):
+        if self._i >= len(self._entries):
+            self.close()
+            raise StopIteration
+        e = self._entries[self._i]
+        self._i += 1
+        return e
+    def close(self):
+        self._closed = True
+    def __enter__(self):
+        return self
+    def __exit__(self, *args):
+        self.close()
+        return False
+
 def scandir(path="."):
     entries = []
     for n in listdir(path):
         entries.append(DirEntry(n, path))
-    return iter(entries)
+    return ScandirIterator(entries)
 
 class DirEntry:
     def __init__(self, name, path):
@@ -4321,6 +4353,42 @@ def times():
 
 def access(path, mode, dir_fd=None, effective_ids=False, follow_symlinks=True):
     return _vfs.exists(path)
+
+
+class _NoBind:
+    def __init__(self, fn):
+        self.fn = fn
+    def __call__(self, *args, **kwargs):
+        return self.fn(*args, **kwargs)
+
+_raw_stat = stat
+stat = _NoBind(_raw_stat)
+_raw_lstat = lstat
+lstat = _NoBind(_raw_lstat)
+_raw_open = open
+open = _NoBind(_raw_open)
+_raw_listdir = listdir
+listdir = _NoBind(_raw_listdir)
+_raw_scandir = scandir
+scandir = _NoBind(_raw_scandir)
+_raw_chmod = chmod
+chmod = _NoBind(_raw_chmod)
+_raw_mkdir = mkdir
+mkdir = _NoBind(_raw_mkdir)
+_raw_unlink = unlink
+unlink = _NoBind(_raw_unlink)
+_raw_rmdir = rmdir
+rmdir = _NoBind(_raw_rmdir)
+_raw_rename = rename
+rename = _NoBind(_raw_rename)
+_raw_replace = replace
+replace = _NoBind(_raw_replace)
+_raw_symlink = symlink
+symlink = _NoBind(_raw_symlink)
+_raw_utime = utime
+utime = _NoBind(_raw_utime)
+_raw_readlink = readlink
+readlink = _NoBind(_raw_readlink)
 
 import posixpath
 path = posixpath
@@ -5219,6 +5287,7 @@ from posixpath import *
 from posixpath import __all__ as __all__
 """))
     out.push(("codecs", false, """
+import binascii
 BOM_UTF8 = bytes([239, 187, 191])
 BOM_UTF16_LE = bytes([255, 254])
 BOM_UTF16_BE = bytes([254, 255])
@@ -5334,6 +5403,13 @@ def lookup(encoding):
     return CodecInfo(encoding)
 
 def encode(obj, encoding="utf-8", errors="strict"):
+    low = encoding.lower()
+    if low in ("hex", "hex_codec"):
+        raw = bytes(obj)
+        return binascii.b2a_hex(raw)
+    if low in ("base64", "base64_codec"):
+        raw = bytes(obj)
+        return binascii.b2a_base64(raw, False)
     if isinstance(obj, str):
         return obj.encode(encoding, errors)
     if isinstance(obj, bytes) or isinstance(obj, bytearray):
@@ -5347,6 +5423,11 @@ def encode(obj, encoding="utf-8", errors="strict"):
     return obj
 
 def decode(obj, encoding="utf-8", errors="strict"):
+    low = encoding.lower()
+    if low in ("hex", "hex_codec"):
+        return binascii.a2b_hex(bytes(obj))
+    if low in ("base64", "base64_codec"):
+        return binascii.a2b_base64(bytes(obj))
     if isinstance(obj, str):
         return obj
     return bytes(obj).decode(encoding, errors)

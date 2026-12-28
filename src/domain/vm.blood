@@ -416,6 +416,7 @@ fn init_builtins(mut vm: Vm) {
     register_builtin(mut vm, "open", .Open)
     register_builtin(mut vm, "__pythonplon_fs_readlink", .FsReadlink)
     register_builtin(mut vm, "__pythonplon_proc_run", .ProcRun)
+    register_builtin(mut vm, "__pythonplon_proc_pid", .ProcPid)
     register_builtin(mut vm, "__pythonplon_env_vars", .EnvVars)
     register_builtin(mut vm, "__pythonplon_fs_resolve", .FsResolve)
     register_builtin(mut vm, "__pythonplon_fs_makedirs", .FsMakedirs)

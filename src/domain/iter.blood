@@ -107,6 +107,19 @@ fn gen_next_step(prog: Program, mut vm: Vm, gid: u32) -> Option<Value> needs {st
 }
 
 pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Env } fails { PyErr } {
+    if iter_val is .Instance(_) {
+        if get_dunder(mut vm, iter_val, "__next__") is .Some(m) {
+            let res: Option<Value> = try {
+                let r = call_value(prog, mut vm, m, [], [])?
+                .Some(r)
+            } catch {
+                e => {
+                    if is_subclass(vm, e.cls, CLS_STOP_ITERATION)? { .None } else { fail e }
+                }
+            }
+            return res
+        }
+    }
     if iter_val is .Gen(gid) {
         if vm.gens[gid.to_u64()].kind is .Generator { return gen_next_step(prog, mut vm, gid)? }
         fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, iter_val)}' object is not an iterator")

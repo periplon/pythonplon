@@ -44,6 +44,7 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .FsResolve => host_fs_resolve(prog, mut vm, args, kwargs)?,
         .FsReadlink => host_fs_readlink(prog, mut vm, args, kwargs)?,
         .ProcRun => host_proc_run(prog, mut vm, args, kwargs)?,
+        .ProcPid => host_proc_pid(prog, mut vm, args, kwargs)?,
         .EnvVars => host_env_vars(prog, mut vm, args, kwargs)?,
         .Len => {
             no_kwargs("len", kwargs)?
@@ -1598,7 +1599,46 @@ fn builtin_compile(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     let fname_sym = vm_intern(mut vm, "co_filename")
     let fname_val = new_str(mut vm, fname)
     attrs.push((fname_sym, fname_val))
-    let inst = new_instance_attrs_pub(mut vm, CLS_OBJECT, move attrs)
+    let name_sym = vm_intern(mut vm, "co_name")
+    let name_val = new_str(mut vm, "<module>")
+    attrs.push((name_sym, name_val))
+    let qual_sym = vm_intern(mut vm, "co_qualname")
+    let qual_val = new_str(mut vm, "<module>")
+    attrs.push((qual_sym, qual_val))
+    let arg_sym = vm_intern(mut vm, "co_argcount")
+    attrs.push((arg_sym, .Int(0)))
+    let consts_sym = vm_intern(mut vm, "co_consts")
+    let consts_val = new_tuple(mut vm, Vec.new())
+    attrs.push((consts_sym, consts_val))
+    let names_sym = vm_intern(mut vm, "co_names")
+    let names_val = new_tuple(mut vm, Vec.new())
+    attrs.push((names_sym, names_val))
+    let varn_sym = vm_intern(mut vm, "co_varnames")
+    let varn_val = new_tuple(mut vm, Vec.new())
+    attrs.push((varn_sym, varn_val))
+    let free_sym = vm_intern(mut vm, "co_freevars")
+    let free_val = new_tuple(mut vm, Vec.new())
+    attrs.push((free_sym, free_val))
+    let cell_sym = vm_intern(mut vm, "co_cellvars")
+    let cell_val = new_tuple(mut vm, Vec.new())
+    attrs.push((cell_sym, cell_val))
+    let flags_sym = vm_intern(mut vm, "co_flags")
+    attrs.push((flags_sym, .Int(0)))
+    let code_sym = vm_intern(mut vm, "co_code")
+    let code_val = new_bytes(mut vm, Vec.new())
+    attrs.push((code_sym, code_val))
+    let lnot_sym = vm_intern(mut vm, "co_lnotab")
+    let lnot_val = new_bytes(mut vm, Vec.new())
+    attrs.push((lnot_sym, lnot_val))
+    let line_sym = vm_intern(mut vm, "co_firstlineno")
+    attrs.push((line_sym, .Int(1)))
+    let pos_sym = vm_intern(mut vm, "co_posonlyargcount")
+    attrs.push((pos_sym, .Int(0)))
+    let kw_sym = vm_intern(mut vm, "co_kwonlyargcount")
+    attrs.push((kw_sym, .Int(0)))
+    let nl_sym = vm_intern(mut vm, "co_nlocals")
+    attrs.push((nl_sym, .Int(0)))
+    let inst = new_instance_attrs_pub(mut vm, CLS_CODE, move attrs)
     inst
 }
 

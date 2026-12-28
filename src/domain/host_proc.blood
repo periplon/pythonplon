@@ -39,3 +39,11 @@ pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     let tup: Vec<Value> = [.Int(code), stdout_v, stderr_v]
     new_tuple(mut vm, move tup)
 }
+
+pub fn host_proc_pid(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Process } fails { PyErr } {
+    let _ = prog
+    let _ = vm
+    let _ = args
+    let _ = kwargs
+    .Int(std.sys.Process.pid().to_i64())
+}
