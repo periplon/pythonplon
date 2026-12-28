@@ -2,10 +2,28 @@
 /// `SourceLoader` port, runs it, and writes captured streams to stdio.
 namespace pythonplon.cli
 
-pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net } fails { std.sys.IoError } {
-    let args = std.os.args()
+pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
+    let raw = std.os.args()
+    let filtered: Vec<str> = Vec.new()
+    let max_steps: u64 = 0
+    let timeout_ms: u64 = 0
+    let ai: u64 = 0
+    while ai < raw.len() {
+        let a = raw[ai]
+        if a == "--max-steps" && ai + 1 < raw.len() {
+            max_steps = std.num.parse_u64(raw[ai + 1]) catch { _ => 0 }
+            ai += 2
+        } else if a == "--timeout-ms" && ai + 1 < raw.len() {
+            timeout_ms = std.num.parse_u64(raw[ai + 1]) catch { _ => 0 }
+            ai += 2
+        } else {
+            filtered.push(a.clone())
+            ai += 1
+        }
+    }
+    let args = filtered
     if args.len() == 0 {
-        std.sys.Stdio.eprintln("usage: pythonplon <script.py> [args...]")
+        std.sys.Stdio.eprintln("usage: pythonplon [--max-steps N] [--timeout-ms N] <script.py> [args...]")
         return 64
     }
     if args[0] == "--version" || args[0] == "-V" {
@@ -28,7 +46,12 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
             }
         }
         pythonplon.domain.program_set_wall_clock(mut prog_c, std.time.wall_ns())
-        return run_loaded(mut prog_c, "<string>", ["-c"], roots_c)?
+        let cargs: Vec<str> = Vec.new()
+        cargs.push("-c".clone())
+        for ci in 1..args.len() {
+            if ci > 1 { cargs.push(args[ci].clone()) }
+        }
+        return run_loaded(mut prog_c, "<string>", cargs, roots_c, max_steps, timeout_ms)?
     }
     let script = args[0]
     let run_args: Vec<str> = Vec.new()
@@ -51,16 +74,16 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
         }
     }
     pythonplon.domain.program_set_wall_clock(mut prog, std.time.wall_ns())
-    run_loaded(mut prog, script, run_args, roots)?
+    run_loaded(mut prog, script, run_args, roots, max_steps, timeout_ms)?
 }
 
-fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net } fails { std.sys.IoError } {
+fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
     pythonplon.domain.register_shim_modules(mut prog)
     for r in roots.clone() {
         pythonplon.domain.program_add_path(mut prog, r.clone())
     }
     pythonplon.adapters.load_module_tree(mut prog, roots)
-    let outcome = pythonplon.app.run_program(prog, filename, argv)
+    let outcome = pythonplon.app.run_program_with_limits(prog, filename, argv, max_steps, timeout_ms)
     if outcome.stdout.len() > 0 { std.sys.Stdio.write_out(outcome.stdout)? }
     if outcome.stderr.len() > 0 { std.sys.Stdio.eprintln(strip_trailing_nl(outcome.stderr)) }
     outcome.exit_code

@@ -3,7 +3,7 @@
 /// Run with: `blood run pythonplon.examples.embed_demo.main`
 namespace pythonplon.examples.embed_demo
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { std.sys.IoError } {
     let bindings: Vec<(str, pythonplon.app.Binding)> = [
         ("tax_rate", pythonplon.app.Binding.Float { value: 0.2 }),
         ("label", pythonplon.app.Binding.Str { value: "Total" }),
@@ -32,7 +32,7 @@ last_total = total
 }
 
 test "embedded demo outcome" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live } {
         let bindings: Vec<(str, pythonplon.app.Binding)> = [("tax_rate", pythonplon.app.Binding.Float { value: 0.2 }), ("label", pythonplon.app.Binding.Str { value: "Total" })]
         let r = pythonplon.app.run_embedded("print(label, tax_rate * 2)\n", bindings)
         assert r.outcome.exit_code == 0

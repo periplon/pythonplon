@@ -8,36 +8,102 @@ fn self_str_content(vm: Vm, args: [Value]) -> str fails { PyErr } {
 }
 
 fn lower_ascii(cp: u32) -> u32 {
-    if cp >= 65 && cp <= 90 { cp + 32 } else { cp }
+    if cp >= 65 && cp <= 90 { return cp + 32 }
+    if cp >= 0xC0 && cp <= 0xDE && cp != 0xD7 { return cp + 32 }
+    if cp >= 0x100 && cp <= 0x137 && (cp & 1) == 0 { return cp + 1 }
+    if cp >= 0x14A && cp <= 0x177 && (cp & 1) == 0 { return cp + 1 }
+    if cp >= 0x179 && cp <= 0x17E && (cp & 1) == 1 { return cp + 1 }
+    if cp >= 0x391 && cp <= 0x3A9 && cp != 0x3A2 { return cp + 32 }
+    if cp == 0x3D8 || cp == 0x3DA || cp == 0x3DC || cp == 0x3DE || cp == 0x3E0 { return cp + 1 }
+    if cp >= 0x400 && cp <= 0x40F { return cp + 80 }
+    if cp >= 0x410 && cp <= 0x42F { return cp + 32 }
+    if cp >= 0x1E00 && cp <= 0x1E95 && (cp & 1) == 0 { return cp + 1 }
+    if cp >= 0x1EA0 && cp <= 0x1EFF && (cp & 1) == 0 { return cp + 1 }
+    if cp >= 0x1F08 && cp <= 0x1F0F { return cp - 8 }
+    if cp >= 0x1F18 && cp <= 0x1F1D { return cp - 8 }
+    if cp >= 0x1F28 && cp <= 0x1F2F { return cp - 8 }
+    if cp >= 0x1F38 && cp <= 0x1F3F { return cp - 8 }
+    if cp >= 0x1F48 && cp <= 0x1F4D { return cp - 8 }
+    if cp >= 0x1F68 && cp <= 0x1F6F { return cp - 8 }
+    if cp >= 0xFF21 && cp <= 0xFF3A { return cp + 32 }
+    if cp >= 0x10400 && cp <= 0x10427 { return cp + 40 }
+    cp
 }
 
 fn upper_ascii(cp: u32) -> u32 {
-    if cp >= 97 && cp <= 122 { cp - 32 } else { cp }
+    if cp >= 97 && cp <= 122 { return cp - 32 }
+    if cp >= 0xE0 && cp <= 0xFE && cp != 0xF7 { return cp - 32 }
+    if cp == 0xFF { return 0x178 }
+    if cp >= 0x100 && cp <= 0x137 && (cp & 1) == 1 { return cp - 1 }
+    if cp >= 0x14A && cp <= 0x177 && (cp & 1) == 1 { return cp - 1 }
+    if cp >= 0x179 && cp <= 0x17E && (cp & 1) == 0 { return cp - 1 }
+    if cp >= 0x3B1 && cp <= 0x3C9 && cp != 0x3C2 { return cp - 32 }
+    if cp == 0x3C2 { return 0x3A3 }
+    if cp == 0x3D9 || cp == 0x3DB || cp == 0x3DD || cp == 0x3DF || cp == 0x3E1 { return cp - 1 }
+    if cp >= 0x450 && cp <= 0x45F { return cp - 80 }
+    if cp >= 0x430 && cp <= 0x44F { return cp - 32 }
+    if cp >= 0x1E00 && cp <= 0x1E95 && (cp & 1) == 1 { return cp - 1 }
+    if cp >= 0x1EA0 && cp <= 0x1EFF && (cp & 1) == 1 { return cp - 1 }
+    if cp >= 0x1F00 && cp <= 0x1F07 { return cp + 8 }
+    if cp >= 0x1F10 && cp <= 0x1F15 { return cp + 8 }
+    if cp >= 0x1F20 && cp <= 0x1F27 { return cp + 8 }
+    if cp >= 0x1F30 && cp <= 0x1F37 { return cp + 8 }
+    if cp >= 0x1F40 && cp <= 0x1F45 { return cp + 8 }
+    if cp >= 0x1F60 && cp <= 0x1F67 { return cp + 8 }
+    if cp >= 0xFF41 && cp <= 0xFF5A { return cp - 32 }
+    if cp >= 0x10428 && cp <= 0x1044F { return cp - 40 }
+    cp
 }
 
 fn is_space_cp(cp: u32) -> bool {
-    cp == 32 || cp == 9 || cp == 10 || cp == 13 || cp == 11 || cp == 12 || cp == 0x85 || cp == 0xA0
+    if cp == 32 || (cp >= 9 && cp <= 13) || cp == 0x85 || cp == 0xA0 || cp == 0x1680 { return true }
+    if cp >= 0x2000 && cp <= 0x200A { return true }
+    cp == 0x2028 || cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000
+}
+
+fn is_decimal_cp(cp: u32) -> bool {
+    if cp >= 48 && cp <= 57 { return true }
+    if cp >= 0x660 && cp <= 0x669 { return true }
+    if cp >= 0x6F0 && cp <= 0x6F9 { return true }
+    if cp >= 0x7C0 && cp <= 0x7C9 { return true }
+    if cp >= 0x966 && cp <= 0x96F { return true }
+    if cp >= 0x9E6 && cp <= 0x9EF { return true }
+    if cp >= 0xA66 && cp <= 0xA6F { return true }
+    if cp >= 0xAE6 && cp <= 0xAEF { return true }
+    if cp >= 0xB66 && cp <= 0xB6F { return true }
+    if cp >= 0xBE6 && cp <= 0xBEF { return true }
+    if cp >= 0xC66 && cp <= 0xC6F { return true }
+    if cp >= 0xCE6 && cp <= 0xCEF { return true }
+    if cp >= 0xD66 && cp <= 0xD6F { return true }
+    if cp >= 0xE50 && cp <= 0xE59 { return true }
+    if cp >= 0xED0 && cp <= 0xED9 { return true }
+    if cp >= 0xF20 && cp <= 0xF29 { return true }
+    if cp >= 0x1040 && cp <= 0x1049 { return true }
+    if cp >= 0x17E0 && cp <= 0x17E9 { return true }
+    if cp >= 0x1810 && cp <= 0x1819 { return true }
+    if cp >= 0xFF10 && cp <= 0xFF19 { return true }
+    cp >= 0x1D7CE && cp <= 0x1D7FF
 }
 
 fn is_digit_cp(cp: u32) -> bool {
-    if cp >= 48 && cp <= 57 { return true }
+    if is_decimal_cp(cp) { return true }
     if cp == 0xB2 || cp == 0xB3 || cp == 0xB9 { return true }
-    if cp >= 0x660 && cp <= 0x669 { return true }
-    if cp >= 0x6F0 && cp <= 0x6F9 { return true }
-    if cp >= 0x966 && cp <= 0x96F { return true }
-    if cp >= 0x9E6 && cp <= 0x9EF { return true }
-    if cp >= 0xFF10 && cp <= 0xFF19 { return true }
     if cp >= 0x2070 && cp <= 0x2079 { return true }
     if cp >= 0x2080 && cp <= 0x2089 { return true }
-    false
+    if cp >= 0x2460 && cp <= 0x2473 { return true }
+    if cp >= 0x24EA && cp <= 0x24FF { return true }
+    if cp >= 0x2776 && cp <= 0x2793 { return true }
+    cp >= 0x1F100 && cp <= 0x1F10C
 }
 
 fn is_numeric_cp(cp: u32) -> bool {
     if is_digit_cp(cp) { return true }
     if cp >= 0xBC && cp <= 0xBE { return true }
-    if cp >= 0x2150 && cp <= 0x215F { return true }
-    if cp >= 0x2460 && cp <= 0x2473 { return true }
-    false
+    if cp >= 0x2150 && cp <= 0x2182 { return true }
+    if cp >= 0x2185 && cp <= 0x2189 { return true }
+    if cp >= 0x3007 && cp <= 0x3029 && cp != 0x3008 && cp != 0x3009 { return true }
+    if cp >= 0x4E00 && cp <= 0x9FFF { return false }
+    cp >= 0x16EE && cp <= 0x16F0
 }
 
 fn is_ascii_alpha_cp(cp: u32) -> bool { (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) }
@@ -47,7 +113,17 @@ fn is_alpha_cp(cp: u32) -> bool {
     if cp < 0xC0 || cp == 0xD7 || cp == 0xF7 { return false }
     if is_space_cp(cp) || is_digit_cp(cp) || is_numeric_cp(cp) { return false }
     if cp >= 0x2000 && cp <= 0x2BFF { return false }
-    true
+    if cp >= 0x390 && cp <= 0x3C9 {
+        if cp == 0x3A2 { return false }
+        return true
+    }
+    if cp >= 0x400 && cp <= 0x4FF { return true }
+    if cp >= 0x1E00 && cp <= 0x1FFF { return true }
+    if cp >= 0x3040 && cp <= 0x30FF { return true }
+    if cp >= 0x3400 && cp <= 0x9FFF { return true }
+    if cp >= 0xAC00 && cp <= 0xD7A3 { return true }
+    if cp >= 0x1F00 && cp <= 0x1FFF { return true }
+    cp >= 0xC0
 }
 
 fn is_alnum_cp(cp: u32) -> bool { is_alpha_cp(cp) || is_digit_cp(cp) }
@@ -94,17 +170,17 @@ fn resolve_range(vm: Vm, args: [Value], start_arg: u64, n: u64) -> (u64, u64) fa
     if mut_e < mut_s { (mut_s.to_u64(), mut_s.to_u64()) } else { (mut_s.to_u64(), mut_e.to_u64()) }
 }
 
-pub fn str_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn str_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let s = self_str_content(vm, args)?
     str_method_core(prog, mut vm, b, s, args, kwargs)?
 }
 
-fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let n = s.len()
     if b is .StrLower { return new_str(mut vm, map_case(s, false, false)) }
     if b is .StrUpper { return new_str(mut vm, map_case(s, true, false)) }
     if b is .StrSwapcase { return new_str(mut vm, map_swapcase(s)) }
-    if b is .StrCasefold { return new_str(mut vm, map_case(s, false, false)) }
+    if b is .StrCasefold { return new_str(mut vm, map_casefold(s)) }
     if b is .StrTitle { return new_str(mut vm, map_title(s)) }
     if b is .StrCapitalize { return new_str(mut vm, capitalize_str(s)) }
     if b is .StrStrip || b is .StrLstrip || b is .StrRstrip {
@@ -172,7 +248,7 @@ fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Va
         if n == 0 { return .Bool(false) }
         let cs = str_scalars(s)
         for cp in cs {
-            let ok = if b is .StrIsdecimal { cp >= 48 && cp <= 57 }
+            let ok = if b is .StrIsdecimal { is_decimal_cp(cp) }
                 else if b is .StrIsnumeric { is_numeric_cp(cp) }
                 else { is_digit_cp(cp) }
             if !ok { return .Bool(false) }
@@ -442,7 +518,31 @@ fn str_arg(vm: Vm, v: Value, name: str) -> str fails { PyErr } {
 fn map_case(s: str, upper: bool, _dummy: bool) -> str {
     let out: str = ""
     for cp in str_scalars(s) {
-        out.push_scalar(if upper { upper_ascii(cp) } else { lower_ascii(cp) })
+        if upper {
+            if cp == 0xDF || cp == 0x1E9E { out.push("SS") }
+            else { out.push_scalar(upper_ascii(cp)) }
+        } else {
+            if cp == 0x130 { out.push_scalar(0x69); out.push_scalar(0x307) }
+            else if cp == 0x1E9E || cp == 0xDF { out.push_scalar(0xDF) }
+            else { out.push_scalar(lower_ascii(cp)) }
+        }
+    }
+    out
+}
+
+fn map_casefold(s: str) -> str {
+    let out: str = ""
+    for cp in str_scalars(s) {
+        if cp == 0xDF || cp == 0x1E9E { out.push("ss") }
+        else if cp == 0x130 { out.push_scalar(0x69); out.push_scalar(0x307) }
+        else if cp == 0xFB00 { out.push("ff") }
+        else if cp == 0xFB01 { out.push("fi") }
+        else if cp == 0xFB02 { out.push("fl") }
+        else if cp == 0xFB03 { out.push("ffi") }
+        else if cp == 0xFB04 { out.push("ffl") }
+        else if cp == 0x149 { out.push_scalar(0x2BC); out.push_scalar(0x6E) }
+        else if cp == 0x3C2 { out.push_scalar(0x3C3) }
+        else { out.push_scalar(lower_ascii(cp)) }
     }
     out
 }
@@ -649,7 +749,7 @@ fn reverse_values(values: Vec<Value>) -> Vec<Value> {
     out
 }
 
-fn splitlines_impl(prog: Program, mut vm: Vm, s: str, args: Vec<Value>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn splitlines_impl(prog: Program, mut vm: Vm, s: str, args: Vec<Value>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let keepends = if args.len() > 1 { truthy(prog, mut vm, args[1])? } else { false }
     let parts: Vec<Value> = Vec.new()
     let n = s.len()

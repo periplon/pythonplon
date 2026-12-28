@@ -1391,7 +1391,7 @@ fn gen_route_exception(prog: Program, mut vm: Vm, gid: u32, ip_for_lookup: u32, 
     vm.gens[gid.to_u64()].ip = t.handler_ip.to_u64()
 }
 
-fn gen_raise_value(prog: Program, mut vm: Vm, gid: u32, v: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn gen_raise_value(prog: Program, mut vm: Vm, gid: u32, v: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let _ = gid
     if v is .Class(cid) {
         if !is_subclass(vm, cid, CLS_BASE_EXCEPTION)? {
@@ -1410,7 +1410,7 @@ fn gen_raise_value(prog: Program, mut vm: Vm, gid: u32, v: Value) -> () needs {s
     fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
 }
 
-fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepOut needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepOut needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let env = vm.gens[gid.to_u64()].env
     match op {
         .PushConst(cid) => {
@@ -2016,7 +2016,7 @@ fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepO
     }
 }
 
-fn gen_resume_async_wrap(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn gen_resume_async_wrap(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if vm.gens[gid.to_u64()].state is .Finished {
         if act is .Throw { fail err }
         return .Returned(.None)
@@ -2081,7 +2081,7 @@ fn gen_resume_async_wrap(prog: Program, mut vm: Vm, gid: u32, act: GenAction, se
     }
 }
 
-pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if vm.gens[gid.to_u64()].async_wrap_target != NO_ID {
         return gen_resume_async_wrap(prog, mut vm, gid, act, send_val, move err)?
     }
@@ -2136,7 +2136,7 @@ pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val:
     outcome
 }
 
-fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let mut_send = send_val
     let state = vm.gens[gid.to_u64()].state
     if state is .New {
@@ -2277,6 +2277,7 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
             vm.gens[gid.to_u64()].state = .Finished
             return .Returned(.None)
         }
+        if vm.max_steps != 0 || vm.deadline_ns != 0 { vm_tick(mut vm)? }
         let op = vm.codes[code_id.to_u64()].ops[ip.to_u64()]
         vm.gens[gid.to_u64()].ip = ip.to_u64() + 1
         let step: StepOut = gen_exec_op(prog, mut vm, gid, op, ip) catch {
@@ -2302,7 +2303,7 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
     .Returned(.None)
 }
 
-pub fn gen_method(prog: Program, mut vm: Vm, b: BuiltinId, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn gen_method(prog: Program, mut vm: Vm, b: BuiltinId, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let _ = kwargs
     if args.len() == 0 || !(args[0] is .Gen(_)) {
         fail make_err(CLS_TYPE_ERROR, "descriptor requires a generator")

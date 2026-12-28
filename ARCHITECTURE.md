@@ -34,13 +34,14 @@ Dependencies point **inward** only:
 - `domain/` lexing, parsing, AST/VM arenas and most helpers are pure. Because Python programs can
   execute `open`/`os`/`io`, `subprocess`, `os.environ` or `socket`, the runtime call graph
   (`call_builtin` through evaluator/call functions) and the host bridges in `domain/host_fs.blood`,
-  `domain/host_proc.blood`, `domain/host_env.blood` and `domain/host_net.blood` declare
-  `needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net }`; output is still captured in
+  `domain/host_proc.blood`, `domain/host_env.blood`, `domain/host_net.blood` and
+  `domain/host_random.blood` declare `needs { std.sys.Fs, std.sys.Process, std.sys.Env,
+  std.sys.Net, std.sys.Random }`; output is still captured in
   `Vm.out`/`err_out`, errors are values (`PyErr`). Pure functions (`parse_source`, `vm_init`) stay
   service-free.
 - `application/` depends on `domain/` and exposes the embedding API (`Outcome`, `Binding`,
   `run_source`, `run_string`, `run_embedded`, `run_with_bindings`), which requires
-  `std.sys.{Fs,Process,Env,Net}` for host access; a host `main` auto-wires the default layers
+  `std.sys.{Fs,Process,Env,Net,Random}` for host access; a host `main` auto-wires the default layers
   (see `docs/EMBEDDING.md`).
 - `ports/` contains narrow traits (`SourceLoader`) that the outside world implements.
 - `adapters/` touch `std.sys.{Fs, Stdio, Env, Clock, Process, Net}` and process exit codes; the
@@ -76,7 +77,8 @@ Dependencies point **inward** only:
 | `domain/host_fs.blood` | `std.sys.Fs`-backed native filesystem builtins for `open`/`os`/`io` (`read/write/exists/list/stat/lstat/remove/rmdir/rename/mkdir/makedirs/resolve/readlink/symlink/utime`) |
 | `domain/host_proc.blood` | `std.sys.Process`-backed process execution builtins for `subprocess` and `os.getpid` |
 | `domain/host_env.blood` | `std.sys.Env`-backed environment enumeration for `os.environ` |
-| `domain/host_net.blood` | `std.sys.Net`-backed TCP socket builtins for `socket` |
+| `domain/host_net.blood` | `std.sys.Net`-backed TCP socket builtins for `socket` and `asyncio` streams |
+| `domain/host_random.blood` | `std.sys.Random`-backed cryptographic bytes for `os.urandom` |
 | `domain/shims.blood` | embedded Python sources for C-backed/standard shims (`itertools`, `re`, `io`, `os`/`posixpath`+host-backed `_vfs`, `socket`, `subprocess`, `sqlite3`, `hashlib`, `struct`, `array`, `zlib`, `csv`, `cmath`, `asyncio`, `unittest`, `logging`, `random`, `pathlib` deps, ...) |
 | `adapters/stdlib_loader.blood` | filesystem BFS loader that parses imported stdlib `.py` files into the `Program` arena |
 

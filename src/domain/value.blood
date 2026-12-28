@@ -198,6 +198,7 @@ pub enum BuiltinId {
     FsUtime
     ProcRun
     ProcPid
+    ProcKill
     EnvVars
     NetConnect
     NetListen
@@ -206,6 +207,10 @@ pub enum BuiltinId {
     NetRecv
     NetClose
     NetLocalPort
+    NetAcceptNonblock
+    NetSetNonblocking
+    NetRecvNonblock
+    RandBytes
     ListAppend
     ListExtend
     ListInsert

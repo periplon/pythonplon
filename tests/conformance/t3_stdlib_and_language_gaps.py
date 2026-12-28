@@ -134,4 +134,32 @@ check("subprocess_run", (r.returncode, r.stdout), (0, "hello\n"))
 r2 = subprocess.run("printf abc", shell=True, stdout=subprocess.PIPE, text=True)
 check("subprocess_shell", (r2.returncode, r2.stdout), (0, "abc"))
 
+# additional language/stdlib completion
+check("unicode_case", ("ÄÖÜ".lower(), "äöü".upper(), "ß".upper(), "ß".casefold(), "Σ".lower(), "İ".lower() == "i\u0307"), ("äöü", "ÄÖÜ", "SS", "ss", "σ", True))
+check("unicode_pred", ("٣".isdecimal(), "٣".isdigit(), "²".isdigit(), "²".isdecimal(), "中文".isalpha(), "x\u00a0y".split()), (True, True, True, False, True, ["x", "y"]))
+import ctypes
+check("ctypes_types", (ctypes.sizeof(ctypes.c_int), ctypes.c_int(3).value, ctypes.c_ubyte(-1).value), (4, 3, 255))
+class Pair(ctypes.Structure):
+    _fields_ = [("a", ctypes.c_int), ("b", ctypes.c_int)]
+pair = Pair(1, 2)
+check("ctypes_struct", (pair.a, pair.b, ctypes.sizeof(Pair), bytes(ctypes.create_string_buffer(b"hi", 4))), (1, 2, 8, b"hi\x00\x00"))
+import inspect
+def sample_fn(a):
+    return a + 1
+check("inspect_getsource", inspect.getsource(sample_fn), "def sample_fn(a):\n    return a + 1\n")
+import os as _os
+_r, _w = _os.pipe()
+check("os_pipe_roundtrip", (_os.write(_w, b"pipe"), _os.read(_r, 4)), (4, b"pipe"))
+_os.close(_r)
+_os.close(_w)
+check("os_urandom", (len(_os.urandom(8)), isinstance(_os.urandom(4), bytes)), (8, True))
+_f = "/tmp/pp_gaps_chmod_test.txt"
+if _os.path.exists(_f):
+    _os.remove(_f)
+_fd = _os.open(_f, _os.O_CREAT | _os.O_RDWR, 0o600)
+_os.close(_fd)
+_os.chmod(_f, 0o600)
+check("os_chmod", _os.stat(_f).st_mode & 0o777, 0o600)
+_os.remove(_f)
+
 print("DONE")

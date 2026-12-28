@@ -98,3 +98,57 @@ pub fn host_net_local_port(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: 
     let _ = std.os.into_raw(fd)
     .Int(p.to_i64())
 }
+
+pub fn host_net_accept_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    let raw = net_arg_int(mut vm, args, 0, "net_accept_nonblock")?.to_i32()
+    let lfd = std.os.from_raw(raw)
+    let res: Option<i32> = try {
+        let cfd = std.sys.Net.accept_nonblocking(lfd)?
+        Option.Some(std.os.into_raw(cfd))
+    } catch {
+        _ => Option.None
+    }
+    let _ = std.os.into_raw(lfd)
+    match res {
+        .Some(v) => .Int(v.to_i64()),
+        .None => .Int(-1)
+    }
+}
+
+pub fn host_net_set_nonblocking(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    let raw = net_arg_int(mut vm, args, 0, "net_set_nonblocking")?.to_i32()
+    let on = as_int(args[1]) ?? 0
+    let fd = std.os.from_raw(raw)
+    std.sys.Net.set_nonblocking(fd, on != 0) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
+    let _ = std.os.into_raw(fd)
+    Value.None
+}
+
+pub fn host_net_recv_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    let raw = net_arg_int(mut vm, args, 0, "net_recv_nonblock")?.to_i32()
+    let want = net_arg_int(mut vm, args, 1, "net_recv_nonblock")?.to_u64()
+    let fd = std.os.from_raw(raw)
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => {} }
+    let buf = std.bytes.Bytes.with_capacity(want)
+    let res: Option<u64> = try {
+        let got = std.sys.Net.recv_upto(fd, mut buf, want)?
+        Option.Some(got)
+    } catch {
+        _ => Option.None
+    }
+    std.sys.Net.set_nonblocking(fd, false) catch { _ => {} }
+    let _ = std.os.into_raw(fd)
+    match res {
+        .None => Value.None,
+        .Some(_) => {
+            let data = std.bytes.Bytes.into_vec(move buf)
+            new_bytes(mut vm, move data)
+        }
+    }
+}

@@ -2,7 +2,7 @@
 /// instantiation and decorator application.
 namespace pythonplon.domain
 
-pub fn call_value(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn call_value(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     vm.depth += 1
     if vm.depth > vm.max_depth {
         vm.depth -= 1
@@ -18,7 +18,7 @@ pub fn call_value(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value
     r
 }
 
-fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     match callee {
         .Func(fid) => call_function(prog, mut vm, fid, move args, move kwargs)?,
         .Builtin(b) => call_builtin(prog, mut vm, b, move args, move kwargs)?,
@@ -50,19 +50,19 @@ fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>
 }
 
 /// Creates a function value from a `def` / `lambda` in the current environment.
-pub fn make_function(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, body: Block, closure_env: u32, doc: Option<str>, locals: Vec<u32>, globals_decl: Vec<u32>, nonlocals_decl: Vec<u32>) -> Value {
+pub fn make_function(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, body: Block, closure_env: u32, doc: Option<str>, locals: Vec<u32>, globals_decl: Vec<u32>, nonlocals_decl: Vec<u32>, first_line: u32, filename: str) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: locals.clone(), globals_decl: globals_decl.clone(), nonlocals_decl: nonlocals_decl.clone(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog, async_kind: 0 })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: locals.clone(), globals_decl: globals_decl.clone(), nonlocals_decl: nonlocals_decl.clone(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog, async_kind: 0, first_line, filename: filename.clone() })
     .Func(fid)
 }
 
 pub fn make_lambda(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, expr_body: u32, closure_env: u32) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: Vec.new(), globals_decl: Vec.new(), nonlocals_decl: Vec.new(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog, async_kind: 0 })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: Vec.new(), globals_decl: Vec.new(), nonlocals_decl: Vec.new(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog, async_kind: 0, first_line: 0, filename: "" })
     .Func(fid)
 }
 
-pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let dyn_idx = vm.funcs[fid.to_u64()].dyn_prog
     if dyn_idx >= 0 {
         let dp = vm.dyn_progs[dyn_idx.to_u64()].clone()
@@ -78,7 +78,7 @@ pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>,
     call_function_in_prog(prog, mut vm, fid, move args, move kwargs)?
 }
 
-fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let name = vm.funcs[fid.to_u64()].name.clone()
     let params = vm.funcs[fid.to_u64()].params.clone()
     let ndefaults = vm.funcs[fid.to_u64()].defaults.len()
@@ -241,7 +241,7 @@ fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Val
     result
 }
 
-fn run_function_body(prog: Program, mut vm: Vm, env: u32, body: Block, expr_body: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn run_function_body(prog: Program, mut vm: Vm, env: u32, body: Block, expr_body: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if expr_body != NO_ID {
         return eval_expr(prog, mut vm, env, expr_body)?
     }
@@ -254,7 +254,7 @@ fn run_function_body(prog: Program, mut vm: Vm, env: u32, body: Block, expr_body
     }
 }
 
-pub fn call_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn call_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if cid >= CLS_COUNT {
         let meta_of = vm.classes[cid.to_u64()].metaclass
         if meta_of != CLS_TYPE {
@@ -269,7 +269,7 @@ pub fn call_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, mo
     call_class_core(prog, mut vm, cid, move args, move kwargs)?
 }
 
-pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if cid < CLS_COUNT {
         return call_builtin_class(prog, mut vm, cid, move args, move kwargs)?
     }
@@ -374,7 +374,7 @@ pub fn set_exc_args(mut vm: Vm, inst: Value, move args: Vec<Value>) -> () {
 }
 
 /// Applies decorators bottom-up to a function or class value.
-pub fn apply_decorators(prog: Program, mut vm: Vm, decorators: Vec<u32>, env: u32, init: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn apply_decorators(prog: Program, mut vm: Vm, decorators: Vec<u32>, env: u32, init: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let decs: Vec<Value> = Vec.new()
     for dexpr in decorators {
         decs.push(eval_expr(prog, mut vm, env, dexpr)?)

@@ -2,9 +2,10 @@
 
 A Python 3 interpreter written in [Blood](https://github.com/anomalyco/blood), designed to be
 **embeddable** in other Blood applications. Lexer, parser, compiler/interpreter VM, object model,
-arbitrary-precision integers, builtins and methods form the language core. Runtime host access (`open`, `os`, `io`, sockets, subprocess, environment) is explicit through the
-Blood capabilities `std.sys.{Fs,Process,Env,Net}` (the `main` entry point auto-wires the default
-`System*`/`Live` layers); stdio and process arguments are reached through adapters.
+arbitrary-precision integers, builtins and methods form the language core. Runtime host access (`open`, `os`, `io`, sockets, subprocess, environment, randomness) is explicit
+through the Blood capabilities `std.sys.{Fs,Process,Env,Net,Random}` (the `main` entry point
+auto-wires the default `System*`/`Live` layers); stdio and process arguments are reached through
+adapters.
 
 ```
 $ blood build pythonplon.cli.main -o ./pythonplon
@@ -57,8 +58,10 @@ $ ./pythonplon script.py arg1 arg2
   `errno`, `atexit`, `contextvars`.
 - **Embedding API**: `pythonplon.app.run_source`, `run_string`, `run_embedded`,
   `run_with_bindings` — execution functions declare `needs { std.sys.Fs, std.sys.Process,
-  std.sys.Env, std.sys.Net }` (auto-wired in a `main` entry point), returning captured
-  stdout/stderr and exit code. Parsing/VM construction stay service-free. See
+  std.sys.Env, std.sys.Net, std.sys.Random }` (auto-wired in a `main` entry point), returning
+  captured stdout/stderr and exit code. `run_string_with_limits` / `run_source_with_limits` /
+  `run_program_with_limits` add a step budget and wall-clock timeout; the CLI exposes
+  `--max-steps N` and `--timeout-ms N`. Parsing/VM construction stay service-free. See
   [docs/EMBEDDING.md](docs/EMBEDDING.md).
 
 ## Project layout
@@ -91,6 +94,7 @@ src/
     host_proc.blood           Process execution builtins backing subprocess (std.sys.Process)
     host_env.blood            Host environment enumeration backing os.environ (std.sys.Env)
     host_net.blood            Socket builtins backing socket (std.sys.Net)
+    host_random.blood         Cryptographic randomness backing os.urandom (std.sys.Random)
     shims.blood               Embedded Python shims (`itertools`, `re`, `io`, `os`/`posixpath`, `asyncio`, `unittest`, ...)
   application/
     interpreter.blood         Use cases: run_source / run_string / run_embedded / run_with_bindings
@@ -139,13 +143,13 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
 
 ## Status and known limitations
 
-- Differential conformance: **39 / 39** corpus files pass (~2529 individual checks): all tier-1
+- Differential conformance: **39 / 39** corpus files pass (~2537 individual checks): all tier-1
   (15/15), tier-2 (12/12) and tier-3 (11/11) files, including generators (`yield`, `send`, `throw`,
   `close`, `yield from`, lazy generator expressions), `contextlib` (`contextmanager`, `suppress`),
   complex numbers (`1j` literals, arithmetic, constructor/string parsing, repr/format, `cmath`) and
   async/await (coroutines, awaitables, async generators `asend`/`athrow`/`aclose`, `async for`,
   `async with`, async comprehensions/generator expressions and a concurrent cooperative
-  `asyncio` event loop), and `t3_stdlib_and_language_gaps.py` (60 checks covering the stdlib and
+  `asyncio` event loop), and `t3_stdlib_and_language_gaps.py` (68 checks covering the stdlib and
   language completion work).
 - Standard library: the CLI discovers the host Python 3.9 `Lib/` tree (or `PYTHONPLON_PATH` /
   `PYTHONPLON_STDLIB`), recursively parses imported `.py` files into the shared arena, and runs
@@ -198,27 +202,35 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   paths resolve absolute; `os.symlink`/`os.utime` use `std.sys.Fs`; `os.stat` follows symlinks and
   `os.lstat` does not; `OSError` carries `errno`/`filename`. `subprocess` runs real processes
   through `std.sys.Process` (`run`, `Popen`, `check_output`, `call`, `shell=True`) and `socket`
-  supports real TCP via `std.sys.Net`. `sqlite3` delegates SQL execution to the host `sqlite3`
-  CLI. `os.chmod` is a no-op, `os.pipe`/`os.times` and signal handling are lightweight shims, and
-  `os.urandom` is time-seeded PRNG rather than cryptographic. `io`/`os` errors map
-  `std.sys.IoError` kinds to FileNotFoundError/FileExistsError/IsADirectoryError/
-  NotADirectoryError/PermissionError/OSError; Python-raised errors may lack `.errno`/`.filename`.
-- Executing Python code requires the `std.sys.Fs`, `std.sys.Process`, `std.sys.Env` and
-  `std.sys.Net` capabilities because any call can reach `open`/`os`, `subprocess`, `os.environ`
-  or `socket`; `main` auto-wires the default layers, while tests/embedded hosts declare all four
-  in `provide` (e.g. `provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv,
-  std.sys.Net.Live }`).
-- Not implemented or limited: `_thread`/`threading` are synchronous (locks and thread start/join
-  work, but no true concurrent OS threads); `asyncio` remains a single-threaded cooperative loop
-  with no real network server integration (`open_connection`/`start_server` are stubs), though
-  `to_thread`/`run_in_executor` run synchronously; `ctypes`/FFI extensions are absent; C-extension
-  modules such as `_sqlite3`, `_ssl`, `_lzma`, `_bz2`, `_decimal` C engine and `_sre` are not
-  supported (pure-Python shims cover common APIs instead); no garbage collector (arenas are
-  append-only, cycles are never reclaimed); no execution budget/timeout/interrupt API; full
-  Unicode case-fold/category tables are approximate (ASCII + common ranges); recursion limit
-  around ~900 Python frames; Windows `ntpath`/`msvcrt` behavior is not implemented; `inspect`
-  source retrieval and some introspection helpers are stubs; and a handful of minor edge semantics
-  are listed in `docs/CONFORMANCE.md`.
+  supports real TCP via `std.sys.Net`, also backing `asyncio.open_connection`/`start_server`
+  stream reader/writer pairs. `os.urandom` uses `std.sys.Random`; `os.getpid`/`os.kill` use
+  `std.sys.Process`; `os.chmod`/`lchmod` invoke host chmod; `os.pipe` is an in-process byte
+  stream with real write/read/close semantics. `sqlite3` delegates SQL execution to the host
+  `sqlite3` CLI. `ctypes` provides the data-model types (`sizeof`, `Structure`/`Union`, arrays,
+  buffers, pointers) while `CDLL` reports dynamic loading unsupported. `os.times` and signal
+  handler registration remain lightweight shims. `io`/`os` errors map `std.sys.IoError` kinds to
+  FileNotFoundError/FileExistsError/IsADirectoryError/NotADirectoryError/PermissionError/OSError;
+  Python-raised errors may lack `.errno`/`.filename`.
+- Executing Python code requires the `std.sys.Fs`, `std.sys.Process`, `std.sys.Env`,
+  `std.sys.Net` and `std.sys.Random` capabilities because any call can reach `open`/`os`,
+  `subprocess`, `os.environ`, `socket` or `urandom`; `main` auto-wires the default layers, while
+  tests/embedded hosts declare all five in `provide` (e.g. `provide { std.sys.SystemFs,
+  std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live }`).
+- Execution is bounded through `pythonplon.app.run_*_with_limits(max_steps, timeout_ms)` and CLI
+  `--max-steps` / `--timeout-ms`, raising `TimeoutError` and returning exit code 1. There is not
+  yet a cross-thread cancel flag or host interrupt hook.
+- Not fully implemented or limited: `_thread`/`threading` are synchronous (locks and thread
+  start/join work, but no true concurrent OS threads); `asyncio` remains a single-threaded
+  cooperative loop (streams/`start_server` work through polling `std.sys.Net`, but there is no
+  `run_in_executor` worker pool and `to_thread` runs synchronously); `ctypes` supports data-model
+  types/layout but not dynamic library calls; C-extension modules such as `_sqlite3`, `_ssl`,
+  `_lzma`, `_bz2`, `_decimal` C engine and `_sre` are not supported (pure-Python shims cover
+  common APIs instead, and `sqlite3` uses the host CLI); no garbage collector (arenas are
+  append-only, cycles are never reclaimed); Unicode case/category support covers ASCII, Latin,
+  Greek, Cyrillic, common punctuation/digits and CJK ranges but is not a complete Unicode
+  database; recursion limit around ~900 Python frames; Windows `msvcrt`/`winreg` are not
+  implemented (`ntpath` works); and a handful of minor edge semantics are listed in
+  `docs/CONFORMANCE.md`.
 - See `docs/CONFORMANCE.md` for exact numbers and `docs/formal/PROOFS.md` for formally stated
   invariants and proof sketches.
 

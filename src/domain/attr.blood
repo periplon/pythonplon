@@ -21,7 +21,7 @@ pub fn ensure_hashable(vm: Vm, v: Value) -> () fails { PyErr } {
     }
 }
 
-pub fn dict_find(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn dict_find(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     ensure_hashable(vm, key)?
     let h = py_hash(prog, mut vm, key)?.to_u64()
     let head = vm.dict_index[did.to_u64()].get_cloned(h)
@@ -39,7 +39,7 @@ pub fn dict_find(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<u64>
     }
 }
 
-pub fn dict_get_with_key(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn dict_get_with_key(prog: Program, mut vm: Vm, did: u32, key: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let idx = dict_find(prog, mut vm, did, key)?
     match idx {
         .Some(i) => if i < vm.dicts[did.to_u64()].len() { .Some(vm.dicts[did.to_u64()][i].1) } else { .None }
@@ -47,7 +47,7 @@ pub fn dict_get_with_key(prog: Program, mut vm: Vm, did: u32, key: Value) -> Opt
     }
 }
 
-pub fn dict_set(prog: Program, mut vm: Vm, did: u32, key: Value, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn dict_set(prog: Program, mut vm: Vm, did: u32, key: Value, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     ensure_hashable(vm, key)?
     let h = py_hash(prog, mut vm, key)?.to_u64()
     let head = vm.dict_index[did.to_u64()].get_cloned(h)
@@ -88,7 +88,7 @@ fn dict_rebuild_index(mut vm: Vm, did: u32) {
     vm.dict_index[did.to_u64()] = mut_index
 }
 
-pub fn dict_delete(prog: Program, mut vm: Vm, did: u32, key: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn dict_delete(prog: Program, mut vm: Vm, did: u32, key: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let idx = dict_find(prog, mut vm, did, key)?
     if idx is .Some(i) {
         let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
@@ -110,7 +110,7 @@ pub fn dict_delete(prog: Program, mut vm: Vm, did: u32, key: Value) -> bool need
     }
 }
 
-pub fn set_index(prog: Program, mut vm: Vm, sid: u32, item: Value) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn set_index(prog: Program, mut vm: Vm, sid: u32, item: Value) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     ensure_hashable(vm, item)?
     let n = vm.sets[sid.to_u64()].len()
     for i in 0..n {
@@ -120,7 +120,7 @@ pub fn set_index(prog: Program, mut vm: Vm, sid: u32, item: Value) -> Option<u64
     .None
 }
 
-pub fn set_add(prog: Program, mut vm: Vm, sid: u32, item: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn set_add(prog: Program, mut vm: Vm, sid: u32, item: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if set_index(prog, mut vm, sid, item)? is .Some(_) {
         false
     } else {
@@ -330,7 +330,7 @@ fn unbound_builtin_method(cid: u32, name: str) -> Option<BuiltinId> {
     Option.None
 }
 
-pub fn attrs_to_dict_pub(prog: Program, mut vm: Vm, attrs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn attrs_to_dict_pub(prog: Program, mut vm: Vm, attrs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let d = new_dict_empty(mut vm)
     if d is .Dict(did) {
         for pair in attrs {
@@ -376,7 +376,7 @@ fn func_dict_attr(prog: Program, mut vm: Vm, obj: Value, fid: u32, name: str) ->
     .None
 }
 
-pub fn classmethod_get(prog: Program, mut vm: Vm, f: Value, cid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn classmethod_get(prog: Program, mut vm: Vm, f: Value, cid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if f is .Instance(did) {
         let dcls = vm.instances[did.to_u64()].class
         if lookup_class_attr(vm, dcls, "__get__") is .Some(getter) {
@@ -402,6 +402,9 @@ fn make_code_value(mut vm: Vm, fid: u32) -> Value {
     let attrs: Vec<(u32, Value)> = Vec.new()
     let fname = vm.funcs[fid.to_u64()].name.clone()
     let filename = vm.filename.clone()
+    if vm.funcs[fid.to_u64()].filename.len() > 0 { filename = vm.funcs[fid.to_u64()].filename.clone() }
+    let fline = vm.funcs[fid.to_u64()].first_line.to_i64()
+    if fline < 1 { fline = 1 }
     let params = vm.funcs[fid.to_u64()].params.clone()
     let locals = vm.funcs[fid.to_u64()].locals.clone()
     let varnames: Vec<Value> = Vec.new()
@@ -440,7 +443,7 @@ fn make_code_value(mut vm: Vm, fid: u32) -> Value {
     let s12 = vm_intern(mut vm, "co_flags")
     attrs.push((s12, .Int(0)))
     let s13 = vm_intern(mut vm, "co_firstlineno")
-    attrs.push((s13, .Int(1)))
+    attrs.push((s13, .Int(fline)))
     let s14 = vm_intern(mut vm, "co_posonlyargcount")
     attrs.push((s14, .Int(0)))
     let s15 = vm_intern(mut vm, "co_kwonlyargcount")
@@ -456,7 +459,7 @@ fn make_code_value(mut vm: Vm, fid: u32) -> Value {
     inst
 }
 
-pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let name = sym_name(vm, name_sym)
     if name == "__class__" {
         return .Class(class_of(vm, obj))
@@ -1087,7 +1090,7 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
     }
 }
 
-pub fn set_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn set_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     match obj {
         .Instance(id) => {
             let cls = vm.instances[id.to_u64()].class
@@ -1171,7 +1174,7 @@ pub fn set_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32, val: Value
     }
 }
 
-pub fn del_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn del_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let name = sym_name(vm, name_sym)
     match obj {
         .Instance(id) => {
@@ -1309,7 +1312,7 @@ pub fn slice_bounds(vm: Vm, sid: u32, length: u64) -> (i64, i64, i64, u64) fails
 
 // ---- subscript -----------------------------------------------------------
 
-pub fn subscript_get(prog: Program, mut vm: Vm, obj: Value, key: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn subscript_get(prog: Program, mut vm: Vm, obj: Value, key: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if func_dict_fid(vm, obj) is .Some(fid) {
         let key_s = match key { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }
         for pair in vm.funcs[fid.to_u64()].attrs.clone() {
@@ -1533,7 +1536,7 @@ fn subscript_tuple(prog: Program, mut vm: Vm, tid: u32, key: Value) -> Value fai
     items[adj.to_u64()]
 }
 
-pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if func_dict_fid(vm, obj) is .Some(fid) {
         let key_s = match key { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }
         let sym = vm_intern(mut vm, key_s)
@@ -1639,7 +1642,7 @@ pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Val
     }
 }
 
-pub fn subscript_del(prog: Program, mut vm: Vm, obj: Value, key: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn subscript_del(prog: Program, mut vm: Vm, obj: Value, key: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if func_dict_fid(vm, obj) is .Some(fid) {
         let key_s = match key { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }
         let attrs = vm.funcs[fid.to_u64()].attrs.clone()

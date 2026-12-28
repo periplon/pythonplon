@@ -84,7 +84,7 @@ fn bresolve_range(vm: Vm, args: [Value], idx: u64, n: u64) -> (u64, u64) fails {
     if mut_e < mut_s { (mut_s.to_u64(), mut_s.to_u64()) } else { (mut_s.to_u64(), mut_e.to_u64()) }
 }
 
-pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if b is .BytesFromHex {
         need_count("fromhex", args, 1, 1)?
         let s = match args[0] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "fromhex() argument must be str") }

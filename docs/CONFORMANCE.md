@@ -371,11 +371,11 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
 
 ### Verification
 
-- Differential conformance: **39 / 39** files, ~2529 checks pass byte-for-byte against CPython
+- Differential conformance: **39 / 39** files, ~2537 checks pass byte-for-byte against CPython
   3.9.6, including `t3_complex_numbers.py` (64 checks), `t3_async_await.py` (31 checks, including
   concurrent gather/task/event/lock/queue/timeout/as_completed ordering, real wall-clock sleep
   timing and plausible UTC epoch seconds) and the later completion tests.
-- Blood unit tests: **53 / 53** pass (embedded complex/`cmath`, async coroutine/async generator,
+- Blood unit tests: **54 / 54** pass (embedded complex/`cmath`, async coroutine/async generator,
   concurrent event-loop interleaving, real monotonic sleep and supplied UTC wall-clock tests).
 - Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.
 
@@ -437,14 +437,14 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
 
 ### Verification
 
-- Differential conformance: **39 / 39** files, ~2529 checks pass byte-for-byte against CPython
+- Differential conformance: **39 / 39** files, ~2537 checks pass byte-for-byte against CPython
   3.9.6, including `t3_stdlib_os_io_re.py` (92 checks covering os.path, real host file
   open/read/write/append/r+/rename/remove, os.environ, io.StringIO/BytesIO/TextIOWrapper, 20+
   regex behaviors, and `json`/`textwrap` integration) and `t3_stdlib_and_language_gaps.py`
-  (60 checks covering numeric/bytes/memoryview methods, nested f-strings, single-eval augmented
+  (68 checks covering numeric/bytes/memoryview methods, nested f-strings, single-eval augmented
   assignment, compile/eval/exec, enum/dataclasses/typing, hashlib/base64/struct/array/zlib/csv,
   time calendar functions, os fds/errors/symlink-free paths, and real subprocess execution).
-- Blood unit tests: **53 / 53** pass (including an embedded os/io/re host-FS test).
+- Blood unit tests: **54 / 54** pass (including an embedded os/io/re host-FS test).
 - Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.
 
 ## 11. Language and standard-library completion
@@ -477,6 +477,15 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   (MD5/SHA1/SHA256/SHA384/SHA512 pure Python), `hmac`, `secrets`, `base64`, `binascii`, `struct`,
   `array`, `zlib`, `csv`, `codecs`, `enum`, `typing`, `dataclasses`, `uuid`, `contextvars`,
   `atexit`, `errno` and `_operator` shims/imports now work.
-- **Updated verification**: differential conformance **39 / 39** files (~2529 checks) including
-  `t3_stdlib_and_language_gaps.py`; Blood tests **53 / 53**; CPython tests **15 / 15 files, 88
+- **Second completion pass**: execution step budgets and wall-clock timeouts (`run_*_with_limits`,
+  CLI `--max-steps`/`--timeout-ms`, `TimeoutError`, ticks in tree evaluator and generator VM);
+  `os.urandom` backed by `std.sys.Random`; real `os.chmod`/`lchmod` and `os.kill`; in-process
+  pipe byte streams; `inspect.getsource`/`getsourcelines` reading source files; `asyncio`
+  `StreamReader`/`StreamWriter`, real TCP `open_connection` and cooperative `start_server`;
+  `ctypes` data-model types and
+  `Structure` layout/dynamic loading rejection; expanded Unicode case mapping/casefold, decimal/
+  digit/numeric/space categories and Latin/Greek/Cyrillic/CJK ranges; extended conformance test
+  to **68 checks**.
+- **Updated verification**: differential conformance **39 / 39** files (~2537 checks) including
+  `t3_stdlib_and_language_gaps.py`; Blood tests **54 / 54**; CPython tests **15 / 15 files, 88
   tests**.

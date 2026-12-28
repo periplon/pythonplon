@@ -1,7 +1,7 @@
 /// Host process execution for `subprocess` via the `std.sys.Process` service.
 namespace pythonplon.domain
 
-pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let _ = kwargs
     if args.len() < 1 {
         fail make_err(CLS_TYPE_ERROR, "proc_run expected argv list")
@@ -46,4 +46,15 @@ pub fn host_proc_pid(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     let _ = args
     let _ = kwargs
     .Int(std.sys.Process.pid().to_i64())
+}
+
+pub fn host_proc_kill(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Process } fails { PyErr } {
+    let _ = prog
+    let _ = kwargs
+    if args.len() != 2 { fail make_err(CLS_TYPE_ERROR, "kill expected pid and signal") }
+    let pidv = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "kill expected int pid")
+    let sigv = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "kill expected int signal")
+    if pidv < 0 { fail make_err(CLS_VALUE_ERROR, "negative pid") }
+    std.sys.Process.kill(pidv.to_u64(), sigv.to_i32()) catch { _ => fail make_err(CLS_OS_ERROR, "kill failed") }
+    Value.None
 }

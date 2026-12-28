@@ -1916,12 +1916,169 @@ async def to_thread(func, *args, **kwargs):
     return await loop.run_in_executor(None, lambda: func(*args, **kwargs))
 
 
-async def open_connection(host=None, port=None, **kwargs):
-    raise OSError("asyncio network connections are not supported")
+class StreamReader:
+    def __init__(self, sock):
+        self._sock = sock
+        self._buffer = b""
+        self._eof = False
+    async def _fill(self):
+        while True:
+            if hasattr(self._sock, "recv_nonblock"):
+                data = self._sock.recv_nonblock(65536)
+                if data is None:
+                    await sleep(0)
+                    continue
+            else:
+                data = self._sock.recv(65536)
+            if not data:
+                self._eof = True
+            else:
+                self._buffer += data
+            return
+    async def read(self, n=-1):
+        if n is None or n < 0:
+            chunks = [self._buffer]
+            self._buffer = b""
+            while not self._eof:
+                await self._fill()
+                if len(self._buffer) > 0:
+                    chunks.append(self._buffer)
+                    self._buffer = b""
+            return b"".join(chunks)
+        while len(self._buffer) < n and not self._eof:
+            await self._fill()
+        out = self._buffer[:n]
+        self._buffer = self._buffer[n:]
+        return out
+    async def readline(self):
+        while chr(10).encode("ascii") not in self._buffer and not self._eof:
+            await self._fill()
+        idx = self._buffer.find(chr(10).encode("ascii"))
+        if idx >= 0:
+            out = self._buffer[:idx + 1]
+            self._buffer = self._buffer[idx + 1:]
+            return out
+        out = self._buffer
+        self._buffer = b""
+        return out
+    async def readexactly(self, n):
+        while len(self._buffer) < n and not self._eof:
+            await self._fill()
+        if len(self._buffer) < n:
+            raise EOFError("unexpected EOF")
+        out = self._buffer[:n]
+        self._buffer = self._buffer[n:]
+        return out
+    def at_eof(self):
+        return self._eof and len(self._buffer) == 0
 
+class StreamWriter:
+    def __init__(self, sock, reader=None):
+        self._sock = sock
+        self._reader = reader
+        self._closed = False
+    def write(self, data):
+        if not isinstance(data, (bytes, bytearray)):
+            data = data.encode("utf-8")
+        self._sock.sendall(data)
+        return None
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+    async def drain(self):
+        return None
+    def close(self):
+        if not self._closed:
+            self._closed = True
+            self._sock.close()
+        return None
+    async def wait_closed(self):
+        return None
+    def is_closing(self):
+        return self._closed
+    def can_write_eof(self):
+        return False
+    def get_extra_info(self, name, default=None):
+        if name == "peername":
+            try:
+                return self._sock.getpeername()
+            except Exception:
+                return default
+        if name == "sockname":
+            try:
+                return self._sock.getsockname()
+            except Exception:
+                return default
+        if name == "socket":
+            return self._sock
+        return default
+
+async def open_connection(host=None, port=None, **kwargs):
+    import socket
+    s = socket.create_connection((host, port))
+    reader = StreamReader(s)
+    writer = StreamWriter(s, reader)
+    return (reader, writer)
+
+
+class Server:
+    def __init__(self, sock, callback, loop):
+        self._sock = sock
+        self._callback = callback
+        self._loop = loop
+        self._closed = False
+        self._task = None
+        self.sockets = [sock]
+    def close(self):
+        self._closed = True
+        try:
+            self._sock.close()
+        except Exception:
+            pass
+        return None
+    async def wait_closed(self):
+        return None
+    async def serve_forever(self):
+        while not self._closed:
+            await sleep(0)
+            try:
+                conn, addr = self._sock.accept_nonblock()
+            except BlockingIOError:
+                continue
+            except OSError:
+                if self._closed:
+                    break
+                continue
+            reader = StreamReader(conn)
+            writer = StreamWriter(conn, reader)
+            try:
+                res = self._callback(reader, writer)
+                if hasattr(res, "send"):
+                    self._loop.create_task(res)
+            except Exception:
+                writer.close()
+            await sleep(0)
+        return None
+    def get_loop(self):
+        return self._loop
+    def is_serving(self):
+        return not self._closed
 
 async def start_server(client_connected_cb, host=None, port=None, **kwargs):
-    raise OSError("asyncio network servers are not supported")
+    import socket
+    if host is None or host == "":
+        host = "127.0.0.1"
+    if port is None:
+        port = 0
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind((host, port))
+    s.listen(kwargs.get("backlog", 100))
+    s.setblocking(False)
+    loop = get_running_loop()
+    server = Server(s, client_connected_cb, loop)
+    server._task = loop.create_task(server.serve_forever())
+    return server
 
 
 def run_in_executor(executor, func, *args):
@@ -2405,11 +2562,65 @@ def cleandoc(doc):
         lines = out
     return chr(10).join(lines).strip()
 
-def getsource(obj):
-    raise OSError("source not available")
+def _extract_block(lines, start):
+    base = len(lines[start - 1]) - len(lines[start - 1].lstrip())
+    out = []
+    i = start - 1
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.lstrip()
+        if i > start - 1 and len(stripped) > 0:
+            indent = len(line) - len(stripped)
+            if indent <= base:
+                break
+        out.append(line)
+        i += 1
+    while len(out) > 0 and len(out[len(out) - 1].strip()) == 0:
+        out.pop()
+    return out
 
 def getsourcelines(obj):
-    raise OSError("source not available")
+    if isclass(obj):
+        try:
+            mod = __import__(obj.__module__)
+        except Exception:
+            mod = None
+        fname = getattr(mod, "__file__", None) if mod is not None else None
+        if not fname or fname.startswith("<"):
+            raise OSError("source not available")
+        try:
+            with open(fname, "r") as f:
+                lines = f.readlines()
+        except Exception:
+            raise OSError("source not available")
+        target = "class " + obj.__name__
+        for idx in range(len(lines)):
+            st = lines[idx].lstrip()
+            if st.startswith(target) and (len(st) == len(target) or st[len(target)] in " (:"):
+                return (_extract_block(lines, idx + 1), idx + 1)
+        raise OSError("source not available")
+    code = getattr(obj, "__code__", None)
+    if code is None:
+        raise OSError("source not available")
+    fname = code.co_filename
+    try:
+        start = code.co_firstlineno
+    except Exception:
+        start = 1
+    if not fname or fname.startswith("<") or start < 1:
+        raise OSError("source not available")
+    try:
+        with open(fname, "r") as f:
+            lines = f.readlines()
+    except Exception:
+        raise OSError("source not available")
+    if start > len(lines):
+        raise OSError("source not available")
+    return (_extract_block(lines, start), start)
+
+def getsource(obj):
+    lines, _ = getsourcelines(obj)
+    return "".join(lines)
 
 def getfile(obj):
     try:
@@ -4088,6 +4299,10 @@ def getpid():
 def getppid():
     return 0
 
+def kill(pid, sig):
+    __pythonplon_proc_kill(pid, sig)
+    return None
+
 def getuid():
     return 0
 
@@ -4106,23 +4321,8 @@ def getlogin():
 def cpu_count():
     return 1
 
-_urandom_state = [0]
-
 def urandom(n):
-    out = []
-    if _urandom_state[0] == 0:
-        x = __pythonplon_time_time_ns() ^ (__pythonplon_time_monotonic_ns() << 13)
-        _urandom_state[0] = x & ((1 << 64) - 1) or 88172645463325252
-    x = _urandom_state[0]
-    i = 0
-    while i < n:
-        x = x ^ ((x << 13) & ((1 << 64) - 1))
-        x = x ^ (x >> 7)
-        x = x ^ ((x << 17) & ((1 << 64) - 1))
-        out.append(x & 255)
-        i += 1
-    _urandom_state[0] = x
-    return bytes(out)
+    return __pythonplon_random_bytes(n)
 
 def fspath_exists(path):
     return _vfs.exists(path)
@@ -4203,9 +4403,12 @@ def walk(top, topdown=True, onerror=None, followlinks=False):
 
 
 _fds = {}
+_pipes = {}
 _next_fd = [10]
 
 def _fd_path(fd):
+    if fd in _pipes:
+        raise OSError("Bad file descriptor")
     if fd not in _fds:
         raise OSError("Bad file descriptor")
     return _fds[fd][0]
@@ -4235,11 +4438,22 @@ def open(path, flags, mode=511, dir_fd=None):
     return fd
 
 def close(fd):
+    if fd in _pipes:
+        del _pipes[fd]
+        return None
     if fd not in _fds:
         raise OSError("Bad file descriptor")
     del _fds[fd]
 
 def read(fd, n):
+    if fd in _pipes:
+        if n < 0:
+            raise ValueError("negative count")
+        buf = _pipes[fd]
+        take = n if n < len(buf) else len(buf)
+        out = bytes(buf[:take])
+        del buf[:take]
+        return out
     if fd not in _fds:
         raise OSError("Bad file descriptor")
     if n < 0:
@@ -4257,6 +4471,12 @@ def read(fd, n):
     return out
 
 def write(fd, data):
+    if fd in _pipes:
+        vals = _vfs.to_bytes_list(data)
+        buf = _pipes[fd]
+        for b in vals:
+            buf.append(b)
+        return len(vals)
     if fd not in _fds:
         raise OSError("Bad file descriptor")
     vals = _vfs.to_bytes_list(data)
@@ -4275,6 +4495,8 @@ def write(fd, data):
     return len(vals)
 
 def lseek(fd, pos, whence):
+    if fd in _pipes:
+        raise OSError("Illegal seek")
     if fd not in _fds:
         raise OSError("Bad file descriptor")
     if whence == 0:
@@ -4336,6 +4558,19 @@ def symlink(src, dst, target_is_directory=False, dir_fd=None):
     return None
 
 def chmod(path, mode, dir_fd=None, follow_symlinks=True):
+    p = _vfs.abspath(path)
+    m = format(mode & 4095, "o")
+    res = __pythonplon_proc_run(["/bin/chmod", m, p], "")
+    if res[0] != 0:
+        raise OSError(res[2].strip() or "chmod failed")
+    return None
+
+def lchmod(path, mode, dir_fd=None):
+    p = _vfs.abspath(path)
+    m = format(mode & 4095, "o")
+    res = __pythonplon_proc_run(["/bin/chmod", "-h", m, p], "")
+    if res[0] != 0:
+        raise OSError(res[2].strip() or "lchmod failed")
     return None
 
 def utime(path, times=None, ns=None, dir_fd=None, follow_symlinks=True):
@@ -4355,9 +4590,9 @@ def utime(path, times=None, ns=None, dir_fd=None, follow_symlinks=True):
 def pipe():
     r = _next_fd[0]
     _next_fd[0] = r + 2
-    _fds[r] = [_vfs.abspath("__pipe_r"), 0, 1]
-    _fds[r + 1] = [_vfs.abspath("__pipe_w"), 0, 1]
-    _vfs.write_file(_fds[r][0], [], False)
+    buf = bytearray()
+    _pipes[r] = buf
+    _pipes[r + 1] = buf
     return (r, r + 1)
 
 def times():
@@ -7608,6 +7843,11 @@ class socket:
         return self._timeout
     def setblocking(self, flag):
         self._timeout = None if flag else 0.0
+        if self._fd is not None:
+            try:
+                __pythonplon_net_set_nonblocking(self._fd, 1 if not flag else 0)
+            except OSError:
+                pass
         return None
     def bind(self, address):
         self._bound = address
@@ -7641,6 +7881,12 @@ class socket:
             return 0
         except OSError:
             return 111
+    def accept_nonblock(self):
+        cfd = __pythonplon_net_accept_nonblock(self._fd)
+        if cfd < 0:
+            raise BlockingIOError("Resource temporarily unavailable")
+        conn = socket(self.family, self.type, self.proto, fileno=cfd)
+        return (conn, ("127.0.0.1", 0))
     def accept(self):
         try:
             cfd = __pythonplon_net_accept(self._fd)
@@ -7669,6 +7915,8 @@ class socket:
             return __pythonplon_net_recv(self._fd, bufsize)
         except OSError as e:
             raise OSError(e.errno if hasattr(e, "errno") else 0, str(e))
+    def recv_nonblock(self, bufsize):
+        return __pythonplon_net_recv_nonblock(self._fd, bufsize)
     def recv_into(self, buffer, nbytes=0, flags=0):
         if nbytes == 0 or nbytes > len(buffer):
             nbytes = len(buffer)
@@ -8044,6 +8292,375 @@ def register_converter(typename, callable):
 
 def enable_callback_tracebacks(flag):
     return None
+"""))
+    out.push(("ctypes", false, """
+import sys as _sys
+
+class ArgumentError(Exception):
+    pass
+
+class AlignmentError(Exception):
+    pass
+
+class _SimpleCData:
+    _size = 4
+    _signed = True
+    _bits = 32
+    _kind = "int"
+    _name = "c_int"
+    def __init__(self, value=0):
+        self.value = self._check(value)
+        self._b_base_ = None
+        self._b_needsfree_ = False
+    def _check(self, value):
+        if self._kind == "char":
+            if isinstance(value, bytes):
+                return value[:1]
+            if isinstance(value, str):
+                return value.encode("latin-1")[:1]
+            return bytes([int(value) & 255])
+        if self._kind == "bytes":
+            if value is None:
+                return None
+            if isinstance(value, str):
+                return value.encode("utf-8")
+            return bytes(value)
+        if self._kind == "float":
+            return float(value)
+        if self._kind == "bool":
+            return bool(value)
+        v = int(value)
+        if self._signed:
+            lo = -(1 << (self._bits - 1))
+            hi = (1 << (self._bits - 1)) - 1
+        else:
+            lo = 0
+            hi = (1 << self._bits) - 1
+            v = v & hi
+        if v < lo or v > hi:
+            v = ((v - lo) % (hi - lo + 1)) + lo
+        return v
+    def __repr__(self):
+        return self._name + "(" + repr(self.value) + ")"
+    def __int__(self):
+        return int(self.value)
+    def __index__(self):
+        return int(self.value)
+    def __eq__(self, other):
+        if isinstance(other, _SimpleCData):
+            return self.value == other.value
+        return self.value == other
+
+class c_bool(_SimpleCData):
+    _name = "c_bool"
+    _kind = "bool"
+    _size = 1
+    _bits = 8
+c_byte = type("c_byte", (_SimpleCData,), {"_name": "c_byte", "_size": 1, "_bits": 8, "_signed": True})
+c_ubyte = type("c_ubyte", (_SimpleCData,), {"_name": "c_ubyte", "_size": 1, "_bits": 8, "_signed": False})
+c_int8 = c_byte
+c_uint8 = c_ubyte
+c_short = type("c_short", (_SimpleCData,), {"_name": "c_short", "_size": 2, "_bits": 16, "_signed": True})
+c_ushort = type("c_ushort", (_SimpleCData,), {"_name": "c_ushort", "_size": 2, "_bits": 16, "_signed": False})
+c_int16 = c_short
+c_uint16 = c_ushort
+c_int = type("c_int", (_SimpleCData,), {"_name": "c_int", "_size": 4, "_bits": 32, "_signed": True})
+c_uint = type("c_uint", (_SimpleCData,), {"_name": "c_uint", "_size": 4, "_bits": 32, "_signed": False})
+c_int32 = c_int
+c_uint32 = c_uint
+c_long = type("c_long", (_SimpleCData,), {"_name": "c_long", "_size": 8, "_bits": 64, "_signed": True})
+c_ulong = type("c_ulong", (_SimpleCData,), {"_name": "c_ulong", "_size": 8, "_bits": 64, "_signed": False})
+c_longlong = type("c_longlong", (_SimpleCData,), {"_name": "c_longlong", "_size": 8, "_bits": 64, "_signed": True})
+c_ulonglong = type("c_ulonglong", (_SimpleCData,), {"_name": "c_ulonglong", "_size": 8, "_bits": 64, "_signed": False})
+c_int64 = c_longlong
+c_uint64 = c_ulonglong
+c_size_t = type("c_size_t", (_SimpleCData,), {"_name": "c_size_t", "_size": 8, "_bits": 64, "_signed": False})
+c_ssize_t = type("c_ssize_t", (_SimpleCData,), {"_name": "c_ssize_t", "_size": 8, "_bits": 64, "_signed": True})
+c_float = type("c_float", (_SimpleCData,), {"_name": "c_float", "_kind": "float", "_size": 4, "_bits": 32})
+c_double = type("c_double", (_SimpleCData,), {"_name": "c_double", "_kind": "float", "_size": 8, "_bits": 64})
+c_longdouble = type("c_longdouble", (_SimpleCData,), {"_name": "c_longdouble", "_kind": "float", "_size": 16, "_bits": 128})
+c_char = type("c_char", (_SimpleCData,), {"_name": "c_char", "_kind": "char", "_size": 1, "_bits": 8, "_signed": True})
+c_wchar = type("c_wchar", (_SimpleCData,), {"_name": "c_wchar", "_kind": "char", "_size": 4, "_bits": 32, "_signed": False})
+c_char_p = type("c_char_p", (_SimpleCData,), {"_name": "c_char_p", "_kind": "bytes", "_size": 8, "_bits": 64, "_signed": False})
+c_wchar_p = type("c_wchar_p", (_SimpleCData,), {"_name": "c_wchar_p", "_kind": "bytes", "_size": 8, "_bits": 64, "_signed": False})
+c_void_p = type("c_void_p", (_SimpleCData,), {"_name": "c_void_p", "_kind": "int", "_size": 8, "_bits": 64, "_signed": False})
+
+class py_object(_SimpleCData):
+    _name = "py_object"
+    def __init__(self, value=None):
+        self.value = value
+    def __repr__(self):
+        return "py_object(" + repr(self.value) + ")"
+
+class _CArray:
+    _type_ = c_int
+    _length_ = 0
+    def __init__(self, *args):
+        if len(args) == 1 and isinstance(args[0], (list, tuple)):
+            args = tuple(args[0])
+        n = self._length_
+        out = []
+        i = 0
+        while i < n:
+            out.append(self._type_(args[i]) if i < len(args) else self._type_())
+            i += 1
+        self._items = out
+    def __len__(self):
+        return self._length_
+    def __getitem__(self, i):
+        return self._items[i]
+    def __setitem__(self, i, v):
+        self._items[i] = self._type_(v)
+    def __iter__(self):
+        return iter(self._items)
+
+def Array(typecode, length):
+    return type("Array_" + str(length), (_CArray,), {"_type_": typecode, "_length_": length})
+
+class _CField:
+    def __init__(self, name, offset, size, typ):
+        self.name = name
+        self.offset = offset
+        self.size = size
+        self.type = typ
+
+class _StructMeta(type):
+    pass
+
+class Structure:
+    _fields_ = []
+    _pack_ = 0
+    @classmethod
+    def _layout(cls):
+        offset = 0
+        maxalign = 1
+        out = []
+        for item in cls._fields_:
+            name = item[0]
+            typ = item[1]
+            if len(item) > 2:
+                bits = item[2]
+            size = sizeof(typ)
+            align = 1
+            if size >= 8:
+                align = 8
+            elif size >= 4:
+                align = 4
+            elif size >= 2:
+                align = 2
+            if cls._pack_ > 0 and align > cls._pack_:
+                align = cls._pack_
+            if maxalign < align:
+                maxalign = align
+            rem = offset % align
+            if rem != 0:
+                offset += align - rem
+            out.append(_CField(name, offset, size, typ))
+            offset += size
+        rem = offset % maxalign
+        if rem != 0:
+            offset += maxalign - rem
+        return (out, offset)
+    def __init__(self, *args, **kwargs):
+        fields, total = self.__class__._layout()
+        for f in fields:
+            raw = kwargs[f.name] if f.name in kwargs else 0
+            if f.type is c_char_p or f.type is c_void_p or f.type is c_wchar_p:
+                setattr(self, f.name, f.type(raw).value)
+            elif f.type is _SimpleCData or (isinstance(f.type, type) and issubclass(f.type, _SimpleCData)):
+                setattr(self, f.name, f.type(raw).value)
+            else:
+                setattr(self, f.name, f.type(raw))
+        i = 0
+        for a in args:
+            if i < len(fields):
+                f = fields[i]
+                if isinstance(f.type, type) and issubclass(f.type, _SimpleCData):
+                    setattr(self, f.name, f.type(a).value)
+                else:
+                    setattr(self, f.name, f.type(a))
+            i += 1
+    def __repr__(self):
+        fields, total = self.__class__._layout()
+        parts = []
+        for f in fields:
+            v = getattr(self, f.name)
+            if isinstance(v, _SimpleCData):
+                v = v.value
+            parts.append(f.name + "=" + repr(v))
+        return "<" + self.__class__.__name__ + " object at 0x0>"
+    def _b_base_(self):
+        return None
+
+class Union(Structure):
+    @classmethod
+    def _layout(cls):
+        offset = 0
+        maxsize = 1
+        out = []
+        for item in cls._fields_:
+            name = item[0]
+            typ = item[1]
+            size = sizeof(typ)
+            out.append(_CField(name, 0, size, typ))
+            if size > maxsize:
+                maxsize = size
+        return (out, maxsize)
+
+class BigEndianStructure(Structure):
+    pass
+
+class LittleEndianStructure(Structure):
+    pass
+
+def sizeof(obj):
+    if isinstance(obj, type):
+        if issubclass(obj, Structure):
+            return obj._layout()[1]
+        if issubclass(obj, _CArray):
+            return obj._length_ * sizeof(obj._type_)
+        if hasattr(obj, "_size"):
+            return obj._size
+        if obj is c_char_p or obj is c_void_p:
+            return 8
+        raise TypeError("unknown type size")
+    if isinstance(obj, Structure):
+        return obj.__class__._layout()[1]
+    if isinstance(obj, _CArray):
+        return obj._length_ * sizeof(obj._type_)
+    if isinstance(obj, _SimpleCData):
+        return obj.__class__._size
+    if isinstance(obj, (bytes, bytearray, str)):
+        return len(obj)
+    return 8
+
+def addressof(obj):
+    if isinstance(obj, _SimpleCData):
+        return id(obj)
+    if isinstance(obj, _CArray):
+        return id(obj)
+    if isinstance(obj, Structure):
+        return id(obj)
+    return id(obj)
+
+def byref(obj, offset=0):
+    return _ByRef(obj, offset)
+
+class _ByRef:
+    def __init__(self, obj, offset=0):
+        self.obj = obj
+        self.offset = offset
+
+def pointer(obj):
+    return _Ptr(obj)
+
+class _Ptr(_SimpleCData):
+    _name = "pointer"
+    def __init__(self, obj):
+        self.value = obj
+        self._obj = obj
+    def __getitem__(self, i):
+        if isinstance(self._obj, _CArray):
+            return self._obj[i]
+        return self._obj
+
+def cast(obj, typ):
+    return _Ptr(obj)
+
+def create_string_buffer(init, size=None):
+    if isinstance(init, str):
+        raw = init.encode("utf-8")
+    elif isinstance(init, int):
+        raw = b""
+        if size is None:
+            size = init
+    else:
+        raw = bytes(init)
+    if size is None:
+        size = len(raw) + 1
+    out = bytearray(size)
+    n = min(len(raw), size)
+    i = 0
+    while i < n:
+        out[i] = raw[i]
+        i += 1
+    return out
+
+def string_at(ptr, size=-1):
+    if isinstance(ptr, (bytes, bytearray)):
+        return bytes(ptr) if size < 0 else bytes(ptr[:size])
+    if isinstance(ptr, _SimpleCData):
+        v = ptr.value
+        if isinstance(v, bytes):
+            return v if size < 0 else v[:size]
+    return b""
+
+def memmove(dst, src, n):
+    data = bytes(src[:n]) if not isinstance(src, (bytes, bytearray)) else bytes(src[:n])
+    i = 0
+    while i < n:
+        dst[i] = data[i]
+        i += 1
+    return dst
+
+def memcpy(dst, src, n):
+    return memmove(dst, src, n)
+
+def get_errno():
+    return _last_errno[0]
+
+def set_errno(value):
+    _last_errno[0] = value
+    return None
+
+def get_last_error():
+    return _last_errno[0]
+
+def set_last_error(value):
+    _last_errno[0] = value
+    return None
+
+_last_errno = [0]
+
+class LibraryLoader:
+    def __init__(self, dlltype):
+        self._dlltype = dlltype
+    def LoadLibrary(self, name):
+        raise OSError("dynamic library loading is not supported")
+
+class CDLL:
+    def __init__(self, name, mode=0, handle=None, use_errno=False, use_last_error=False):
+        raise OSError("dynamic library loading is not supported")
+    def __getattr__(self, name):
+        raise AttributeError(name)
+
+WinDLL = CDLL
+OleDLL = CDLL
+PyDLL = CDLL
+cdll = LibraryLoader(CDLL)
+windll = LibraryLoader(WinDLL)
+oledll = LibraryLoader(OleDLL)
+pydll = LibraryLoader(PyDLL)
+PYFUNCTYPE = lambda *a: None
+CFUNCTYPE = lambda *a: None
+WINFUNCTYPE = lambda *a: None
+
+def POINTER(typ):
+    return _Ptr
+
+def CFUNCTYPE(restype, *argtypes):
+    def deco(fn):
+        return fn
+    return deco
+
+def WINFUNCTYPE(restype, *argtypes):
+    return CFUNCTYPE(restype, *argtypes)
+
+class _FuncPtr:
+    pass
+
+def _check_size(t):
+    return t
 """))
     out.push(("time", false, """
 import sys as _sys

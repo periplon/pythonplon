@@ -60,7 +60,7 @@ fn cm_get_gen(vm: Vm, selfv: Value) -> u32 fails { PyErr } {
     }
 }
 
-pub fn builtin_cm_enter(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn builtin_cm_enter(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let _ = kwargs
     if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "__enter__() requires a context manager") }
     let gid = cm_get_gen(vm, args[0])?
@@ -70,7 +70,7 @@ pub fn builtin_cm_enter(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec
     }
 }
 
-pub fn builtin_cm_exit(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn builtin_cm_exit(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let _ = kwargs
     if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "__exit__() requires a context manager") }
     let gid = cm_get_gen(vm, args[0])?

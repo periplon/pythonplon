@@ -58,4 +58,12 @@ PASS os_error_class 'FileNotFoundError'
 PASS os_error_attrs (2, '/nonexistent_pp_gaps_path')
 PASS subprocess_run (0, 'hello\n')
 PASS subprocess_shell (0, 'abc')
+PASS unicode_case ('äöü', 'ÄÖÜ', 'SS', 'ss', 'σ', True)
+PASS unicode_pred (True, True, True, False, True, ['x', 'y'])
+PASS ctypes_types (4, 3, 255)
+PASS ctypes_struct (1, 2, 8, b'hi\x00\x00')
+PASS inspect_getsource 'def sample_fn(a):\n    return a + 1\n'
+PASS os_pipe_roundtrip (4, b'pipe')
+PASS os_urandom (8, True)
+PASS os_chmod 384
 DONE

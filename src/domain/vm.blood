@@ -40,6 +40,8 @@ pub struct FuncObj {
     dict_obj: u32
     dyn_prog: i64
     async_kind: u8
+    first_line: u32
+    filename: str
 }
 
 pub struct ClassObj {
@@ -174,6 +176,9 @@ pub struct Vm {
     cur_dyn_prog: i64
     wall_epoch_ns: i64
     wall_perf_ns: u64
+    steps: u64
+    max_steps: u64
+    deadline_ns: i64
 }
 
 // ---- construction --------------------------------------------------------
@@ -235,6 +240,9 @@ pub fn vm_init(prog: Program) -> Vm {
         cur_dyn_prog: -1,
         wall_epoch_ns: prog.wall_epoch_ns,
         wall_perf_ns: prog.wall_perf_ns,
+        steps: 0,
+        max_steps: 0,
+        deadline_ns: 0,
     }
     for p in prog.module_paths { vm.module_paths.push(p.clone()) }
     let sysmods = new_dict_empty(mut vm)
@@ -393,6 +401,7 @@ fn init_classes(mut vm: Vm) {
     add_exc_class(mut vm, "BytesWarning", CLS_WARNING)
     add_class(mut vm, "code", [CLS_OBJECT])
     add_class(mut vm, "member_descriptor", [CLS_OBJECT])
+    add_exc_class(mut vm, "TimeoutError", CLS_OS_ERROR)
 }
 
 fn register_builtin(mut vm: Vm, name: str, f: BuiltinId) {
@@ -419,6 +428,7 @@ fn init_builtins(mut vm: Vm) {
     register_builtin(mut vm, "__pythonplon_fs_utime", .FsUtime)
     register_builtin(mut vm, "__pythonplon_proc_run", .ProcRun)
     register_builtin(mut vm, "__pythonplon_proc_pid", .ProcPid)
+    register_builtin(mut vm, "__pythonplon_proc_kill", .ProcKill)
     register_builtin(mut vm, "__pythonplon_env_vars", .EnvVars)
     register_builtin(mut vm, "__pythonplon_net_connect", .NetConnect)
     register_builtin(mut vm, "__pythonplon_net_listen", .NetListen)
@@ -427,6 +437,10 @@ fn init_builtins(mut vm: Vm) {
     register_builtin(mut vm, "__pythonplon_net_recv", .NetRecv)
     register_builtin(mut vm, "__pythonplon_net_close", .NetClose)
     register_builtin(mut vm, "__pythonplon_net_local_port", .NetLocalPort)
+    register_builtin(mut vm, "__pythonplon_net_accept_nonblock", .NetAcceptNonblock)
+    register_builtin(mut vm, "__pythonplon_net_set_nonblocking", .NetSetNonblocking)
+    register_builtin(mut vm, "__pythonplon_net_recv_nonblock", .NetRecvNonblock)
+    register_builtin(mut vm, "__pythonplon_random_bytes", .RandBytes)
     register_builtin(mut vm, "__pythonplon_fs_resolve", .FsResolve)
     register_builtin(mut vm, "__pythonplon_fs_makedirs", .FsMakedirs)
     register_builtin(mut vm, "__pythonplon_fs_mkdir", .FsMkdir)
@@ -566,6 +580,28 @@ fn init_builtins(mut vm: Vm) {
 }
 
 // ---- symbols and simple constructors ------------------------------------
+
+pub fn vm_set_limits(mut vm: Vm, max_steps: u64, timeout_ms: u64) {
+    vm.max_steps = max_steps
+    if timeout_ms > 0 {
+        vm.deadline_ns = std.perf.now_ns().to_i64().wrapping_add((timeout_ms * 1000000).to_i64())
+    } else {
+        vm.deadline_ns = 0
+    }
+}
+
+pub fn vm_tick(mut vm: Vm) fails { PyErr } {
+    vm.steps += 1
+    if vm.max_steps > 0 && vm.steps > vm.max_steps {
+        fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
+    }
+    if vm.deadline_ns > 0 && (vm.steps & 255) == 0 {
+        let now = std.perf.now_ns().to_i64()
+        if now > vm.deadline_ns {
+            fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
+        }
+    }
+}
 
 pub fn vm_intern(mut vm: Vm, name: str) -> u32 {
     if vm.sym_map.lookup_str(name) is .Some(id) {

@@ -460,8 +460,14 @@ remains future work.
   are immediately visible on the host disk and `read`/`seek`/`write`/`truncate` agree with the
   underlying bytes; `os.rmdir` verifies emptiness before `remove_tree`. `std.sys.Fs` is declared
   explicitly by the runtime call graph and supplied by the host (`SystemFs` auto-wired in `main`,
-  `provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live }` in
-  tests).
+  `provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live,
+  std.sys.Random.Live }` in tests).
+- **I22 — Bounded execution and cryptographic randomness.** `Vm.max_steps`/`Vm.deadline_ns` are
+  checked by `vm_tick` on every tree-walkstatement/expression (and generator bytecode step) when
+  limits are active; exceeding either raises `TimeoutError` (`CLS_TIMEOUT_ERROR`), making
+  non-terminating loops and runaway generators terminate with exit code 1. `os.urandom` calls
+  `host_random_bytes`, the only path into `std.sys.Random`, and the returned `Vec<u8>` is copied
+  into the VM bytes arena.
 - **I21 — Host capability bridges.** `host_proc.blood` invokes `std.sys.Process.run_status` on
   an argv list (building `std.sys.Command` with `command`/`arg`/`in_dir`) and returns
   `(status, stdout, stderr)` tuples mapped to `subprocess`'s `returncode`/output; `host_env.blood`

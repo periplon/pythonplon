@@ -14,7 +14,7 @@ pub enum Flow {
 
 // ---- top-level execution -------------------------------------------------
 
-fn exec_block(prog: Program, mut vm: Vm, env: u32, block: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn exec_block(prog: Program, mut vm: Vm, env: u32, block: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let i: u64 = 0
     while i < block.len.to_u64() {
         let sid = prog.blocks[block.start.to_u64() + i]
@@ -35,7 +35,7 @@ fn exec_block(prog: Program, mut vm: Vm, env: u32, block: Block) -> Flow needs {
 }
 
 /// Runs a parsed program's module body in the global environment.
-pub fn exec_program(prog: Program, mut vm: Vm) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+pub fn exec_program(prog: Program, mut vm: Vm) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let f = exec_block(prog, mut vm, 0, prog.body)?
     match f {
         .Normal => f,
@@ -45,7 +45,8 @@ pub fn exec_program(prog: Program, mut vm: Vm) -> Flow needs {std.sys.Fs, std.sy
     }
 }
 
-fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
+    if vm.max_steps != 0 || vm.deadline_ns != 0 { vm_tick(mut vm)? }
     match prog.stmts[sid.to_u64()].kind {
         .Expr(e) => {
             let _ = eval_expr(prog, mut vm, env, e)?
@@ -138,7 +139,8 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs {std.s
         .With { items, body } => exec_with(prog, mut vm, env, items, 0, body)?,
         .AsyncWith { items, body } => exec_async_with(prog, mut vm, env, items, 0, body)?,
         .FuncDef { name, params, body, decorators, is_async } => {
-            let fn_val = make_user_function(prog, mut vm, env, name, params, body, is_async)?
+            let fline = prog.stmts[sid.to_u64()].line
+            let fn_val = make_user_function(prog, mut vm, env, name, params, body, is_async, fline)?
             let final = apply_decorators(prog, mut vm, decorators.clone(), env, fn_val)?
             env_define(mut vm, env, name, final)
             .Normal
@@ -201,7 +203,7 @@ fn block_docstring(prog: Program, block: Block) -> Option<str> {
     Option.None
 }
 
-fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Vec<Param>, body: Block, is_async: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Vec<Param>, body: Block, is_async: bool, first_line: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     // Methods defined in a class body must not capture the class namespace.
     let cenv = env
     let mut_cenv = cenv
@@ -221,7 +223,7 @@ fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Ve
     let gdecls: Vec<u32> = Vec.new()
     let ndecls: Vec<u32> = Vec.new()
     scan_decls(prog, body, mut gdecls, mut ndecls)
-    let fval = make_function(mut vm, fname, params.clone(), defaults, body, mut_cenv, doc, local_syms, gdecls, ndecls)
+    let fval = make_function(mut vm, fname, params.clone(), defaults, body, mut_cenv, doc, local_syms, gdecls, ndecls, first_line, prog.filename.clone())
     if fval is .Func(fid) {
         let has_y = block_has_yield(prog, body)
         if is_async {
@@ -384,7 +386,7 @@ fn mro_strict_check(vm: Vm, cls: u32, bases_desc: str) -> () fails { PyErr } {
     }
 }
 
-fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u32>, keywords: Vec<CallArg>, body: Block, decorators: Vec<u32>) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u32>, keywords: Vec<CallArg>, body: Block, decorators: Vec<u32>) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let bases: Vec<u32> = Vec.new()
     let bases_desc: str = ""
     let raw_base_vals: Vec<Value> = Vec.new()
@@ -554,7 +556,7 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
     env_define(mut vm, env, name, final)
 }
 
-fn exec_while(prog: Program, mut vm: Vm, env: u32, cond: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn exec_while(prog: Program, mut vm: Vm, env: u32, cond: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let broke = false
     let going = true
     while going {
@@ -577,7 +579,7 @@ fn exec_while(prog: Program, mut vm: Vm, env: u32, cond: u32, body: Block, orels
     .Normal
 }
 
-fn exec_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn exec_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let iterable = eval_expr(prog, mut vm, env, iter_e)?
     let it = py_iter(prog, mut vm, iterable)?
     let broke = false
@@ -603,7 +605,7 @@ fn exec_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body:
     .Normal
 }
 
-fn exec_try(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block, finalbody: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn exec_try(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block, finalbody: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let outcome: Flow = try {
         exec_try_inner(prog, mut vm, env, body, handlers, handler_blocks, orelse)?
     } catch {
@@ -622,7 +624,7 @@ fn exec_try(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Vec<Exce
     outcome
 }
 
-fn exec_try_inner(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn exec_try_inner(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let caught = false
     let f: Flow = try {
         exec_block(prog, mut vm, env, body)?
@@ -656,7 +658,7 @@ fn exc_match(mut vm: Vm, exc_cls: u32, typv: Value) -> bool fails { PyErr } {
     fail make_err(CLS_TYPE_ERROR, "catching classes that do not inherit from BaseException is not allowed")
 }
 
-fn handle_except(prog: Program, mut vm: Vm, env: u32, move e: PyErr, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn handle_except(prog: Program, mut vm: Vm, env: u32, move e: PyErr, handlers: Vec<ExceptHandler>, handler_blocks: Vec<Block>) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let inst = materialize_err(mut vm, e.clone())
     let exc_cls = class_of(vm, inst)
     for i in 0..handlers.len() {
@@ -699,7 +701,7 @@ fn special_method(mut vm: Vm, obj: Value, name: str) -> Option<Value> {
     }
 }
 
-fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64, body: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64, body: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if idx >= items.len() {
         return exec_block(prog, mut vm, env, body)?
     }
@@ -739,7 +741,7 @@ fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64
     flow_or_raise
 }
 
-fn exec_async_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn exec_async_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let iterable = eval_expr(prog, mut vm, env, iter_e)?
     let aiter = async_iter_make(prog, mut vm, iterable)?
     let broke = false
@@ -765,7 +767,7 @@ fn exec_async_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32,
     .Normal
 }
 
-fn exec_async_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64, body: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn exec_async_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64, body: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if idx >= items.len() {
         return exec_block(prog, mut vm, env, body)?
     }
@@ -808,7 +810,7 @@ fn exec_async_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, id
     flow_or_raise
 }
 
-fn set_exc_chain(prog: Program, mut vm: Vm, env: u32, inst: Value, cause_e: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn set_exc_chain(prog: Program, mut vm: Vm, env: u32, inst: Value, cause_e: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let cause_val: Value = .None
     let mut_cause = cause_val
     let suppress = cause_e != NO_ID
@@ -836,7 +838,7 @@ fn set_exc_chain(prog: Program, mut vm: Vm, env: u32, inst: Value, cause_e: u32)
     }
 }
 
-fn raise_error(prog: Program, mut vm: Vm, env: u32, exc_e: u32, cause_e: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn raise_error(prog: Program, mut vm: Vm, env: u32, exc_e: u32, cause_e: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if exc_e == NO_ID {
         if vm.exc_stack.len() > 0 {
             let e = vm.exc_stack[vm.exc_stack.len() - 1].clone()
@@ -866,7 +868,7 @@ fn raise_error(prog: Program, mut vm: Vm, env: u32, exc_e: u32, cause_e: u32) ->
 
 // ---- statements: assignment helpers --------------------------------------
 
-fn load_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn load_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     match prog.exprs[target.to_u64()].kind {
         .Name(sym) => {
             match env_get(vm, env, sym) {
@@ -896,7 +898,7 @@ fn load_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> Value needs 
     }
 }
 
-fn assign_target(prog: Program, mut vm: Vm, env: u32, target: u32, value: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn assign_target(prog: Program, mut vm: Vm, env: u32, target: u32, value: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let line = prog.exprs[target.to_u64()].line
     let _ = line
     match prog.exprs[target.to_u64()].kind {
@@ -921,7 +923,7 @@ fn assign_target(prog: Program, mut vm: Vm, env: u32, target: u32, value: Value)
     }
 }
 
-fn unpack_assign(prog: Program, mut vm: Vm, env: u32, targets: Vec<u32>, value: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn unpack_assign(prog: Program, mut vm: Vm, env: u32, targets: Vec<u32>, value: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let vals = collect_iter(prog, mut vm, value)?
     let mut_star: i64 = -1
     for i in 0..targets.len() {
@@ -969,7 +971,7 @@ fn unpack_assign(prog: Program, mut vm: Vm, env: u32, targets: Vec<u32>, value: 
     }
 }
 
-fn del_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn del_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     match prog.exprs[target.to_u64()].kind {
         .Name(sym) => {
             match env_get(vm, env, sym) {
@@ -1072,7 +1074,7 @@ pub struct AugTarget {
     name: u32
 }
 
-fn load_aug_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> (Value, AugTarget) needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn load_aug_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> (Value, AugTarget) needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     match prog.exprs[target.to_u64()].kind {
         .Name(sym) => {
             let v = load_target(prog, mut vm, env, target)?
@@ -1093,14 +1095,14 @@ fn load_aug_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> (Value, 
     }
 }
 
-fn store_aug_target(prog: Program, mut vm: Vm, env: u32, t: AugTarget, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn store_aug_target(prog: Program, mut vm: Vm, env: u32, t: AugTarget, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if t.kind == 0 { return env_set(mut vm, env, t.name, val)? }
     if t.kind == 1 { return set_attr(prog, mut vm, t.base, t.name, val)? }
     if t.kind == 2 { return subscript_set(prog, mut vm, t.base, t.key, val)? }
     fail make_err(CLS_SYNTAX_ERROR, "cannot assign to expression")
 }
 
-fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value_e: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value_e: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let (cur, cache) = load_aug_target(prog, mut vm, env, target)?
     let rhs = eval_expr(prog, mut vm, env, value_e)?
     if cur is .Instance(_) && frozenset_id(vm, cur) is .None {
@@ -1185,7 +1187,8 @@ fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value
 
 // ---- expressions ---------------------------------------------------------
 
-fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
+    if vm.max_steps != 0 || vm.deadline_ns != 0 { vm_tick(mut vm)? }
     vm.expr_depth += 1
     if vm.expr_depth > 4000 {
         vm.expr_depth -= 1
@@ -1201,7 +1204,7 @@ fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.
     r
 }
 
-fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     match prog.exprs[eid.to_u64()].kind {
         .Const(cid) => eval_const(prog, mut vm, cid)?,
         .Name(sym) => {
@@ -1466,7 +1469,7 @@ fn eval_const(prog: Program, mut vm: Vm, cid: u32) -> Value fails { PyErr } {
     }
 }
 
-fn eval_call(prog: Program, mut vm: Vm, env: u32, func_e: u32, args: Vec<CallArg>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn eval_call(prog: Program, mut vm: Vm, env: u32, func_e: u32, args: Vec<CallArg>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let callee = eval_expr(prog, mut vm, env, func_e)?
     let pos: Vec<Value> = Vec.new()
     let kwargs: Vec<(u32, Value)> = Vec.new()
@@ -1532,7 +1535,7 @@ fn is_mapping_instance(vm: Vm, v: Value) -> bool {
     }
 }
 
-fn comp_collect(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: u64, elt: u32, mut out: Vec<Value>) needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn comp_collect(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: u64, elt: u32, mut out: Vec<Value>) needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if idx >= gens.len() {
         let v = eval_expr(prog, mut vm, env, elt)?
         out.push(v)
@@ -1585,7 +1588,7 @@ fn comp_collect(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: u64, 
     }
 }
 
-fn comp_collect_dict(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: u64, key_e: u32, val_e: u32, mut ks: Vec<Value>, mut vs: Vec<Value>) needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn comp_collect_dict(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: u64, key_e: u32, val_e: u32, mut ks: Vec<Value>, mut vs: Vec<Value>) needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     if idx >= gens.len() {
         let k = eval_expr(prog, mut vm, env, key_e)?
         let v = eval_expr(prog, mut vm, env, val_e)?
@@ -1640,7 +1643,7 @@ fn comp_collect_dict(prog: Program, mut vm: Vm, env: u32, gens: [CompFor], idx: 
     }
 }
 
-fn eval_fstring(prog: Program, mut vm: Vm, env: u32, parts: Vec<FPart>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net } fails { PyErr } {
+fn eval_fstring(prog: Program, mut vm: Vm, env: u32, parts: Vec<FPart>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random } fails { PyErr } {
     let out: str = ""
     for part in parts {
         match part {
