@@ -1,0 +1,93 @@
+PASS join1 'a/b/c'
+PASS join2 '/c/d'
+PASS join3 'a/b'
+PASS join4 'a/'
+PASS split1 ('/a/b', 'c')
+PASS split2 ('', 'a')
+PASS split3 ('/', '')
+PASS split4 ('a', '')
+PASS splitext1 ('a/b.tar', '.gz')
+PASS splitext2 ('.bashrc', '')
+PASS splitext3 ('a', '.')
+PASS dirname1 '/a/b'
+PASS basename1 'c'
+PASS normpath1 'a/c'
+PASS normpath2 '/a'
+PASS normpath3 '.'
+PASS normpath4 '../b'
+PASS isabs (True, False)
+PASS commonprefix '/usr/l'
+PASS commonpath '/usr'
+PASS relpath '../b/c'
+PASS expanduser '/fake_home/x'
+PASS sep ('/', ':', '.', '..', '/dev/null')
+PASS name 'posix'
+PASS fsencode b'abc'
+PASS fsdecode 'abc'
+PASS sio_type True
+PASS sio_read 'hello\nworld\n'
+PASS sio_tell_end 12
+PASS sio_seek0 0
+PASS sio_line1 'hello\n'
+PASS sio_line2 'world\n'
+PASS sio_line3 ''
+PASS sio_write (3, 3)
+PASS sio_val 'abcdef'
+PASS sio_overwrite 'abXYef'
+PASS sio_trunc 4
+PASS sio_trunc_val 'abXY'
+PASS sio_lines ['a\n', 'b\n']
+PASS bio_type True
+PASS bio_read b'abc'
+PASS bio_tell 3
+PASS bio_write 2
+PASS bio_val b'abcXYf'
+PASS bio_readline b'abcXYf'
+PASS bio_iter [b'x\n', b'y\n']
+PASS tw_read 'one\ntwo\n'
+PASS tw_write 6
+PASS tw_buf b'hello\n'
+PASS tw_encoding 'utf-8'
+PASS file_write 11
+PASS file_closed_in False
+PASS file_closed_after True
+PASS exists (True, True, True)
+PASS size 11
+PASS file_read 'line1\nline2'
+PASS file_lines ['line1\n', 'line2\n', 'line3']
+PASS file_bin b'line1\nline2\nline3'
+PASS file_rplus 'LINE'
+PASS file_seek b'NE1'
+PASS listdir ['a.txt']
+PASS rename (False, True)
+PASS remove False
+PASS rmdir False
+PASS filenotfound 'FileNotFoundError'
+PASS fileexists 'FileExistsError'
+PASS env_get 'value'
+PASS env_getenv 'value'
+PASS env_default 'd'
+PASS env_deleted False
+PASS re_match ('123', 'abc')
+PASS re_search 'bbb'
+PASS re_findall ['12', '345', '6']
+PASS re_sub 'h:u'
+PASS re_split ['a', 'b', 'c']
+PASS re_flags ['AB', 'ab']
+PASS re_named {'x': '42'}
+PASS re_alt 'dog'
+PASS re_repeat 'aaa'
+PASS re_lazy 'a'
+PASS re_lookahead 'foo'
+PASS re_lookbehind 'bar'
+PASS re_backref 'hi'
+PASS re_escape 'a\\.b'
+PASS re_finditer ['1', '2']
+PASS cwd_after_chdir True
+PASS rel_exists True
+PASS rel_read 'relative'
+PASS cwd_restored True
+PASS textwrap_fill 'The quick brown fox jumps over\nthe lazy dog. The quick brown\nfox jumps over the lazy dog.'
+PASS json_roundtrip {'x': [1, 2, {'y': 'z'}]}
+PASS json_decode [1, 2.5, True, None, 'hi']
+DONE

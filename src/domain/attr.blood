@@ -608,6 +608,11 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value f
                 }
                 return v
             }
+            if name == "__module__" {
+                if cid < CLS_COUNT { return new_str(mut vm, "builtins") }
+                return new_str(mut vm, "__main__")
+            }
+            if name == "__qualname__" { return new_str(mut vm, class_name(vm, cid)) }
             if builtin_class_method(cid, name) is .Some(b) {
                 return .Builtin(b)
             }

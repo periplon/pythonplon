@@ -134,6 +134,9 @@ Complex numbers (`complex`, literals, arithmetic, `cmath`) and `async`/`await` (
 async generators, `async for`/`async with`, concurrent cooperative `asyncio`/`inspect` shims)
 work in embedded programs as well; `asyncio.run` drives tasks, futures, timers, locks and queues
 using a real monotonic clock (`std.perf.now_ns`) and real sleeping for `asyncio.sleep`.
+The `re`, `io`, `os`/`os.path` and `codecs` shims are also embedded, so `open`, `os.path`,
+`io.StringIO`/`BytesIO` and regex programs work without host filesystem capabilities; `open`/
+`os` file operations use a deterministic in-memory VFS rather than host disk.
 `time.time()`/`time.time_ns()` use a UTC Unix-epoch wall-clock base: the CLI supplies
 `std.time.wall_ns()` at startup; embedded hosts that need real UTC wall time can call
 `run_source_with_wall_clock(source, filename, argv, std.time.wall_ns())` or

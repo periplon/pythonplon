@@ -350,6 +350,51 @@ fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Va
         }
         return new_str(mut vm, out)
     }
+    if b is .StrTranslate {
+        need_count("translate", args, 2, 2)?
+        let table = args[1]
+        if table is .Dict(did) {
+            let out = ""
+            let n = str_char_len(s)
+            for i in 0..n {
+                let cp = str_char_at(s, i) ?? 0
+                let key: Value = .Int(cp.to_i64())
+                match dict_get_with_key(prog, mut vm, did, key)? {
+                    .Some(v) => {
+                        if v is .None {
+                        } else if v is .Int(nv) {
+                            out.push_scalar(nv.to_u32())
+                        } else if v is .Str(sid2) {
+                            out.push(str_content(vm, sid2))
+                        } else {
+                            fail make_err(CLS_TYPE_ERROR, "character mapping must return integer, None or str")
+                        }
+                    }
+                    .None => out.push_scalar(cp)
+                }
+            }
+            return new_str(mut vm, out)
+        }
+        if table is .Instance(_) {
+            let out = ""
+            let n = str_char_len(s)
+            for i in 0..n {
+                let cp = str_char_at(s, i) ?? 0
+                let key: Value = .Int(cp.to_i64())
+                let v = subscript_get(prog, mut vm, table, key)?
+                if v is .None {
+                } else if v is .Int(nv) {
+                    out.push_scalar(nv.to_u32())
+                } else if v is .Str(sid2) {
+                    out.push(str_content(vm, sid2))
+                } else {
+                    fail make_err(CLS_TYPE_ERROR, "character mapping must return integer, None or str")
+                }
+            }
+            return new_str(mut vm, out)
+        }
+        fail make_err(CLS_TYPE_ERROR, "translation table must be a mapping")
+    }
     if b is .StrFormatMap {
         need_count("format_map", args, 2, 2)?
         let mapping = args[1]

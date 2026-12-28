@@ -70,7 +70,7 @@ src/
     modules.blood             Native `math`, `sys`, `time`, `builtins`, module importer and `sys.modules`
     imports.blood             Pure AST import collector + shim-module registry
     runtime_eval.blood        Dynamic `eval`/`exec` over cloned/merged program arenas
-    shims.blood               Embedded Python shims (`itertools`, `collections.namedtuple`, `unittest`, ...)
+    shims.blood               Embedded Python shims (`itertools`, `re`, `io`, `os`/`posixpath`, `asyncio`, `unittest`, ...)
   application/
     interpreter.blood         Use cases: run_source / run_string / run_embedded / run_with_bindings
     interpreter_tests.blood   Embedding tests
@@ -105,7 +105,7 @@ rules and key decisions.
 Requires Blood 0.0.25 (or compatible) and Clang 16+.
 
 ```sh
-blood test                      # Blood unit tests (52 tests across lexer/parser/embedding/demo)
+blood test                      # Blood unit tests (54 tests across lexer/parser/embedding/demo)
 blood check                     # type/ownership/failure checking
 blood lint                      # 0 errors
 blood build pythonplon.cli.main -o ./pythonplon
@@ -118,7 +118,7 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
 
 ## Status and known limitations
 
-- Differential conformance: **37 / 37** corpus files pass (~2377 individual checks): all tier-1
+- Differential conformance: **38 / 38** corpus files pass (~2469 individual checks): all tier-1
   (15/15), tier-2 (12/12) and tier-3 (10/10) files, including generators (`yield`, `send`, `throw`,
   `close`, `yield from`, lazy generator expressions), `contextlib` (`contextmanager`, `suppress`),
   complex numbers (`1j` literals, arithmetic, constructor/string parsing, repr/format, `cmath`) and
@@ -131,8 +131,11 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   `bisect`, `operator`, `keyword`, `__future__`, `collections` internals and `contextlib`. Missing
   C-backed or platform modules are replaced by embedded Python shims (`itertools`, `_thread`,
   `_weakref`, `_abc`, `_collections`, `collections.namedtuple`, `gc`, a `unittest` test harness,
-  and a small `test.support`). `eval`/`exec`/`compile`, relative/package imports, `sys.path`,
+  a small `test.support`, `re`, `io`, `os`/`posixpath` over an in-memory VFS, `codecs`, `cmath`,
+  `asyncio` and `inspect`). `eval`/`exec`/`compile`, relative/package imports, `sys.path`,
   `sys.modules`, `__import__`, star imports and `__main__` module registration are implemented.
+  With these modules, real stdlib `json`, `textwrap`, `dataclasses`/`fnmatch` dependencies and
+  more now import and run.
 - CPython tests: **15 / 15** vendored CPython v3.9.6 test files pass (88 test methods).
 - Complex numbers are IEEE-double based (`complex.blood`) with CPython-compatible literals,
   arithmetic, `complex()`/string conversion, repr/format, hashing, `abs`/`conjugate` and a `cmath`
@@ -157,11 +160,20 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   clock with `pythonplon.app.run_source_with_wall_clock` / `run_string_with_wall_clock` using
   `std.time.wall_ns()`; plain `run_string` without a supplied wall clock keeps the epoch-offset
   monotonic fallback.
-- Not implemented: file I/O builtins (`open`), C extensions and modules needing them (`_io`,
-  `_sre`/`re`, `_struct`/`struct`, `os`, `array`, `zlib`, ...), garbage collection (arenas are
-  append-only), full Unicode case-fold/category tables (ASCII + common ranges implemented),
-  recursion limit around ~900 Python frames, and a handful of minor edge semantics listed at the
-  end of `docs/CONFORMANCE.md`.
+- `re` is a pure-Python backtracking engine shim (literals, classes, quantifiers, groups,
+  backreferences, anchors, lookaround, inline/scoped flags, bytes patterns, `sub`/`split`/
+  `findall`/`finditer`/`scanner`, cache); it does not implement locale-specific regex behavior.
+- `io` (StringIO, BytesIO, FileIO, Buffered*/TextIOWrapper, `open`, `io.open`) and `os`/`os.path`
+  work over a deterministic in-memory virtual filesystem (`_vfs`), not the host disk: `open`,
+  `os.listdir/mkdir/rename/remove/stat/environ` operate inside the interpreter process; host
+  filesystem, sockets, subprocesses and real `os.open`/fd I/O are not implemented. `io` and `os`
+  errors use the registered FileNotFoundError/FileExistsError/IsADirectoryError/
+  NotADirectoryError/PermissionError/OSError classes.
+- Not implemented: host file I/O builtins beyond the virtual filesystem, C extensions and
+  modules needing them (`_io`, `_sre`/`re` C engine, `_struct`/`struct`, `array`, `zlib`, ...),
+  garbage collection (arenas are append-only), full Unicode case-fold/category tables (ASCII +
+  common ranges implemented), recursion limit around ~900 Python frames, and a handful of minor
+  edge semantics listed at the end of `docs/CONFORMANCE.md`.
 - See `docs/CONFORMANCE.md` for exact numbers and `docs/formal/PROOFS.md` for formally stated
   invariants and proof sketches.
 

@@ -869,6 +869,9 @@ fn num_bin_err(opname: str, a: Value, b: Value, vm: Vm) -> PyErr {
 }
 
 pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value fails { PyErr } {
+    if op is .Mod && a is .Str(_) {
+        return str_percent_format(prog, mut vm, a, b)?
+    }
     // Instance dunders first (they may override anything); numeric fast paths after.
     if a is .Instance(_) && frozenset_id(vm, a) is .None && bytearray_id(vm, a) is .None {
         let dunder = dunder_bin_name(op)

@@ -80,6 +80,7 @@ fn str_method_id(name: str) -> Option<BuiltinId> {
     else if name == "isprintable" { .Some(.StrIsprintable) }
     else if name == "expandtabs" { .Some(.StrExpandtabs) }
     else if name == "format_map" { .Some(.StrFormatMap) }
+    else if name == "translate" { .Some(.StrTranslate) }
     else if name == "decode" { .Some(.BytesDecode) }
     else { .None }
 }

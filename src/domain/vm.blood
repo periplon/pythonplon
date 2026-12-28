@@ -376,6 +376,20 @@ fn init_classes(mut vm: Vm) {
     add_class(mut vm, "coroutine", [CLS_OBJECT])
     add_class(mut vm, "async_generator", [CLS_OBJECT])
     add_class(mut vm, "async_generator_asend", [CLS_OBJECT])
+    add_exc_class(mut vm, "FileExistsError", CLS_OS_ERROR)
+    add_exc_class(mut vm, "IsADirectoryError", CLS_OS_ERROR)
+    add_exc_class(mut vm, "NotADirectoryError", CLS_OS_ERROR)
+    add_exc_class(mut vm, "PermissionError", CLS_OS_ERROR)
+    add_exc_class(mut vm, "SystemError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "ReferenceError", CLS_EXCEPTION)
+    add_exc_class(mut vm, "PendingDeprecationWarning", CLS_WARNING)
+    add_exc_class(mut vm, "FutureWarning", CLS_WARNING)
+    add_exc_class(mut vm, "RuntimeWarning", CLS_WARNING)
+    add_exc_class(mut vm, "SyntaxWarning", CLS_WARNING)
+    add_exc_class(mut vm, "ResourceWarning", CLS_WARNING)
+    add_exc_class(mut vm, "ImportWarning", CLS_WARNING)
+    add_exc_class(mut vm, "UnicodeWarning", CLS_WARNING)
+    add_exc_class(mut vm, "BytesWarning", CLS_WARNING)
 }
 
 fn register_builtin(mut vm: Vm, name: str, f: BuiltinId) {
@@ -389,6 +403,7 @@ fn register_class_name(mut vm: Vm, name: str, cls: u32) {
 }
 
 fn init_builtins(mut vm: Vm) {
+    register_builtin(mut vm, "open", .Open)
     register_builtin(mut vm, "print", .Print)
     register_builtin(mut vm, "__import__", .ImportBuiltin)
     register_builtin(mut vm, "len", .Len)
@@ -480,6 +495,20 @@ fn init_builtins(mut vm: Vm) {
     register_class_name(mut vm, "TabError", CLS_TAB_ERROR)
     register_class_name(mut vm, "OSError", CLS_OS_ERROR)
     register_class_name(mut vm, "FileNotFoundError", CLS_FILE_NOT_FOUND_ERROR)
+    register_class_name(mut vm, "FileExistsError", CLS_FILE_EXISTS_ERROR)
+    register_class_name(mut vm, "IsADirectoryError", CLS_IS_A_DIRECTORY_ERROR)
+    register_class_name(mut vm, "NotADirectoryError", CLS_NOT_A_DIRECTORY_ERROR)
+    register_class_name(mut vm, "PermissionError", CLS_PERMISSION_ERROR)
+    register_class_name(mut vm, "SystemError", CLS_SYSTEM_ERROR)
+    register_class_name(mut vm, "ReferenceError", CLS_REFERENCE_ERROR)
+    register_class_name(mut vm, "PendingDeprecationWarning", CLS_PENDING_DEPRECATION_WARNING)
+    register_class_name(mut vm, "FutureWarning", CLS_FUTURE_WARNING)
+    register_class_name(mut vm, "RuntimeWarning", CLS_RUNTIME_WARNING)
+    register_class_name(mut vm, "SyntaxWarning", CLS_SYNTAX_WARNING)
+    register_class_name(mut vm, "ResourceWarning", CLS_RESOURCE_WARNING)
+    register_class_name(mut vm, "ImportWarning", CLS_IMPORT_WARNING)
+    register_class_name(mut vm, "UnicodeWarning", CLS_UNICODE_WARNING)
+    register_class_name(mut vm, "BytesWarning", CLS_BYTES_WARNING)
     register_class_name(mut vm, "ImportError", CLS_IMPORT_ERROR)
     register_class_name(mut vm, "ModuleNotFoundError", CLS_MODULE_NOT_FOUND_ERROR)
     register_class_name(mut vm, "SystemExit", CLS_SYSTEM_EXIT)
@@ -742,12 +771,24 @@ fn vars_set(mut vars: Vec<(u32, Value)>, sym: u32, v: Value) {
     vars.push((sym, v))
 }
 
+pub fn module_env_root(vm: Vm, env_id: u32) -> u32 {
+    if env_id == NO_ENV { return 0 }
+    let mut_e = env_id
+    let guard: u64 = 0
+    while mut_e != NO_ENV && guard < 100000 {
+        if vm.envs[mut_e.to_u64()].kind is .Module { return mut_e }
+        mut_e = vm.envs[mut_e.to_u64()].parent
+    }
+    0
+}
+
 /// Resolves a name in an environment chain, then the builtin namespace.
 pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
     if env_id == NO_ENV { return vm.builtin_vars.get_cloned(sym) }
     let frame = vm.envs[env_id.to_u64()]
     if vec_has(frame.globals_decl, sym) {
-        let glob = vm.envs[0]
+        let gid = module_env_root(vm, env_id)
+        let glob = vm.envs[gid.to_u64()]
         if vars_get(glob.vars, sym) is .Some(v) { return .Some(v) }
         return vm.builtin_vars.get_cloned(sym)
     }
@@ -772,7 +813,8 @@ fn env_get_nonlocal(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
 pub fn env_set(mut vm: Vm, env_id: u32, sym: u32, v: Value) fails { PyErr } {
     let is_global = vec_has(vm.envs[env_id.to_u64()].globals_decl, sym)
     if is_global {
-        vars_set(mut vm.envs[0].vars, sym, v)
+        let gid = module_env_root(vm, env_id)
+        vars_set(mut vm.envs[gid.to_u64()].vars, sym, v)
         return
     }
     let is_nonlocal = vec_has(vm.envs[env_id.to_u64()].nonlocals_decl, sym)

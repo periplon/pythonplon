@@ -974,7 +974,8 @@ fn vec_has_u32(xs: Vec<u32>, item: u32) -> bool {
 fn env_delete(mut vm: Vm, env: u32, sym: u32) -> bool {
     let gdecls = vm.envs[env.to_u64()].globals_decl.clone()
     if vec_has_u32(gdecls, sym) {
-        return remove_var_from_frame(mut vm, 0, sym)
+        let gid = module_env_root(vm, env)
+        return remove_var_from_frame(mut vm, gid, sym)
     }
     let ndecls = vm.envs[env.to_u64()].nonlocals_decl.clone()
     if vec_has_u32(ndecls, sym) {

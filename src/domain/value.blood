@@ -169,6 +169,7 @@ pub enum BuiltinId {
     TimeSleep
     TimeTime
     TimeTimeNs
+    Open
     ListAppend
     ListExtend
     ListInsert
@@ -246,6 +247,7 @@ pub enum BuiltinId {
     DunderDelItem
     StrDunder
     StrMaketrans
+    StrTranslate
     CompileBuiltin
     EvalBuiltin
     ExecBuiltin

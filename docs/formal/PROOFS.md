@@ -435,3 +435,25 @@ remains future work.
   monotonic elapsed delta since capture, so `time.time()` advances at real UTC rate without
   needing a per-call host clock service inside domain code. Verified by `t3_async_await.py`
   (31 checks), 52 Blood tests, and CPython test suite gates.
+
+
+## Addendum: `os`/`io`/`re` shims (I19–I20)
+
+- **I19 — Regex matcher termination and leftmost-first semantics.** The regex parser builds an
+  immutable node tree; matching uses generator backtracking over `(pos, captures)` states. Every
+  consuming node advances `pos`; repeat nodes skip zero-width child expansions (`p2 == pos`), so
+  repetition cannot loop forever; `^`/`$`/lookaround are zero-width and lookbehind is checked via
+  fixed-width start positions. `_find_from` scans start positions left-to-right and returns the
+  first yielded match, matching Python leftmost-first alternation/greedy/lazy ordering.
+  `finditer`/`findall`/`split` advance one character after an empty match, preventing infinite
+  scans over zero-width patterns. Verified differentially by `t3_stdlib_os_io_re.py` (92 checks)
+  and embedded tests.
+- **I20 — Virtual filesystem and IO invariants.** `_vfs` stores files as byte lists keyed by
+  normalized absolute paths and directories in a separate existence map; every open handle keeps
+  its own position, and writes splice at the position (or end in append mode), preserving the
+  invariant that `read`/`seek`/`write`/`truncate` agree with `getvalue`/`getsize`. `os` path
+  functions are pure string transformations (`posixpath` shim) except existence/stat operations,
+  which query `_vfs` consistently. File operations check directory/file existence and raise the
+  registered `FileNotFoundError`/`FileExistsError`/`IsADirectoryError` subclasses of `OSError`.
+  This models the standard library surface deterministically in-process; host disk access remains
+  an adapter/embedding concern rather than a domain capability.

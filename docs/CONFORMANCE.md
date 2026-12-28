@@ -378,3 +378,56 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
 - Blood unit tests: **52 / 52** pass (embedded complex/`cmath`, async coroutine/async generator,
   concurrent event-loop interleaving, real monotonic sleep and supplied UTC wall-clock tests).
 - Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.
+
+
+## 10. Standard library modules `os`, `io`, `re`
+
+### `re`
+
+- `domain/shims.blood` embeds a pure-Python backtracking regex engine (`re` shim): parser for
+  literals, `.`, character classes and ranges/negations, class escapes (`d/D/w/W/s/S` with ASCII),
+  escapes (`n/r/t/f/v/a/b/x/u/U/octal`), anchors (`^ $ A Z b B`), greedy/lazy/possessive
+  quantifiers (`* + ? {m,n}` including omitted bounds), capturing/non-capturing/named groups,
+  numeric and named backreferences, alternation, inline/scoped flags (`i m s x a u L`),
+  comments, lookahead/lookbehind (fixed width), and bytes patterns (latin-1 byte indexing).
+- Matching runs leftmost-first over a generator-based backtracking matcher; `Match` implements
+  `group/groups/groupdict/span/start/end/expand/__getitem__`; `Pattern` implements
+  `match/fullmatch/search/finditer/findall/sub/subn/split`, `flags` includes implicit `UNICODE`
+  for str patterns, and compiled-pattern caching keys include bytes/str distinction. `re.error`
+  carries `msg/pattern/pos`; `escape`, `purge`, `Scanner`, module-level functions and `RegexFlag`
+  constants are provided.
+
+### `io`, `os`, `os.path` and the virtual filesystem
+
+- `_vfs` shim holds an in-memory files/directories map, cwd, environment defaults and path
+  normalization helpers. `io` implements `IOBase`/`RawIOBase`/`BufferedIOBase`/`TextIOBase`,
+  `StringIO`, `BytesIO`, `FileIO`, `BufferedReader`/`Writer`/`Random`/`RWPair`,
+  `TextIOWrapper` (encoding/newline/universal-newline basics), `IncrementalNewlineDecoder`,
+  `UnsupportedOperation`, `open` and `open_code`. The native `open` builtin discovers the `io`
+  shim and delegates to `io.open`.
+- `os` implements POSIX-style constants, VFS-backed `stat/lstat`, `getcwd/getcwdb/chdir`,
+  `listdir/scandir`, `mkdir/makedirs/rmdir/removedirs`, `remove/unlink`, `rename/replace`,
+  `access`, `walk`, `readlink`, `stat_result`, `environ/getenv/putenv/unsetenv`, `fspath`,
+  `fsencode/fsdecode`, `urandom`, `uname`, ids and CPU count. `posixpath` is a self-contained
+  pure shim (`join/split/splitdrive/splitext/dirname/basename/commonprefix/commonpath/normpath/
+  abspath/realpath/relpath/expanduser/expandvars/exists/isfile/isdir/islink/ismount/getsize/...`)
+  used by both `os.path` and direct `import posixpath`, so it works without host stdlib files in
+  embedded execution. Filesystem errors use the registered `FileNotFoundError`,
+  `FileExistsError`, `IsADirectoryError`, `NotADirectoryError`, `PermissionError`, `OSError`
+  classes.
+- A small `codecs` shim (BOMs, encode/decode, lookup, error handlers) unblocks real stdlib
+  `json`; real stdlib `textwrap` and `json` now run over the `re`/`io`/`os` shims. Supporting
+  runtime fixes made during this integration: module-level `global`/`del` now target the defining
+  imported module env (not env 0), `str %` handles arbitrary right-hand operands (including
+  exceptions) before reflected dunder fallback, `str.translate` is implemented, class
+  `__module__`/`__qualname__` fallbacks exist, and extra builtin exception/warning classes were
+  registered.
+
+### Verification
+
+- Differential conformance: **38 / 38** files, ~2469 checks pass byte-for-byte against CPython
+  3.9.6, including `t3_stdlib_os_io_re.py` (92 checks covering os.path, VFS file open/read/write/
+  append/r+/rename/remove, os.environ, io.StringIO/BytesIO/TextIOWrapper, 20+ regex behaviors,
+  and `json`/`textwrap` integration).
+- Blood unit tests: **54 / 54** pass (including an embedded os/io/re + VFS test).
+- Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.

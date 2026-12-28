@@ -66,7 +66,7 @@ Dependencies point **inward** only:
 | `domain/modules.blood` | pure built-in modules (`math`, `sys`, `builtins`), file-module importer (`__import__`, relative/star imports, live module envs, `sys.modules`) |
 | `domain/imports.blood` | pure AST walker collecting static imports; embedded shim module registry |
 | `domain/runtime_eval.blood` | runtime `eval`/`exec`: parses dynamic source into a cloned/extended program arena stored on `Vm` |
-| `domain/shims.blood` | embedded Python sources for C-backed/standard shims (`itertools`, `_collections`, `unittest`, ...) |
+| `domain/shims.blood` | embedded Python sources for C-backed/standard shims (`itertools`, `re`, `io`, `os`/`posixpath`+`_vfs`, `cmath`, `asyncio`, `unittest`, ...) |
 | `adapters/stdlib_loader.blood` | filesystem BFS loader that parses imported stdlib `.py` files into the `Program` arena |
 
 ## Key design decisions

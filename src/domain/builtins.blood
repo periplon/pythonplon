@@ -27,6 +27,7 @@ fn kw_lookup(vm: Vm, kwargs: [(u32, Value)], name: str) -> Option<Value> {
 pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     match b {
         .Print => builtin_print(prog, mut vm, args, kwargs)?,
+        .Open => builtin_open(prog, mut vm, args, kwargs)?,
         .Len => {
             no_kwargs("len", kwargs)?
             need_count("len", args, 1, 1)?
@@ -255,7 +256,7 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .RangeCount => range_count(prog, mut vm, args, kwargs)?,
         .SliceIndices => slice_indices(mut vm, args, kwargs)?,
         // String methods
-        .StrUpper | .StrLower | .StrStrip | .StrLstrip | .StrRstrip | .StrSplit | .StrRsplit | .StrSplitlines | .StrJoin | .StrReplace | .StrFind | .StrRfind | .StrIndex | .StrRindex | .StrStartswith | .StrEndswith | .StrCount | .StrIsdigit | .StrIsalpha | .StrIsalnum | .StrIsspace | .StrIslower | .StrIsupper | .StrIstitle | .StrIsdecimal | .StrIsnumeric | .StrIsidentifier | .StrTitle | .StrCapitalize | .StrSwapcase | .StrCasefold | .StrCenter | .StrLjust | .StrRjust | .StrZfill | .StrFormat | .StrPartition | .StrRpartition | .StrRemoveprefix | .StrRemovesuffix | .StrEncode | .StrIsascii | .StrIsprintable | .StrExpandtabs | .StrFormatMap => str_method(prog, mut vm, b, move args, move kwargs)?,
+        .StrUpper | .StrLower | .StrStrip | .StrLstrip | .StrRstrip | .StrSplit | .StrRsplit | .StrSplitlines | .StrJoin | .StrReplace | .StrFind | .StrRfind | .StrIndex | .StrRindex | .StrStartswith | .StrEndswith | .StrCount | .StrIsdigit | .StrIsalpha | .StrIsalnum | .StrIsspace | .StrIslower | .StrIsupper | .StrIstitle | .StrIsdecimal | .StrIsnumeric | .StrIsidentifier | .StrTitle | .StrCapitalize | .StrSwapcase | .StrCasefold | .StrCenter | .StrLjust | .StrRjust | .StrZfill | .StrFormat | .StrPartition | .StrRpartition | .StrRemoveprefix | .StrRemovesuffix | .StrEncode | .StrIsascii | .StrIsprintable | .StrExpandtabs | .StrFormatMap | .StrTranslate => str_method(prog, mut vm, b, move args, move kwargs)?,
         .BytesDecode | .BytesUpper | .BytesLower | .BytesStrip | .BytesLstrip | .BytesRstrip | .BytesSplit | .BytesRsplit | .BytesSplitlines | .BytesJoin | .BytesReplace | .BytesFind | .BytesRfind | .BytesIndex | .BytesCount | .BytesStartswith | .BytesEndswith | .BytesIsdigit | .BytesIsalpha | .BytesIsspace | .BytesIslower | .BytesIsupper | .BytesCapitalize | .BytesTitle | .BytesCenter | .BytesLjust | .BytesRjust | .BytesZfill | .BytesPartition | .BytesRemoveprefix | .BytesRemovesuffix | .BytesHex | .BytesFromHex | .ByteArrayAppend | .ByteArrayExtend | .ByteArrayInsert | .ByteArrayPop | .ByteArrayRemove | .ByteArrayReverse | .ByteArrayClear | .ByteArrayCopy => bytes_method(prog, mut vm, b, move args, move kwargs)?,
         // Collection / numeric methods
         .ListAppend | .ListExtend | .ListInsert | .ListPop | .ListRemove | .ListIndex | .ListCount | .ListSort | .ListReverse | .ListClear | .ListCopy | .TupleCount | .TupleIndex | .DictGet | .DictKeys | .DictValues | .DictItems | .DictPop | .DictPopitem | .DictUpdate | .DictSetdefault | .DictClear | .DictCopy | .DictFromkeys | .SetAdd | .SetRemove | .SetDiscard | .SetPop | .SetClear | .SetCopy | .SetUnion | .SetIntersection | .SetDifference | .SetSymmetricDifference | .SetUpdate | .SetIntersectionUpdate | .SetDifferenceUpdate | .SetSymmetricDifferenceUpdate | .SetIssubset | .SetIssuperset | .SetIsdisjoint | .IntBitLength | .IntBitCount | .FloatIsInteger | .FloatHex | .FloatAsIntegerRatio | .ExcInit | .ObjectInit | .ObjectNew | .ObjectSetattr | .ObjectGetattribute | .ObjectStr | .ObjectRepr | .ObjectHash | .ObjectEq | .ObjectNe | .ObjectLt | .ObjectLe | .ObjectGt | .ObjectGe | .ClassMethodGet | .StaticMethodGet | .PropertyGet | .FunctionGet | .FuncDictUpdate | .FuncDictGet | .FuncDictKeys | .FuncDictValues | .FuncDictItems | .FuncDictPop | .FuncDictClear | .FuncDictCopy | .FuncDictSetdefault | .FuncDictLen | .FuncDictContains | .FuncDictEq | .FuncDictNe => coll_method(prog, mut vm, b, move args, move kwargs)?,
@@ -263,6 +264,13 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
 }
 
 // ---- basic builtins ------------------------------------------------------
+
+fn builtin_open(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let io_mod = import_module_scoped(prog, mut vm, "io", 0, "")?
+    let sym = vm_intern(mut vm, "open")
+    let f = get_attr(prog, mut vm, io_mod, sym)?
+    call_value(prog, mut vm, f, args.clone(), kwargs.clone())?
+}
 
 fn builtin_print(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let sep_v = kw_lookup(vm, kwargs, "sep")

@@ -1,0 +1,25 @@
+namespace pythonplon.app
+
+test "embedded os io re dbg2" {
+    let src = """
+import io, os, re
+s = io.StringIO("a\\nb\\n")
+print(s.readline() == "a\\n", s.read() == "b\\n")
+b = io.BytesIO(b"hello")
+print(b.read(3), b.getvalue())
+with open("/tmp/pp_embed_test.txt", "w") as f:
+    f.write("one line")
+with open("/tmp/pp_embed_test.txt", "r") as f:
+    data = f.read()
+print(data, os.path.exists("/tmp/pp_embed_test.txt"), os.path.getsize("/tmp/pp_embed_test.txt"))
+os.remove("/tmp/pp_embed_test.txt")
+m = re.search(r"(?P<w>[A-Za-z0-9_]+)=([0-9]+)", "size=42", re.I)
+print(m.group("w"), m.group(2), re.findall(r"[0-9]+", "x12y345"))
+print(re.sub(r"a+", "A", "baaacaa"))
+"""
+    let o = run_string(src)
+    dbg(o.exit_code)
+    dbg(o.stdout)
+    dbg(o.stderr)
+    assert true
+}

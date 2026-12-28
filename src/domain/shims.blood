@@ -2261,6 +2261,3009 @@ def getgeneratorlocals(gen):
 
 def getcoroutinelocals(coro):
     return {}
+
+class _Empty:
+    pass
+
+class Parameter:
+    POSITIONAL_ONLY = 0
+    POSITIONAL_OR_KEYWORD = 1
+    VAR_POSITIONAL = 2
+    KEYWORD_ONLY = 3
+    VAR_KEYWORD = 4
+    def __init__(self, name, kind=1, default=_Empty(), annotation=_Empty()):
+        self.name = name
+        self.kind = kind
+        self.default = default
+        self.annotation = annotation
+    def __str__(self):
+        return self.name
+
+class Signature:
+    def __init__(self, parameters=None, return_annotation=None):
+        self.parameters = parameters if parameters is not None else []
+        self.return_annotation = return_annotation
+    def __str__(self):
+        parts = []
+        for p in self.parameters:
+            parts.append(str(p))
+        return "(" + ", ".join(parts) + ")"
+
+def signature(obj, *args, **kwargs):
+    return Signature([], None)
+"""))
+    out.push(("re", false, """
+class error(Exception):
+    def __init__(self, msg, pattern=None, pos=None):
+        Exception.__init__(self, msg)
+        self.msg = msg
+        self.pattern = pattern
+        self.pos = pos
+    def __str__(self):
+        if self.pattern is None:
+            return str(self.msg)
+        if self.pos is None:
+            return str(self.msg) + " at position 0"
+        return str(self.msg) + " at position " + str(self.pos)
+
+NOFLAG = 0
+TEMPLATE = 1
+IGNORECASE = I = 2
+LOCALE = L = 4
+MULTILINE = M = 8
+DOTALL = S = 16
+UNICODE = U = 32
+VERBOSE = X = 64
+DEBUG = 128
+ASCII = A = 256
+
+BS = chr(92)
+NL = chr(10)
+CR = chr(13)
+TAB = chr(9)
+VT = chr(11)
+FF = chr(12)
+
+DIGITS = "0123456789"
+WORDCHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"
+SPACECHARS = " " + TAB + NL + VT + FF + CR
+
+_cache = {}
+
+
+def _from_bytes_data(data):
+    out = ""
+    for b in list(data):
+        out = out + chr(b)
+    return out
+
+
+def _to_bytes_data(s):
+    vals = []
+    for c in s:
+        vals.append(ord(c))
+    return bytes(vals)
+
+
+def _is_bytes(v):
+    return isinstance(v, bytes) or isinstance(v, bytearray)
+
+
+class _Parser:
+    def __init__(self, pattern, flags):
+        self.pat = pattern
+        self.n = len(pattern)
+        self.pos = 0
+        self.flags = flags
+        self.groups = 0
+        self.groupindex = {}
+
+    def peek(self):
+        if self.pos >= self.n:
+            return ""
+        return self.pat[self.pos]
+
+    def startswith(self, s):
+        return self.pat[self.pos:self.pos + len(s)] == s
+
+    def skip_ws(self):
+        if (self.flags & VERBOSE) == 0:
+            return
+        going = True
+        while going:
+            if self.pos >= self.n:
+                return
+            c = self.pat[self.pos]
+            if c == " " or c == TAB or c == NL or c == CR or c == FF or c == VT:
+                self.pos += 1
+            elif c == "#":
+                self.pos += 1
+                while self.pos < self.n and self.pat[self.pos] != NL:
+                    self.pos += 1
+            else:
+                going = False
+
+    def parse(self):
+        node = self.parse_alt()
+        if self.pos != self.n:
+            raise error("unbalanced parenthesis")
+        return node
+
+    def parse_alt(self):
+        branches = [self.parse_seq()]
+        while self.pos < self.n and self.pat[self.pos] == "|":
+            self.pos += 1
+            branches.append(self.parse_seq())
+        if len(branches) == 1:
+            return branches[0]
+        return ("alt", branches)
+
+    def parse_seq(self):
+        items = []
+        going = True
+        while going:
+            self.skip_ws()
+            if self.pos >= self.n:
+                break
+            c = self.pat[self.pos]
+            if c == ")" or c == "|":
+                break
+            node = self.parse_quantified()
+            if node is not None:
+                items.append(node)
+        return ("seq", items)
+
+    def parse_quantified(self):
+        atom = self.parse_atom()
+        if atom is None:
+            return None
+        self.skip_ws()
+        if self.pos >= self.n:
+            return atom
+        c = self.pat[self.pos]
+        mn = -1
+        mx = None
+        if c == "*":
+            self.pos += 1
+            mn = 0
+        elif c == "+":
+            self.pos += 1
+            mn = 1
+        elif c == "?":
+            self.pos += 1
+            mn = 0
+            mx = 1
+        elif c == "{":
+            saved = self.pos
+            self.pos += 1
+            a = 0
+            nd = 0
+            while self.pos < self.n and self.pat[self.pos] in DIGITS:
+                a = a * 10 + (ord(self.pat[self.pos]) - 48)
+                self.pos += 1
+                nd += 1
+            b = a
+            if self.pos < self.n and self.pat[self.pos] == ",":
+                self.pos += 1
+                nb = 0
+                b = 0
+                while self.pos < self.n and self.pat[self.pos] in DIGITS:
+                    b = b * 10 + (ord(self.pat[self.pos]) - 48)
+                    self.pos += 1
+                    nb += 1
+                if nd == 0 and nb == 0:
+                    self.pos = saved
+                    return atom
+                if nd == 0:
+                    a = 0
+                if nb == 0:
+                    b = None
+            else:
+                if nd == 0:
+                    self.pos = saved
+                    return atom
+            if self.pos >= self.n or self.pat[self.pos] != "}":
+                self.pos = saved
+                return atom
+            self.pos += 1
+            mn = a
+            mx = b
+            if mx is not None and mn > mx:
+                raise error("min repeat greater than max repeat")
+        else:
+            return atom
+        greedy = True
+        if self.pos < self.n:
+            cc = self.pat[self.pos]
+            if cc == "?":
+                greedy = False
+                self.pos += 1
+            elif cc == "+":
+                self.pos += 1
+        return ("repeat", atom, mn, mx, greedy)
+
+    def parse_atom(self):
+        self.skip_ws()
+        if self.pos >= self.n:
+            return None
+        c = self.pat[self.pos]
+        if c == "(":
+            return self.parse_group()
+        if c == "[":
+            return self.parse_class()
+        if c == ".":
+            self.pos += 1
+            return ("any",)
+        if c == "^":
+            self.pos += 1
+            return ("anchor", "^")
+        if c == "$":
+            self.pos += 1
+            return ("anchor", "$")
+        if c == BS:
+            return self.parse_escape_atom()
+        if c == "*" or c == "+" or c == "?":
+            raise error("nothing to repeat")
+        self.pos += 1
+        return ("lit", c)
+
+    def parse_group(self):
+        self.pos += 1
+        if self.pos < self.n and self.pat[self.pos] == "?":
+            self.pos += 1
+            if self.pos >= self.n:
+                raise error("unexpected end of pattern")
+            c = self.pat[self.pos]
+            if c == ":":
+                self.pos += 1
+                inner = self.parse_alt()
+                self.expect_close()
+                return inner
+            if c == "#":
+                while self.pos < self.n and self.pat[self.pos] != ")":
+                    self.pos += 1
+                self.expect_close()
+                return ("seq", [])
+            if c == "P":
+                self.pos += 1
+                if self.pos >= self.n:
+                    raise error("unexpected end of pattern")
+                d = self.pat[self.pos]
+                if d == "<":
+                    self.pos += 1
+                    start = self.pos
+                    while self.pos < self.n and self.pat[self.pos] != ">":
+                        self.pos += 1
+                    if self.pos >= self.n:
+                        raise error("missing >, unterminated name")
+                    name = self.pat[start:self.pos]
+                    self.pos += 1
+                    if name == "":
+                        raise error("missing group name")
+                    if name in self.groupindex:
+                        raise error("redefinition of group name " + name)
+                    idx = self.groups
+                    self.groups += 1
+                    self.groupindex[name] = idx + 1
+                    inner = self.parse_alt()
+                    self.expect_close()
+                    return ("group", idx, inner)
+                if d == "=":
+                    self.pos += 1
+                    start = self.pos
+                    while self.pos < self.n and self.pat[self.pos] != ")":
+                        self.pos += 1
+                    name = self.pat[start:self.pos]
+                    self.expect_close()
+                    if name not in self.groupindex:
+                        raise error("unknown group name " + name)
+                    return ("backref", self.groupindex[name])
+                raise error("unknown extension ?P")
+            if c == "=":
+                self.pos += 1
+                inner = self.parse_alt()
+                self.expect_close()
+                return ("look", True, False, inner)
+            if c == "!":
+                self.pos += 1
+                inner = self.parse_alt()
+                self.expect_close()
+                return ("look", False, False, inner)
+            if c == "<":
+                self.pos += 1
+                if self.pos >= self.n:
+                    raise error("unexpected end of pattern")
+                d = self.pat[self.pos]
+                if d == "=" or d == "!":
+                    self.pos += 1
+                    inner = self.parse_alt()
+                    self.expect_close()
+                    w = _node_width(inner)
+                    if w[1] is None or w[0] != w[1]:
+                        raise error("look-behind requires fixed-width pattern")
+                    return ("look", d == "=", True, inner)
+                raise error("unknown extension ?<")
+            if c in "aiLmsux":
+                added = 0
+                while self.pos < self.n and self.pat[self.pos] in "aiLmsux":
+                    fc = self.pat[self.pos]
+                    if fc == "a":
+                        added |= ASCII
+                    elif fc == "i":
+                        added |= IGNORECASE
+                    elif fc == "L":
+                        added |= LOCALE
+                    elif fc == "m":
+                        added |= MULTILINE
+                    elif fc == "s":
+                        added |= DOTALL
+                    elif fc == "u":
+                        added |= UNICODE
+                    elif fc == "x":
+                        added |= VERBOSE
+                    self.pos += 1
+                if self.pos < self.n and self.pat[self.pos] == ")":
+                    self.pos += 1
+                    self.flags |= added
+                    return ("seq", [])
+                if self.pos < self.n and self.pat[self.pos] == ":":
+                    self.pos += 1
+                    old = self.flags
+                    self.flags |= added
+                    inner = self.parse_alt()
+                    self.flags = old
+                    self.expect_close()
+                    return ("flags", self.flags | added, inner)
+                raise error("bad inline flags")
+            raise error("unknown extension")
+        idx = self.groups
+        self.groups += 1
+        inner = self.parse_alt()
+        self.expect_close()
+        return ("group", idx, inner)
+
+    def expect_close(self):
+        if self.pos >= self.n or self.pat[self.pos] != ")":
+            raise error("missing ), unterminated subpattern")
+        self.pos += 1
+
+    def parse_class(self):
+        self.pos += 1
+        neg = False
+        if self.pos < self.n and self.pat[self.pos] == "^":
+            neg = True
+            self.pos += 1
+        items = []
+        first = True
+        while self.pos < self.n:
+            c = self.pat[self.pos]
+            if c == "]" and not first:
+                self.pos += 1
+                return ("class", neg, items)
+            first = False
+            ch = None
+            typ = None
+            if c == BS:
+                self.pos += 1
+                if self.pos >= self.n:
+                    raise error("bad escape (end of pattern)")
+                e = self.pat[self.pos]
+                if e in "dDwWsS":
+                    self.pos += 1
+                    typ = e
+                else:
+                    ch = self.parse_escape_char(e)
+            else:
+                self.pos += 1
+                ch = c
+            if typ is not None:
+                items.append(("type", typ))
+                continue
+            if self.pos + 1 < self.n and self.pat[self.pos] == "-" and self.pat[self.pos + 1] != "]":
+                self.pos += 1
+                c2 = self.pat[self.pos]
+                if c2 == BS:
+                    self.pos += 1
+                    if self.pos >= self.n:
+                        raise error("bad escape (end of pattern)")
+                    c2 = self.parse_escape_char(self.pat[self.pos])
+                else:
+                    self.pos += 1
+                items.append(("range", ord(ch), ord(c2)))
+            else:
+                items.append(("char", ch))
+        raise error("unterminated character set")
+
+    def parse_escape_char(self, e):
+        self.pos += 1
+        if e == "n":
+            return NL
+        if e == "r":
+            return CR
+        if e == "t":
+            return TAB
+        if e == "f":
+            return FF
+        if e == "v":
+            return VT
+        if e == "a":
+            return chr(7)
+        if e == "b":
+            return chr(8)
+        if e == "x":
+            return self.parse_hex(2)
+        if e == "u":
+            return self.parse_hex(4)
+        if e == "U":
+            return self.parse_hex(8)
+        if e in "01234567":
+            val = ord(e) - 48
+            cnt = 1
+            while cnt < 3 and self.pos < self.n and self.pat[self.pos] in "01234567":
+                val = val * 8 + (ord(self.pat[self.pos]) - 48)
+                self.pos += 1
+                cnt += 1
+            return chr(val)
+        return e
+
+    def parse_hex(self, count):
+        val = 0
+        i = 0
+        while i < count:
+            if self.pos >= self.n:
+                raise error("incomplete escape")
+            c = self.pat[self.pos]
+            if c >= "0" and c <= "9":
+                d = ord(c) - 48
+            elif c >= "a" and c <= "f":
+                d = ord(c) - 87
+            elif c >= "A" and c <= "F":
+                d = ord(c) - 55
+            else:
+                raise error("bad escape")
+            val = val * 16 + d
+            self.pos += 1
+            i += 1
+        return chr(val)
+
+    def parse_escape_atom(self):
+        self.pos += 1
+        if self.pos >= self.n:
+            raise error("bad escape (end of pattern)")
+        e = self.pat[self.pos]
+        if e == "b":
+            self.pos += 1
+            return ("anchor", "b")
+        if e == "B":
+            self.pos += 1
+            return ("anchor", "B")
+        if e == "A":
+            self.pos += 1
+            return ("anchor", "A")
+        if e == "Z":
+            self.pos += 1
+            return ("anchor", "Z")
+        if e in "dDwWsS":
+            self.pos += 1
+            return ("class", False, [("type", e)])
+        if e >= "1" and e <= "9":
+            val = 0
+            while self.pos < self.n and self.pat[self.pos] in DIGITS:
+                val = val * 10 + (ord(self.pat[self.pos]) - 48)
+                self.pos += 1
+            return ("backref", val)
+        ch = self.parse_escape_char(e)
+        return ("lit", ch)
+
+
+def _node_width(node):
+    tag = node[0]
+    if tag == "lit" or tag == "any" or tag == "class":
+        return (1, 1)
+    if tag == "anchor" or tag == "look":
+        return (0, 0)
+    if tag == "backref":
+        return (0, None)
+    if tag == "flags":
+        return _node_width(node[2])
+    if tag == "seq":
+        mn = 0
+        mx = 0
+        for it in node[1]:
+            w = _node_width(it)
+            mn += w[0]
+            if mx is None or w[1] is None:
+                mx = None
+            else:
+                mx += w[1]
+        return (mn, mx)
+    if tag == "alt":
+        mn = None
+        mx = 0
+        for b in node[1]:
+            w = _node_width(b)
+            if mn is None or w[0] < mn:
+                mn = w[0]
+            if mx is None or w[1] is None:
+                mx = None
+            elif w[1] > mx:
+                mx = w[1]
+        if mn is None:
+            mn = 0
+        return (mn, mx)
+    if tag == "group":
+        return _node_width(node[2])
+    if tag == "repeat":
+        w = _node_width(node[1])
+        mn = w[0] * node[2]
+        mx = None
+        if w[1] is not None and node[3] is not None:
+            mx = w[1] * node[3]
+        return (mn, mx)
+    return (0, None)
+
+
+def _char_lower(c):
+    return c.lower()
+
+
+def _char_eq(a, b, flags):
+    if (flags & IGNORECASE) != 0:
+        return _char_lower(a) == _char_lower(b)
+    return a == b
+
+
+def _is_digit(c, flags):
+    if (flags & ASCII) != 0:
+        return c in DIGITS
+    return c.isdigit()
+
+
+def _is_word(c, flags):
+    if (flags & ASCII) != 0:
+        return c in WORDCHARS
+    return c.isalnum() or c == "_"
+
+
+def _is_space(c, flags):
+    if (flags & ASCII) != 0:
+        return c in SPACECHARS
+    return c.isspace()
+
+
+def _class_match(node, c, flags):
+    neg = node[1]
+    items = node[2]
+    matched = False
+    for it in items:
+        kind = it[0]
+        if kind == "char":
+            if _char_eq(c, it[1], flags):
+                matched = True
+                break
+        elif kind == "range":
+            o = ord(c)
+            lo = it[1]
+            hi = it[2]
+            if o >= lo and o <= hi:
+                matched = True
+                break
+            if (flags & IGNORECASE) != 0:
+                lc = ord(c.lower())
+                uc = ord(c.upper())
+                if (lc >= lo and lc <= hi) or (uc >= lo and uc <= hi):
+                    matched = True
+                    break
+        elif kind == "type":
+            t = it[1]
+            if t == "d":
+                matched = _is_digit(c, flags)
+            elif t == "D":
+                matched = not _is_digit(c, flags)
+            elif t == "w":
+                matched = _is_word(c, flags)
+            elif t == "W":
+                matched = not _is_word(c, flags)
+            elif t == "s":
+                matched = _is_space(c, flags)
+            elif t == "S":
+                matched = not _is_space(c, flags)
+            if matched:
+                break
+    if neg:
+        return not matched
+    return matched
+
+
+def _match_node(node, text, pos, caps, endpos, flags):
+    tag = node[0]
+    if tag == "seq":
+        items = node[1]
+        for res in _match_seq(items, 0, text, pos, caps, endpos, flags):
+            yield res
+        return
+    if tag == "lit":
+        if pos < endpos and _char_eq(text[pos], node[1], flags):
+            yield (pos + 1, caps)
+        return
+    if tag == "any":
+        if pos < endpos:
+            c = text[pos]
+            if (flags & DOTALL) != 0 or c != NL:
+                yield (pos + 1, caps)
+        return
+    if tag == "class":
+        if pos < endpos and _class_match(node, text[pos], flags):
+            yield (pos + 1, caps)
+        return
+    if tag == "alt":
+        for b in node[1]:
+            for res in _match_node(b, text, pos, caps, endpos, flags):
+                yield res
+        return
+    if tag == "group":
+        idx = node[1]
+        for (p2, c2) in _match_node(node[2], text, pos, caps, endpos, flags):
+            nc = c2[:]
+            nc[idx] = (pos, p2)
+            yield (p2, nc)
+        return
+    if tag == "repeat":
+        child = node[1]
+        mn = node[2]
+        mx = node[3]
+        greedy = node[4]
+        for res in _match_repeat(child, mn, mx, greedy, 0, text, pos, caps, endpos, flags):
+            yield res
+        return
+    if tag == "backref":
+        idx = node[1]
+        if idx < 1 or idx > len(caps):
+            return
+        sp = caps[idx - 1]
+        if sp is None:
+            return
+        s = sp[0]
+        e = sp[1]
+        ln = e - s
+        if pos + ln <= endpos:
+            ok = True
+            i = 0
+            while i < ln:
+                if not _char_eq(text[pos + i], text[s + i], flags):
+                    ok = False
+                    break
+                i += 1
+            if ok:
+                yield (pos + ln, caps)
+        return
+    if tag == "anchor":
+        kind = node[1]
+        if kind == "^":
+            if pos == 0:
+                yield (pos, caps)
+            elif (flags & MULTILINE) != 0 and pos > 0 and text[pos - 1] == NL:
+                yield (pos, caps)
+        elif kind == "$":
+            if pos == endpos:
+                yield (pos, caps)
+            elif pos + 1 == endpos and pos < endpos and text[pos] == NL:
+                yield (pos, caps)
+            elif (flags & MULTILINE) != 0 and pos < endpos and text[pos] == NL:
+                yield (pos, caps)
+        elif kind == "A":
+            if pos == 0:
+                yield (pos, caps)
+        elif kind == "Z":
+            if pos == endpos:
+                yield (pos, caps)
+        elif kind == "b" or kind == "B":
+            left_word = False
+            right_word = False
+            if pos > 0:
+                left_word = _is_word(text[pos - 1], flags)
+            if pos < endpos:
+                right_word = _is_word(text[pos], flags)
+            boundary = (left_word != right_word)
+            if (kind == "b" and boundary) or (kind == "B" and not boundary):
+                yield (pos, caps)
+        return
+    if tag == "look":
+        positive = node[1]
+        behind = node[2]
+        inner = node[3]
+        found = False
+        if not behind:
+            for _ in _match_node(inner, text, pos, caps, endpos, flags):
+                found = True
+                break
+            if positive and found:
+                yield (pos, caps)
+            elif (not positive) and not found:
+                yield (pos, caps)
+        else:
+            w = _node_width(inner)
+            width = w[0]
+            start = pos - width
+            if start >= 0:
+                for (p2, _c2) in _match_node(inner, text, start, caps, endpos, flags):
+                    if p2 == pos:
+                        found = True
+                        break
+            if positive and found:
+                yield (pos, caps)
+            elif (not positive) and not found:
+                yield (pos, caps)
+        return
+    if tag == "flags":
+        for res in _match_node(node[2], text, pos, caps, endpos, node[1]):
+            yield res
+        return
+
+
+def _match_seq(items, idx, text, pos, caps, endpos, flags):
+    if idx >= len(items):
+        yield (pos, caps)
+        return
+    node = items[idx]
+    for (p2, c2) in _match_node(node, text, pos, caps, endpos, flags):
+        for res in _match_seq(items, idx + 1, text, p2, c2, endpos, flags):
+            yield res
+
+
+def _match_repeat(child, mn, mx, greedy, count, text, pos, caps, endpos, flags):
+    if not greedy and count >= mn:
+        yield (pos, caps)
+    can_more = mx is None or count < mx
+    if can_more:
+        for (p2, c2) in _match_node(child, text, pos, caps, endpos, flags):
+            if p2 == pos:
+                continue
+            for res in _match_repeat(child, mn, mx, greedy, count + 1, text, p2, c2, endpos, flags):
+                yield res
+    if greedy and count >= mn:
+        yield (pos, caps)
+
+
+def _expand_template(template, match, as_bytes):
+    out = ""
+    i = 0
+    n = len(template)
+    while i < n:
+        c = template[i]
+        if c != BS:
+            out = out + c
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            out = out + BS
+            break
+        e = template[i]
+        if e == "g":
+            i += 1
+            if i >= n or template[i] != "<":
+                raise error("bad character in group name")
+            i += 1
+            start = i
+            while i < n and template[i] != ">":
+                i += 1
+            if i >= n:
+                raise error("missing >")
+            name = template[start:i]
+            i += 1
+            gid = None
+            if len(name) > 0 and _all_digits(name):
+                gid = int(name)
+            elif name in match.re.groupindex:
+                gid = match.re.groupindex[name]
+            if gid is None or gid > match.re.groups:
+                raise error("invalid group reference")
+            v = match.group(gid)
+            if v is None:
+                raise error("unmatched group")
+            if match._as_bytes and _is_bytes(v):
+                v = _from_bytes_data(v)
+            out = out + v
+            continue
+        if e == "n":
+            out = out + NL
+            i += 1
+        elif e == "r":
+            out = out + CR
+            i += 1
+        elif e == "t":
+            out = out + TAB
+            i += 1
+        elif e == "f":
+            out = out + FF
+            i += 1
+        elif e == "v":
+            out = out + VT
+            i += 1
+        elif e == "a":
+            out = out + chr(7)
+            i += 1
+        elif e == "b":
+            out = out + chr(8)
+            i += 1
+        elif e == BS:
+            out = out + BS
+            i += 1
+        elif e >= "1" and e <= "9":
+            num = 0
+            while i < n and template[i] in DIGITS and num < 100:
+                num = num * 10 + (ord(template[i]) - 48)
+                i += 1
+            v = match.group(num)
+            if v is None:
+                raise error("unmatched group")
+            if match._as_bytes and _is_bytes(v):
+                v = _from_bytes_data(v)
+            out = out + v
+        else:
+            if e == "0":
+                out = out + chr(0)
+            else:
+                raise error("bad escape")
+            i += 1
+    if as_bytes:
+        return _to_bytes_data(out)
+    return out
+
+
+def _all_digits(s):
+    if len(s) == 0:
+        return False
+    for c in s:
+        if c not in DIGITS:
+            return False
+    return True
+
+
+class Match:
+    def __init__(self, re_obj, string, text, pos, endpos, spans):
+        self.re = re_obj
+        self.string = string
+        self._text = text
+        self.pos = pos
+        self.endpos = endpos
+        self._spans = spans
+        self._as_bytes = re_obj._is_bytes
+
+    def _gidx(self, g):
+        if isinstance(g, int):
+            if g < 0 or g >= len(self._spans):
+                raise IndexError("no such group")
+            return g
+        if g in self.re.groupindex:
+            return self.re.groupindex[g]
+        raise IndexError("no such group")
+
+    def _group_text(self, g):
+        idx = self._gidx(g)
+        sp = self._spans[idx]
+        if sp is None:
+            return None
+        s = self._text[sp[0]:sp[1]]
+        if self._as_bytes:
+            return _to_bytes_data(s)
+        return s
+
+    def group(self, *args):
+        if len(args) == 0:
+            return self._group_text(0)
+        if len(args) == 1:
+            return self._group_text(args[0])
+        out = []
+        for g in args:
+            out.append(self._group_text(g))
+        return tuple(out)
+
+    def groups(self, default=None):
+        out = []
+        i = 1
+        while i < len(self._spans):
+            v = self._group_text(i)
+            if v is None:
+                v = default
+            out.append(v)
+            i += 1
+        return tuple(out)
+
+    def groupdict(self, default=None):
+        out = {}
+        for k in self.re.groupindex:
+            v = self._group_text(self.re.groupindex[k])
+            if v is None:
+                v = default
+            out[k] = v
+        return out
+
+    def span(self, g=0):
+        idx = self._gidx(g)
+        sp = self._spans[idx]
+        if sp is None:
+            return (-1, -1)
+        return sp
+
+    def start(self, g=0):
+        return self.span(g)[0]
+
+    def end(self, g=0):
+        return self.span(g)[1]
+
+    def expand(self, template):
+        if self._as_bytes and _is_bytes(template):
+            t = _from_bytes_data(template)
+            return _expand_template(t, self, True)
+        if not self._as_bytes and not _is_bytes(template):
+            return _expand_template(template, self, False)
+        raise TypeError("expected string or bytes-like object")
+
+    def __getitem__(self, g):
+        return self._group_text(g)
+
+    def __bool__(self):
+        return True
+
+    def __repr__(self):
+        return "<re.Match object; span=" + str(self.span(0)) + ", match=" + repr(self.group(0)) + ">"
+
+
+class Pattern:
+    def __init__(self, pattern, flags, parsed, groups, groupindex, as_bytes, pat_text):
+        self.pattern = pattern
+        self.flags = flags
+        self._node = parsed
+        self.groups = groups
+        self.groupindex = groupindex
+        self._is_bytes = as_bytes
+        self._pat_text = pat_text
+        self._ngroups = groups
+
+    def _prepare(self, string):
+        if self._is_bytes:
+            if not _is_bytes(string):
+                raise TypeError("cannot use a bytes pattern on a string-like object")
+            return _from_bytes_data(string)
+        if _is_bytes(string):
+            raise TypeError("cannot use a string pattern on a bytes-like object")
+        if not isinstance(string, str):
+            raise TypeError("expected string or bytes-like object")
+        return string
+
+    def _find_from(self, text, start, endpos, orig):
+        s = start
+        while s <= endpos:
+            caps = []
+            i = 0
+            while i < self.groups:
+                caps.append(None)
+                i += 1
+            for (p2, c2) in _match_node(self._node, text, s, caps, endpos, self.flags):
+                spans = [(s, p2)]
+                for sp in c2:
+                    spans.append(sp)
+                return Match(self, orig, text, start, endpos, spans)
+            s += 1
+        return None
+
+    def match(self, string, pos=0, endpos=None):
+        text = self._prepare(string)
+        if endpos is None:
+            endpos = len(text)
+        if pos < 0:
+            pos = 0
+        if endpos > len(text):
+            endpos = len(text)
+        caps = []
+        i = 0
+        while i < self.groups:
+            caps.append(None)
+            i += 1
+        for (p2, c2) in _match_node(self._node, text, pos, caps, endpos, self.flags):
+            spans = [(pos, p2)]
+            for sp in c2:
+                spans.append(sp)
+            return Match(self, string, text, pos, endpos, spans)
+        return None
+
+    def fullmatch(self, string, pos=0, endpos=None):
+        text = self._prepare(string)
+        if endpos is None:
+            endpos = len(text)
+        if pos < 0:
+            pos = 0
+        if endpos > len(text):
+            endpos = len(text)
+        caps = []
+        i = 0
+        while i < self.groups:
+            caps.append(None)
+            i += 1
+        for (p2, c2) in _match_node(self._node, text, pos, caps, endpos, self.flags):
+            if p2 == endpos:
+                spans = [(pos, p2)]
+                for sp in c2:
+                    spans.append(sp)
+                return Match(self, string, text, pos, endpos, spans)
+        return None
+
+    def search(self, string, pos=0, endpos=None):
+        text = self._prepare(string)
+        if endpos is None:
+            endpos = len(text)
+        if pos < 0:
+            pos = 0
+        if endpos > len(text):
+            endpos = len(text)
+        return self._find_from(text, pos, endpos, string)
+
+    def finditer(self, string, pos=0, endpos=None):
+        text = self._prepare(string)
+        if endpos is None:
+            endpos = len(text)
+        if pos < 0:
+            pos = 0
+        if endpos > len(text):
+            endpos = len(text)
+        out = []
+        s = pos
+        while s <= endpos:
+            m = self._find_from(text, s, endpos, string)
+            if m is None:
+                break
+            out.append(m)
+            e = m.end()
+            if e == m.start():
+                s = e + 1
+            else:
+                s = e
+        return iter(out)
+
+    def _match_results(self, string, pos=0, endpos=None):
+        text = self._prepare(string)
+        if endpos is None:
+            endpos = len(text)
+        if pos < 0:
+            pos = 0
+        if endpos > len(text):
+            endpos = len(text)
+        out = []
+        s = pos
+        while s <= endpos:
+            m = self._find_from(text, s, endpos, string)
+            if m is None:
+                break
+            out.append(m)
+            e = m.end()
+            if e == m.start():
+                s = e + 1
+            else:
+                s = e
+        return text, out
+
+    def findall(self, string, pos=0, endpos=None):
+        text, ms = self._match_results(string, pos, endpos)
+        out = []
+        for m in ms:
+            if self.groups == 0:
+                out.append(m.group(0))
+            elif self.groups == 1:
+                v = m.group(1)
+                if v is None:
+                    if self._is_bytes:
+                        v = b""
+                    else:
+                        v = ""
+                out.append(v)
+            else:
+                gs = m.groups()
+                vals = []
+                for g in gs:
+                    if g is None:
+                        if self._is_bytes:
+                            vals.append(b"")
+                        else:
+                            vals.append("")
+                    else:
+                        vals.append(g)
+                out.append(tuple(vals))
+        return out
+
+    def split(self, string, maxsplit=0):
+        text, ms = self._match_results(string)
+        out = []
+        last = 0
+        n = 0
+        for m in ms:
+            if maxsplit > 0 and n >= maxsplit:
+                break
+            s0 = m.start()
+            e0 = m.end()
+            out.append(text[last:s0])
+            if self.groups > 0:
+                gi = 1
+                while gi <= self.groups:
+                    v = m.group(gi)
+                    if v is None:
+                        if self._is_bytes:
+                            v = b""
+                        else:
+                            v = ""
+                    out.append(v)
+                    gi += 1
+            last = e0
+            n += 1
+        out.append(text[last:])
+        if self._is_bytes:
+            res = []
+            for x in out:
+                res.append(_to_bytes_data(x))
+            return res
+        return out
+
+    def sub(self, repl, string, count=0):
+        text, ms = self._match_results(string)
+        out = ""
+        last = 0
+        n = 0
+        for m in ms:
+            if count > 0 and n >= count:
+                break
+            out = out + text[last:m.start()]
+            if isinstance(repl, str) or _is_bytes(repl):
+                rt = repl
+                if self._is_bytes and _is_bytes(rt):
+                    rt = _from_bytes_data(rt)
+                rep = self.expand_sub(m, rt)
+            else:
+                res = repl(m)
+                if self._is_bytes and _is_bytes(res):
+                    rep = _from_bytes_data(res)
+                else:
+                    rep = res
+            out = out + rep
+            last = m.end()
+            n += 1
+        out = out + text[last:]
+        if self._is_bytes:
+            return _to_bytes_data(out)
+        return out
+
+    def expand_sub(self, m, template):
+        return _expand_template(template, m, False)
+
+    def subn(self, repl, string, count=0):
+        text, ms = self._match_results(string)
+        out = ""
+        last = 0
+        n = 0
+        for m in ms:
+            if count > 0 and n >= count:
+                break
+            out = out + text[last:m.start()]
+            if isinstance(repl, str) or _is_bytes(repl):
+                rt = repl
+                if self._is_bytes and _is_bytes(rt):
+                    rt = _from_bytes_data(rt)
+                rep = _expand_template(rt, m, False)
+            else:
+                res = repl(m)
+                if self._is_bytes and _is_bytes(res):
+                    rep = _from_bytes_data(res)
+                else:
+                    rep = res
+            out = out + rep
+            last = m.end()
+            n += 1
+        out = out + text[last:]
+        if self._is_bytes:
+            return (_to_bytes_data(out), n)
+        return (out, n)
+
+    def __repr__(self):
+        return "re.compile(" + repr(self.pattern) + ")"
+
+
+class Scanner:
+    def __init__(self, lexicon, flags=0):
+        self.lexicon = []
+        for item in lexicon:
+            self.lexicon.append((compile(item[0], flags), item[1]))
+    def scan(self, string):
+        result = []
+        pos = 0
+        n = len(string)
+        while pos < n:
+            matched = False
+            for pair in self.lexicon:
+                m = pair[0].match(string, pos)
+                if m is not None:
+                    result.append(pair[1](m))
+                    pos = m.end()
+                    matched = True
+                    break
+            if not matched:
+                break
+        return (result, string[pos:])
+
+
+def _validate_flags(flags):
+    known = 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 | 256
+    if flags < 0 or (flags & (known ^ flags)) != 0:
+        raise ValueError("unknown flag")
+    return flags
+
+
+def compile(pattern, flags=0):
+    if isinstance(pattern, Pattern):
+        if flags != 0:
+            raise ValueError("cannot process flags argument with a compiled pattern")
+        return pattern
+    as_bytes = _is_bytes(pattern)
+    if as_bytes:
+        pat_text = _from_bytes_data(pattern)
+    else:
+        if not isinstance(pattern, str):
+            raise TypeError("first argument must be string or compiled pattern")
+        pat_text = pattern
+    flags = _validate_flags(flags)
+    if not as_bytes and (flags & (ASCII | LOCALE)) == 0:
+        flags = flags | UNICODE
+    key = (pat_text, flags, as_bytes)
+    if key in _cache:
+        return _cache[key]
+    parser = _Parser(pat_text, flags)
+    node = parser.parse()
+    final_flags = parser.flags
+    p = Pattern(pattern, final_flags, node, parser.groups, parser.groupindex, as_bytes, pat_text)
+    _cache[key] = p
+    return p
+
+
+def purge():
+    _cache.clear()
+
+
+def match(pattern, string, flags=0):
+    return compile(pattern, flags).match(string)
+
+
+def fullmatch(pattern, string, flags=0):
+    return compile(pattern, flags).fullmatch(string)
+
+
+def search(pattern, string, flags=0):
+    return compile(pattern, flags).search(string)
+
+
+def findall(pattern, string, flags=0):
+    return compile(pattern, flags).findall(string)
+
+
+def finditer(pattern, string, flags=0):
+    return compile(pattern, flags).finditer(string)
+
+
+def split(pattern, string, maxsplit=0, flags=0):
+    return compile(pattern, flags).split(string, maxsplit)
+
+
+def sub(pattern, repl, string, count=0, flags=0):
+    return compile(pattern, flags).sub(repl, string, count)
+
+
+def subn(pattern, repl, string, count=0, flags=0):
+    return compile(pattern, flags).subn(repl, string, count)
+
+
+def escape(pattern):
+    special = "()[]{}?*+-|^$.&~# " + TAB + NL + CR + VT + FF + BS
+    if _is_bytes(pattern):
+        s = _from_bytes_data(pattern)
+        out = ""
+        for c in s:
+            if c in special:
+                out = out + BS + c
+            else:
+                out = out + c
+        return _to_bytes_data(out)
+    out2 = ""
+    for c in pattern:
+        if c in special:
+            out2 = out2 + BS + c
+        else:
+            out2 = out2 + c
+    return out2
+"""))
+    out.push(("_vfs", false, """
+files = {}
+dirs = {"/": True, "/tmp": True, "/usr": True, "/usr/bin": True, "/var": True, "/var/tmp": True, "/home": True, "/etc": True, "/root": True, "/dev": True}
+cwd = ["/"]
+environ = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/", "LANG": "C.UTF-8", "TMPDIR": "/tmp", "USER": "user"}
+
+def as_path(p):
+    if isinstance(p, bytes) or isinstance(p, bytearray):
+        return p.decode("utf-8")
+    if not isinstance(p, str):
+        return p.__fspath__()
+    return p
+
+def join2(a, b):
+    if a == "" or a.endswith("/"):
+        return a + b
+    return a + "/" + b
+
+def normpath(p):
+    if p == "":
+        return "."
+    is_abs = p.startswith("/")
+    parts = p.split("/")
+    out = []
+    for part in parts:
+        if part == "" or part == ".":
+            continue
+        if part == "..":
+            if len(out) > 0 and out[len(out) - 1] != "..":
+                out.pop()
+            elif not is_abs:
+                out.append("..")
+        else:
+            out.append(part)
+    res = "/".join(out)
+    if is_abs:
+        return "/" + res
+    if res == "":
+        return "."
+    return res
+
+def abspath(p):
+    p = as_path(p)
+    if p.startswith("/"):
+        return normpath(p)
+    return normpath(join2(cwd[0], p))
+
+def parent(p):
+    if p == "/":
+        return "/"
+    idx = p.rfind("/")
+    if idx <= 0:
+        return "/"
+    return p[:idx]
+
+def exists(p):
+    p = abspath(p)
+    return p in files or p in dirs
+
+def isdir(p):
+    p = abspath(p)
+    return p in dirs
+
+def isfile(p):
+    p = abspath(p)
+    return p in files
+
+def to_bytes_list(data):
+    if isinstance(data, str):
+        encoded = data.encode("utf-8")
+        return list(encoded)
+    if isinstance(data, bytes) or isinstance(data, bytearray):
+        return list(data)
+    raise TypeError("a bytes-like object is required")
+
+def from_bytes_list(vals):
+    return bytes(vals)
+
+def read_file(p):
+    p = abspath(p)
+    if p in dirs:
+        raise IsADirectoryError("Is a directory")
+    if p not in files:
+        raise FileNotFoundError("No such file or directory: " + p)
+    return files[p][:]
+
+def write_file(p, vals, append):
+    p = abspath(p)
+    if p in dirs:
+        raise IsADirectoryError("Is a directory")
+    par = parent(p)
+    if par not in dirs:
+        raise FileNotFoundError("No such file or directory: " + par)
+    if p in files:
+        if append:
+            allv = files[p][:]
+            allv.extend(vals)
+            files[p] = allv
+        else:
+            files[p] = vals[:]
+    else:
+        files[p] = vals[:]
+
+def remove_file(p):
+    p = abspath(p)
+    if p in dirs:
+        raise IsADirectoryError("Is a directory")
+    if p not in files:
+        raise FileNotFoundError("No such file or directory: " + p)
+    del files[p]
+
+def mkdir(p):
+    p = abspath(p)
+    if p in dirs or p in files:
+        raise FileExistsError("File exists: " + p)
+    par = parent(p)
+    if par not in dirs:
+        raise FileNotFoundError("No such file or directory: " + par)
+    dirs[p] = True
+
+def rmdir(p):
+    p = abspath(p)
+    if p not in dirs:
+        raise FileNotFoundError("No such file or directory: " + p)
+    if p == "/":
+        raise OSError("Device or resource busy")
+    pref = p + "/"
+    for k in files:
+        if k.startswith(pref):
+            raise OSError("Directory not empty: " + p)
+    for k in dirs:
+        if k != p and k.startswith(pref):
+            raise OSError("Directory not empty: " + p)
+    del dirs[p]
+
+def listdir(p):
+    p = abspath(p)
+    if p not in dirs:
+        if p in files:
+            raise NotADirectoryError("Not a directory: " + p)
+        raise FileNotFoundError("No such file or directory: " + p)
+    pref = p
+    if not pref.endswith("/"):
+        pref = pref + "/"
+    seen = {}
+    out = []
+    for k in files:
+        if k.startswith(pref):
+            rest = k[len(pref):]
+            idx = rest.find("/")
+            name = rest if idx < 0 else rest[:idx]
+            if name != "" and name not in seen:
+                seen[name] = True
+                out.append(name)
+    for k in dirs:
+        if k.startswith(pref) and k != p:
+            rest = k[len(pref):]
+            idx = rest.find("/")
+            name = rest if idx < 0 else rest[:idx]
+            if name != "" and name not in seen:
+                seen[name] = True
+                out.append(name)
+    out.sort()
+    return out
+"""))
+    out.push(("os", false, """
+import _vfs
+import sys
+
+name = "posix"
+linesep = chr(10)
+sep = "/"
+altsep = None
+pathsep = ":"
+curdir = "."
+pardir = ".."
+extsep = "."
+devnull = "/dev/null"
+defpath = "/bin:/usr/bin"
+
+F_OK = 0
+X_OK = 1
+W_OK = 2
+R_OK = 4
+SEEK_SET = 0
+SEEK_CUR = 1
+SEEK_END = 2
+O_RDONLY = 0
+O_WRONLY = 1
+O_RDWR = 2
+O_CREAT = 64
+O_EXCL = 128
+O_TRUNC = 512
+O_APPEND = 1024
+
+environ = _vfs.environ
+
+S_IFMT = 61440
+S_IFDIR = 16384
+S_IFREG = 32768
+
+class stat_result:
+    def __init__(self, mode, size, uid, gid, ino=1, dev=1, nlink=1, atime=0.0, mtime=0.0, ctime=0.0):
+        self.st_mode = mode
+        self.st_ino = ino
+        self.st_dev = dev
+        self.st_nlink = nlink
+        self.st_uid = uid
+        self.st_gid = gid
+        self.st_size = size
+        self.st_atime = atime
+        self.st_mtime = mtime
+        self.st_ctime = ctime
+    def __getitem__(self, i):
+        vals = [self.st_mode, self.st_ino, self.st_dev, self.st_nlink, self.st_uid, self.st_gid, self.st_size, self.st_atime, self.st_mtime, self.st_ctime]
+        return vals[i]
+
+def fspath(path):
+    if isinstance(path, str) or isinstance(path, bytes):
+        return path
+    return path.__fspath__()
+
+def fsencode(filename):
+    filename = fspath(filename)
+    if isinstance(filename, bytes):
+        return filename
+    return filename.encode("utf-8")
+
+def fsdecode(filename):
+    filename = fspath(filename)
+    if isinstance(filename, str):
+        return filename
+    return filename.decode("utf-8")
+
+def getcwd():
+    return _vfs.cwd[0]
+
+def getcwdb():
+    return _vfs.cwd[0].encode("utf-8")
+
+def chdir(path):
+    p = _vfs.abspath(path)
+    if p not in _vfs.dirs:
+        if p in _vfs.files:
+            raise NotADirectoryError("Not a directory: " + p)
+        raise FileNotFoundError("No such file or directory: " + p)
+    _vfs.cwd[0] = p
+
+def _path_ino(p):
+    h = 7
+    for c in p:
+        h = (h * 131 + ord(c)) % 1000003
+    return h + 1
+
+def stat(path, dir_fd=None, follow_symlinks=True):
+    p = _vfs.abspath(path)
+    if p in _vfs.dirs:
+        return stat_result(S_IFDIR | 493, 4096, 0, 0, _path_ino(p), 1, 2)
+    if p in _vfs.files:
+        return stat_result(S_IFREG | 420, len(_vfs.files[p]), 0, 0, _path_ino(p), 1, 1)
+    raise FileNotFoundError("No such file or directory: " + p)
+
+def lstat(path, dir_fd=None):
+    return stat(path)
+
+def access(path, mode, dir_fd=None, effective_ids=False, follow_symlinks=True):
+    p = _vfs.abspath(path)
+    if p in _vfs.files or p in _vfs.dirs:
+        return True
+    return False
+
+def listdir(path="."):
+    return _vfs.listdir(path)
+
+def mkdir(path, mode=493, dir_fd=None):
+    _vfs.mkdir(path)
+
+def makedirs(name, mode=493, exist_ok=False):
+    p = _vfs.abspath(name)
+    if p in _vfs.dirs:
+        if exist_ok:
+            return
+        raise FileExistsError("File exists: " + p)
+    if p in _vfs.files:
+        raise FileExistsError("File exists: " + p)
+    par = _vfs.parent(p)
+    if par != p and par not in _vfs.dirs:
+        makedirs(par, mode, True)
+    _vfs.mkdir(p)
+
+def rmdir(path, dir_fd=None):
+    _vfs.rmdir(path)
+
+def removedirs(name):
+    p = _vfs.abspath(name)
+    _vfs.rmdir(p)
+    par = _vfs.parent(p)
+    while par != "/":
+        try:
+            _vfs.rmdir(par)
+        except OSError:
+            break
+        par = _vfs.parent(par)
+
+def remove(path, dir_fd=None):
+    _vfs.remove_file(path)
+
+def unlink(path, dir_fd=None):
+    _vfs.remove_file(path)
+
+def rename(src, dst, src_dir_fd=None, dst_dir_fd=None):
+    sp = _vfs.abspath(src)
+    dp = _vfs.abspath(dst)
+    if sp in _vfs.files:
+        _vfs.write_file(dp, _vfs.files[sp][:], False)
+        del _vfs.files[sp]
+        return
+    if sp in _vfs.dirs:
+        if dp in _vfs.dirs or dp in _vfs.files:
+            raise OSError("File exists: " + dp)
+        pref = sp + "/"
+        _vfs.dirs[dp] = True
+        del _vfs.dirs[sp]
+        moved = {}
+        for k in _vfs.dirs:
+            if k.startswith(pref):
+                moved[dp + k[len(sp):]] = True
+        for k in _vfs.files:
+            if k.startswith(pref):
+                moved[dp + k[len(sp):]] = _vfs.files[k]
+                del _vfs.files[k]
+        for k in moved:
+            if k in _vfs.files:
+                _vfs.files[k] = moved[k]
+            else:
+                _vfs.dirs[k] = True
+        return
+    raise FileNotFoundError("No such file or directory: " + sp)
+
+def replace(src, dst, src_dir_fd=None, dst_dir_fd=None):
+    rename(src, dst)
+
+def readlink(path, dir_fd=None):
+    raise OSError("Invalid argument: " + str(path))
+
+def getenv(key, default=None):
+    if key in environ:
+        return environ[key]
+    return default
+
+def putenv(key, value):
+    environ[key] = value
+
+def unsetenv(key):
+    if key in environ:
+        del environ[key]
+
+def getpid():
+    return 1
+
+def getppid():
+    return 0
+
+def getuid():
+    return 0
+
+def geteuid():
+    return 0
+
+def getgid():
+    return 0
+
+def getegid():
+    return 0
+
+def getlogin():
+    return "user"
+
+def cpu_count():
+    return 1
+
+def urandom(n):
+    out = []
+    x = 123456789
+    i = 0
+    while i < n:
+        x = (1103515245 * x + 12345) % 2147483648
+        out.append(x % 256)
+        i += 1
+    return bytes(out)
+
+def fspath_exists(path):
+    return _vfs.exists(path)
+
+def scandir(path="."):
+    entries = []
+    for n in listdir(path):
+        entries.append(DirEntry(n, path))
+    return iter(entries)
+
+class DirEntry:
+    def __init__(self, name, path):
+        self.name = name
+        self.path = _vfs.join2(_vfs.abspath(path), name)
+    def is_dir(self, follow_symlinks=True):
+        return self.path in _vfs.dirs
+    def is_file(self, follow_symlinks=True):
+        return self.path in _vfs.files
+    def is_symlink(self):
+        return False
+    def stat(self, follow_symlinks=True):
+        return stat(self.path)
+
+class uname_result:
+    def __init__(self):
+        self.sysname = "Pythonplon"
+        self.nodename = "localhost"
+        self.release = "1.0"
+        self.version = "pythonplon"
+        self.machine = "arm64"
+
+def uname():
+    return uname_result()
+
+def walk(top, topdown=True, onerror=None, followlinks=False):
+    names = []
+    try:
+        names = listdir(top)
+    except OSError:
+        return
+    dirs = []
+    nondirs = []
+    for n in names:
+        full = _vfs.join2(top, n)
+        if _vfs.isdir(full):
+            dirs.append(n)
+        else:
+            nondirs.append(n)
+    if topdown:
+        yield (top, dirs, nondirs)
+    for d in dirs:
+        for x in walk(_vfs.join2(top, d), topdown, onerror, followlinks):
+            yield x
+    if not topdown:
+        yield (top, dirs, nondirs)
+
+import posixpath
+path = posixpath
+"""))
+    out.push(("io", false, """
+import _vfs
+
+NL = chr(10)
+CR = chr(13)
+DEFAULT_BUFFER_SIZE = 8192
+SEEK_SET = 0
+SEEK_CUR = 1
+SEEK_END = 2
+LINESEP = NL
+
+
+class BlockingIOError(OSError):
+    pass
+
+
+class UnsupportedOperation(OSError, ValueError):
+    pass
+
+
+class IOBase:
+    def __init__(self):
+        self._closed = False
+
+    @property
+    def closed(self):
+        return self._closed
+
+    def _check(self):
+        if self._closed:
+            raise ValueError("I/O operation on closed file.")
+
+    def close(self):
+        if not self._closed:
+            self.flush()
+            self._closed = True
+
+    def __enter__(self):
+        self._check()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def __iter__(self):
+        self._check()
+        return self
+
+    def __next__(self):
+        line = self.readline()
+        if line == "" or line == b"":
+            raise StopIteration
+        return line
+
+    def readable(self):
+        return False
+
+    def writable(self):
+        return False
+
+    def seekable(self):
+        return False
+
+    def isatty(self):
+        self._check()
+        return False
+
+    def fileno(self):
+        raise UnsupportedOperation("fileno")
+
+    def flush(self):
+        self._check()
+
+    def seek(self, offset, whence=0):
+        raise UnsupportedOperation("seek")
+
+    def tell(self):
+        raise UnsupportedOperation("tell")
+
+    def truncate(self, size=None):
+        raise UnsupportedOperation("truncate")
+
+    def readline(self, size=-1):
+        return self.read(size)
+
+    def readlines(self, hint=-1):
+        self._check()
+        out = []
+        total = 0
+        while True:
+            if hint is not None and hint > 0 and total >= hint:
+                break
+            line = self.readline()
+            if line == "" or line == b"":
+                break
+            out.append(line)
+            total += len(line)
+        return out
+
+    def writelines(self, lines):
+        self._check()
+        for line in lines:
+            self.write(line)
+
+
+class RawIOBase(IOBase):
+    def read(self, size=-1):
+        self._check()
+        if size is None or size < 0:
+            return self.readall()
+        out = b""
+        while len(out) < size:
+            chunk = self.read1(size - len(out))
+            if chunk is None or len(chunk) == 0:
+                break
+            out = out + chunk
+        return out
+
+    def readall(self):
+        out = b""
+        while True:
+            chunk = self.read1(DEFAULT_BUFFER_SIZE)
+            if chunk is None or len(chunk) == 0:
+                break
+            out = out + chunk
+        return out
+
+    def read1(self, size=-1):
+        return b""
+
+    def readinto(self, b):
+        data = self.read(len(b))
+        i = 0
+        while i < len(data):
+            b[i] = data[i]
+            i += 1
+        return len(data)
+
+    def write(self, b):
+        raise UnsupportedOperation("write")
+
+
+class BufferedIOBase(IOBase):
+    def read1(self, size=-1):
+        return self.read(size)
+
+    def readinto(self, b):
+        data = self.read(len(b))
+        i = 0
+        while i < len(data):
+            b[i] = data[i]
+            i += 1
+        return len(data)
+
+    def write(self, b):
+        raise UnsupportedOperation("write")
+
+
+class TextIOBase(IOBase):
+    @property
+    def encoding(self):
+        return getattr(self, "_encoding", None)
+
+    @property
+    def errors(self):
+        return getattr(self, "_errors", None)
+
+    @property
+    def newlines(self):
+        return getattr(self, "_newlines", None)
+
+    def detach(self):
+        raise UnsupportedOperation("detach")
+
+
+class StringIO(TextIOBase):
+    def __init__(self, initial_value="", newline=NL):
+        IOBase.__init__(self)
+        if initial_value is None:
+            initial_value = ""
+        if not isinstance(initial_value, str):
+            if isinstance(initial_value, bytes) or isinstance(initial_value, bytearray):
+                initial_value = initial_value.decode("utf-8")
+            else:
+                raise TypeError("initial_value must be str or None")
+        self._buf = initial_value
+        self._pos = 0
+        self._newline = newline
+        self._encoding = None
+        self._errors = None
+        self._newlines = None
+
+    def readable(self):
+        self._check()
+        return True
+
+    def writable(self):
+        self._check()
+        return True
+
+    def seekable(self):
+        self._check()
+        return True
+
+    def write(self, s):
+        self._check()
+        if not isinstance(s, str):
+            raise TypeError("string argument expected, got " + type(s).__name__)
+        nl = self._newline
+        if nl is not None and nl != "" and nl != NL:
+            s = s.replace(NL, nl)
+        buf = self._buf
+        pos = self._pos
+        if pos > len(buf):
+            buf = buf + chr(0) * (pos - len(buf))
+        end = pos + len(s)
+        self._buf = buf[:pos] + s + buf[end:]
+        self._pos = pos + len(s)
+        return len(s)
+
+    def writelines(self, lines):
+        self._check()
+        for line in lines:
+            self.write(line)
+
+    def getvalue(self):
+        self._check()
+        return self._buf
+
+    def seek(self, pos, whence=0):
+        self._check()
+        new = 0
+        if whence == 0:
+            new = pos
+        elif whence == 1:
+            new = self._pos + pos
+        elif whence == 2:
+            new = len(self._buf) + pos
+        else:
+            raise ValueError("invalid whence")
+        if new < 0:
+            raise ValueError("negative seek position")
+        self._pos = new
+        if self._newline is None or self._newline == "":
+            pass
+        return new
+
+    def tell(self):
+        self._check()
+        return self._pos
+
+    def read(self, size=-1):
+        self._check()
+        buf = self._buf
+        if size is None or size < 0:
+            size = len(buf) - self._pos
+        if size < 0:
+            size = 0
+        end = self._pos + size
+        if end > len(buf):
+            end = len(buf)
+        out = buf[self._pos:end]
+        self._pos = end
+        return out
+
+    def readline(self, size=-1):
+        self._check()
+        buf = self._buf
+        if self._pos >= len(buf):
+            return ""
+        end = buf.find(NL, self._pos)
+        if end < 0:
+            end = len(buf)
+        else:
+            end = end + 1
+        if size is not None and size >= 0 and end - self._pos > size:
+            end = self._pos + size
+        out = buf[self._pos:end]
+        self._pos = end
+        return out
+
+    def readlines(self, hint=-1):
+        self._check()
+        out = []
+        total = 0
+        while True:
+            if hint is not None and hint > 0 and total >= hint:
+                break
+            line = self.readline()
+            if line == "":
+                break
+            out.append(line)
+            total += len(line)
+        return out
+
+    def truncate(self, size=None):
+        self._check()
+        if size is None:
+            size = self._pos
+        buf = self._buf
+        if size < len(buf):
+            self._buf = buf[:size]
+        elif size > len(buf):
+            self._buf = buf + chr(0) * (size - len(buf))
+        return size
+
+    def flush(self):
+        self._check()
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+
+
+class BytesIO(BufferedIOBase):
+    def __init__(self, initial_bytes=b""):
+        IOBase.__init__(self)
+        if initial_bytes is None:
+            initial_bytes = b""
+        self._buf = _vfs.to_bytes_list(initial_bytes)
+        self._pos = 0
+
+    def readable(self):
+        self._check()
+        return True
+
+    def writable(self):
+        self._check()
+        return True
+
+    def seekable(self):
+        self._check()
+        return True
+
+    def getvalue(self):
+        self._check()
+        return bytes(self._buf)
+
+    def write(self, b):
+        self._check()
+        vals = _vfs.to_bytes_list(b)
+        buf = self._buf
+        pos = self._pos
+        if pos > len(buf):
+            buf = buf + [0] * (pos - len(buf))
+        end = pos + len(vals)
+        self._buf = buf[:pos] + vals + buf[end:]
+        self._pos = pos + len(vals)
+        return len(vals)
+
+    def read(self, size=-1):
+        self._check()
+        buf = self._buf
+        if size is None or size < 0:
+            size = len(buf) - self._pos
+        if size < 0:
+            size = 0
+        end = self._pos + size
+        if end > len(buf):
+            end = len(buf)
+        out = bytes(buf[self._pos:end])
+        self._pos = end
+        return out
+
+    def read1(self, size=-1):
+        return self.read(size)
+
+    def readline(self, size=-1):
+        self._check()
+        buf = self._buf
+        if self._pos >= len(buf):
+            return b""
+        end = self._pos
+        while end < len(buf) and buf[end] != 10:
+            end += 1
+        if end < len(buf) and buf[end] == 10:
+            end += 1
+        if size is not None and size >= 0 and end - self._pos > size:
+            end = self._pos + size
+        out = bytes(buf[self._pos:end])
+        self._pos = end
+        return out
+
+    def seek(self, pos, whence=0):
+        self._check()
+        new = 0
+        if whence == 0:
+            new = pos
+        elif whence == 1:
+            new = self._pos + pos
+        elif whence == 2:
+            new = len(self._buf) + pos
+        else:
+            raise ValueError("invalid whence")
+        if new < 0:
+            raise ValueError("negative seek position")
+        self._pos = new
+        return new
+
+    def tell(self):
+        self._check()
+        return self._pos
+
+    def truncate(self, size=None):
+        self._check()
+        if size is None:
+            size = self._pos
+        buf = self._buf
+        if size < len(buf):
+            self._buf = buf[:size]
+        elif size > len(buf):
+            self._buf = buf + [0] * (size - len(buf))
+        return size
+
+    def flush(self):
+        self._check()
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+
+
+class FileIO(RawIOBase):
+    def __init__(self, file, mode="r", closefd=True, opener=None):
+        IOBase.__init__(self)
+        if not isinstance(file, str):
+            if isinstance(file, bytes) or isinstance(file, bytearray):
+                file = file.decode("utf-8")
+            else:
+                file = _vfs.as_path(file)
+        self.name = file
+        self.mode = mode
+        self.closefd = closefd
+        self._path = _vfs.abspath(file)
+        self._pos = 0
+        if "b" in mode:
+            pass
+        bad = False
+        for c in mode:
+            if c not in "rwaxbt+":
+                bad = True
+        if bad:
+            raise ValueError("invalid mode: " + mode)
+        append = "a" in mode
+        reading = ("r" in mode) or ("+" in mode)
+        writing = ("w" in mode) or ("a" in mode) or ("x" in mode) or ("+" in mode)
+        if "r" not in mode and "w" not in mode and "a" not in mode and "x" not in mode:
+            reading = True
+        self._readable = reading
+        self._writable = writing
+        self._append = append
+        p = self._path
+        if "x" in mode and (p in _vfs.files or p in _vfs.dirs):
+            raise FileExistsError("File exists: " + p)
+        if "w" in mode:
+            _vfs.write_file(p, [], False)
+        elif "x" in mode:
+            _vfs.write_file(p, [], False)
+        elif "a" in mode:
+            if p not in _vfs.files:
+                _vfs.write_file(p, [], False)
+            self._pos = len(_vfs.files[p])
+        else:
+            if p in _vfs.dirs:
+                raise IsADirectoryError("Is a directory: " + p)
+            if p not in _vfs.files:
+                raise FileNotFoundError("No such file or directory: " + p)
+
+    def readable(self):
+        self._check()
+        return self._readable
+
+    def writable(self):
+        self._check()
+        return self._writable
+
+    def seekable(self):
+        self._check()
+        return True
+
+    def read(self, size=-1):
+        self._check()
+        if not self._readable:
+            raise UnsupportedOperation("File not open for reading")
+        vals = _vfs.files[self._path]
+        if size is None or size < 0:
+            size = len(vals) - self._pos
+        if size < 0:
+            size = 0
+        end = self._pos + size
+        if end > len(vals):
+            end = len(vals)
+        out = bytes(vals[self._pos:end])
+        self._pos = end
+        return out
+
+    def readall(self):
+        return self.read(-1)
+
+    def read1(self, size=-1):
+        return self.read(size)
+
+    def write(self, b):
+        self._check()
+        if not self._writable:
+            raise UnsupportedOperation("File not open for writing")
+        vals = _vfs.to_bytes_list(b)
+        p = self._path
+        if p not in _vfs.files:
+            _vfs.write_file(p, [], False)
+        if self._append:
+            self._pos = len(_vfs.files[p])
+        buf = _vfs.files[p]
+        pos = self._pos
+        if pos > len(buf):
+            buf = buf + [0] * (pos - len(buf))
+        end = pos + len(vals)
+        _vfs.files[p] = buf[:pos] + vals + buf[end:]
+        self._pos = pos + len(vals)
+        return len(vals)
+
+    def seek(self, pos, whence=0):
+        self._check()
+        if whence == 0:
+            new = pos
+        elif whence == 1:
+            new = self._pos + pos
+        elif whence == 2:
+            new = len(_vfs.files.get(self._path, [])) + pos
+        else:
+            raise ValueError("invalid whence")
+        if new < 0:
+            raise ValueError("negative seek position")
+        self._pos = new
+        return new
+
+    def tell(self):
+        self._check()
+        return self._pos
+
+    def truncate(self, size=None):
+        self._check()
+        if not self._writable:
+            raise UnsupportedOperation("File not open for writing")
+        if size is None:
+            size = self._pos
+        buf = _vfs.files.get(self._path, [])
+        if size < len(buf):
+            _vfs.files[self._path] = buf[:size]
+        elif size > len(buf):
+            _vfs.files[self._path] = buf + [0] * (size - len(buf))
+        return size
+
+    def flush(self):
+        self._check()
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+            if self.closefd:
+                pass
+
+    def fileno(self):
+        self._check()
+        return 3
+
+
+class _BufferedBase(BufferedIOBase):
+    def __init__(self, raw, buffer_size=DEFAULT_BUFFER_SIZE):
+        IOBase.__init__(self)
+        self.raw = raw
+        self._buffer_size = buffer_size
+
+    @property
+    def name(self):
+        if hasattr(self.raw, "name"):
+            return self.raw.name
+        return None
+
+    @property
+    def mode(self):
+        if hasattr(self.raw, "mode"):
+            return self.raw.mode
+        return None
+
+    def readable(self):
+        self._check()
+        return self.raw.readable()
+
+    def writable(self):
+        self._check()
+        return self.raw.writable()
+
+    def seekable(self):
+        self._check()
+        return self.raw.seekable()
+
+    def read(self, size=-1):
+        self._check()
+        return self.raw.read(size)
+
+    def read1(self, size=-1):
+        return self.read(size)
+
+    def write(self, b):
+        self._check()
+        return self.raw.write(b)
+
+    def seek(self, pos, whence=0):
+        self._check()
+        return self.raw.seek(pos, whence)
+
+    def tell(self):
+        self._check()
+        return self.raw.tell()
+
+    def truncate(self, size=None):
+        self._check()
+        return self.raw.truncate(size)
+
+    def flush(self):
+        self._check()
+        self.raw.flush()
+
+    def peek(self, n=0):
+        self._check()
+        p = self.raw.tell()
+        data = self.raw.read(n if n > 0 else self._buffer_size)
+        self.raw.seek(p)
+        return data
+
+    def fileno(self):
+        self._check()
+        return self.raw.fileno()
+
+    def close(self):
+        if not self._closed:
+            self.flush()
+            self._closed = True
+            self.raw.close()
+
+
+class BufferedReader(_BufferedBase):
+    pass
+
+
+class BufferedWriter(_BufferedBase):
+    pass
+
+
+class BufferedRandom(_BufferedBase):
+    pass
+
+
+class BufferedRWPair(BufferedIOBase):
+    def __init__(self, reader, writer, buffer_size=DEFAULT_BUFFER_SIZE):
+        IOBase.__init__(self)
+        self.reader = reader
+        self.writer = writer
+        self._buffer_size = buffer_size
+
+    def readable(self):
+        self._check()
+        return True
+
+    def writable(self):
+        self._check()
+        return True
+
+    def seekable(self):
+        return False
+
+    def read(self, size=-1):
+        self._check()
+        return self.reader.read(size)
+
+    def write(self, b):
+        self._check()
+        return self.writer.write(b)
+
+    def flush(self):
+        self._check()
+        self.writer.flush()
+
+    def close(self):
+        if not self._closed:
+            self.writer.close()
+            self.reader.close()
+            self._closed = True
+
+
+class TextIOWrapper(TextIOBase):
+    def __init__(self, buffer, encoding=None, errors=None, newline=None, line_buffering=False, write_through=False):
+        IOBase.__init__(self)
+        self.buffer = buffer
+        self._encoding = encoding if encoding is not None else "utf-8"
+        self._errors = errors if errors is not None else "strict"
+        self._newline = newline
+        self._line_buffering = line_buffering
+        self._write_through = write_through
+        self._pending = ""
+        self._newlines = None
+
+    def readable(self):
+        self._check()
+        return self.buffer.readable()
+
+    def writable(self):
+        self._check()
+        return self.buffer.writable()
+
+    def seekable(self):
+        self._check()
+        return self.buffer.seekable()
+
+    def _load_pending(self):
+        if len(self._pending) == 0:
+            data = self.buffer.read()
+            if isinstance(data, str):
+                text = data
+            else:
+                text = bytes(data).decode(self._encoding)
+            if self._newline is None:
+                text = text.replace(CR + NL, NL)
+                text = text.replace(CR, NL)
+            elif self._newline == "":
+                pass
+            self._pending = text
+        return self._pending
+
+    def read(self, size=-1):
+        self._check()
+        text = self._load_pending()
+        if size is None or size < 0:
+            out = text
+            self._pending = ""
+        else:
+            out = text[:size]
+            self._pending = text[size:]
+        if len(out) > 0:
+            self._newlines = NL
+        return out
+
+    def readline(self, size=-1):
+        self._check()
+        text = self._load_pending()
+        if len(text) == 0:
+            return ""
+        idx = text.find(NL)
+        if idx < 0:
+            end = len(text)
+        else:
+            end = idx + 1
+        if size is not None and size >= 0 and end > size:
+            end = size
+        out = text[:end]
+        self._pending = text[end:]
+        return out
+
+    def write(self, s):
+        self._check()
+        if not isinstance(s, str):
+            raise TypeError("write() argument must be str, not " + type(s).__name__)
+        nl = self._newline
+        if nl is None:
+            nl = LINESEP
+        if nl != "" and nl != NL:
+            s = s.replace(NL, nl)
+        data = s.encode(self._encoding)
+        self.buffer.write(data)
+        if self._line_buffering and NL in s:
+            self.flush()
+        elif self._write_through:
+            self.flush()
+        return len(s)
+
+    def flush(self):
+        self._check()
+        self.buffer.flush()
+
+    def seek(self, offset, whence=0):
+        self._check()
+        self._pending = ""
+        return self.buffer.seek(offset, whence)
+
+    def tell(self):
+        self._check()
+        val = self.buffer.tell()
+        if len(self._pending) > 0:
+            val = val - len(self._pending.encode(self._encoding))
+        return val
+
+    def detach(self):
+        self._check()
+        b = self.buffer
+        self.buffer = None
+        self._closed = True
+        return b
+
+    def close(self):
+        if not self._closed:
+            self.flush()
+            self._closed = True
+            if self.buffer is not None:
+                self.buffer.close()
+
+    def fileno(self):
+        self._check()
+        return self.buffer.fileno()
+
+    @property
+    def line_buffering(self):
+        return self._line_buffering
+
+    @property
+    def write_through(self):
+        return self._write_through
+
+
+class IncrementalNewlineDecoder:
+    def __init__(self, decoder, translate, errors="strict"):
+        self.decoder = decoder
+        self.translate = translate
+        self.errors = errors
+    def decode(self, input, final=False):
+        if input is None:
+            return input
+        if isinstance(input, str):
+            text = input
+        else:
+            text = bytes(input).decode("utf-8")
+        if self.translate:
+            text = text.replace(CR + NL, NL)
+            text = text.replace(CR, NL)
+        return text
+    def getstate(self):
+        return (b"", 0)
+    def setstate(self, state):
+        pass
+
+
+def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None):
+    if not isinstance(mode, str):
+        raise TypeError("open() argument 'mode' must be str")
+    if mode == "":
+        raise ValueError("invalid mode: ''")
+    binary = "b" in mode
+    if "t" in mode and binary:
+        raise ValueError("can't have text and binary mode at once")
+    for c in mode:
+        if c not in "rwxabt+":
+            raise ValueError("invalid mode: " + mode)
+    if "b" in mode:
+        if encoding is not None or errors is not None or newline is not None:
+            raise ValueError("binary mode doesn't take an encoding, errors or newline argument")
+    raw = FileIO(file, mode, closefd, opener)
+    if binary:
+        if buffering == 0:
+            return raw
+        if "+" in mode:
+            return BufferedRandom(raw)
+        if "w" in mode or "a" in mode or "x" in mode:
+            return BufferedWriter(raw)
+        return BufferedReader(raw)
+    if "+" in mode:
+        buf = BufferedRandom(raw)
+    elif "w" in mode or "a" in mode or "x" in mode:
+        buf = BufferedWriter(raw)
+    else:
+        buf = BufferedReader(raw)
+    return TextIOWrapper(buf, encoding=encoding, errors=errors, newline=newline)
+
+
+def open_code(path):
+    return open(path, "rb")
+"""))
+    out.push(("os.path", false, """
+from posixpath import *
+from posixpath import __all__ as __all__
+"""))
+    out.push(("codecs", false, """
+BOM_UTF8 = bytes([239, 187, 191])
+BOM_UTF16_LE = bytes([255, 254])
+BOM_UTF16_BE = bytes([254, 255])
+BOM_UTF32_LE = bytes([255, 254, 0, 0])
+BOM_UTF32_BE = bytes([0, 0, 254, 255])
+BOM_LE = BOM_UTF16_LE
+BOM_BE = BOM_UTF16_BE
+BOM = BOM_UTF16_BE
+BOM_UTF16 = BOM_UTF16_BE
+BOM_UTF32 = BOM_UTF32_BE
+
+class CodecInfo:
+    def __init__(self, name):
+        self.name = name
+        self._is_text_encoding = True
+    def encode(self, input, errors="strict"):
+        return (input.encode(self.name), len(input))
+    def decode(self, input, errors="strict"):
+        t = bytes(input).decode(self.name)
+        return (t, len(input))
+
+def lookup(encoding):
+    return CodecInfo(encoding)
+
+def encode(obj, encoding="utf-8", errors="strict"):
+    if isinstance(obj, str):
+        return obj.encode(encoding)
+    if isinstance(obj, bytes) or isinstance(obj, bytearray):
+        return obj
+    if isinstance(obj, memoryview):
+        return obj
+    try:
+        return obj.encode(encoding)
+    except Exception:
+        pass
+    return obj
+
+def decode(obj, encoding="utf-8", errors="strict"):
+    if isinstance(obj, str):
+        return obj
+    return bytes(obj).decode(encoding)
+
+def register(search_function):
+    pass
+
+def unregister(search_function):
+    pass
+
+def getencoder(encoding):
+    codec = lookup(encoding)
+    return codec.encode
+
+def getdecoder(encoding):
+    codec = lookup(encoding)
+    return codec.decode
+
+def lookup_error(name):
+    if name not in ("strict", "ignore", "replace"):
+        raise LookupError("unknown error handler name " + str(name))
+    return None
+
+def strict_errors(exc):
+    raise exc
+
+def ignore_errors(exc):
+    return ("", exc.end)
+
+def replace_errors(exc):
+    return ("?", exc.end)
+
+def register_error(name, handler):
+    pass
+
+def unregister_error(name):
+    pass
+"""))
+    out.push(("posixpath", false, """
+import _vfs
+
+curdir = "."
+pardir = ".."
+extsep = "."
+sep = "/"
+pathsep = ":"
+defpath = "/bin:/usr/bin"
+altsep = None
+devnull = "/dev/null"
+supports_unicode_filenames = True
+
+__all__ = ["normcase", "isabs", "join", "splitdrive", "split", "splitext",
+           "basename", "dirname", "commonprefix", "getsize", "getmtime",
+           "getatime", "getctime", "islink", "exists", "lexists", "isdir",
+           "isfile", "ismount", "expanduser", "expandvars", "normpath",
+           "abspath", "samefile", "sameopenfile", "samestat", "curdir",
+           "pardir", "sep", "pathsep", "defpath", "altsep", "extsep",
+           "devnull", "realpath", "supports_unicode_filenames", "relpath",
+           "commonpath"]
+
+def normcase(s):
+    return s
+
+def isabs(s):
+    return s.startswith("/")
+
+def join(a, *p):
+    path = a
+    for b in p:
+        if b.startswith("/"):
+            path = b
+        elif path == "" or path.endswith("/"):
+            path = path + b
+        else:
+            path = path + "/" + b
+    return path
+
+def splitdrive(p):
+    return p[:0], p
+
+def split(p):
+    i = p.rfind("/") + 1
+    head = p[:i]
+    tail = p[i:]
+    if len(head) > 0 and head != "/" * len(head):
+        head = head.rstrip("/")
+    return head, tail
+
+def dirname(p):
+    return split(p)[0]
+
+def basename(p):
+    return split(p)[1]
+
+def splitext(p):
+    sepIndex = p.rfind("/")
+    dotIndex = p.rfind(".")
+    if dotIndex > sepIndex:
+        filenameIndex = sepIndex + 1
+        while filenameIndex < dotIndex:
+            if p[filenameIndex] != ".":
+                return p[:dotIndex], p[dotIndex:]
+            filenameIndex += 1
+    return p, p[:0]
+
+def commonprefix(m):
+    if len(m) == 0:
+        return ""
+    s1 = min(m)
+    s2 = max(m)
+    for i in range(len(s1)):
+        if i >= len(s2) or s1[i] != s2[i]:
+            return s1[:i]
+    return s1
+
+def commonpath(paths):
+    plist = list(paths)
+    if len(plist) == 0:
+        raise ValueError("commonpath() arg is an empty sequence")
+    normed = []
+    for p in plist:
+        normed.append(normpath(p))
+    p0 = normed[0]
+    if p0.startswith("/"):
+        start_abs = True
+    else:
+        start_abs = False
+    for p in normed:
+        if p.startswith("/") != start_abs:
+            raise ValueError("Can't mix absolute and relative paths")
+    paths_list = []
+    for p in normed:
+        p1 = p.split("/")
+        if p.startswith("/"):
+            p1 = p1[1:]
+        paths_list.append(p1)
+    common = paths_list[0]
+    for p1 in paths_list[1:]:
+        n = min(len(common), len(p1))
+        i = 0
+        while i < n and common[i] == p1[i]:
+            i += 1
+        common = common[:i]
+    if start_abs:
+        return "/" + "/".join(common)
+    if len(common) == 0:
+        return "."
+    return "/".join(common)
+
+def normpath(path):
+    if path == "":
+        return "."
+    initial_slashes = path.startswith("/")
+    if initial_slashes and path.startswith("//") and not path.startswith("///"):
+        initial_slashes = 2
+    comps = path.split("/")
+    new_comps = []
+    for comp in comps:
+        if comp == "" or comp == ".":
+            continue
+        if comp != ".." or (not initial_slashes and len(new_comps) == 0) or (len(new_comps) > 0 and new_comps[len(new_comps) - 1] == ".."):
+            new_comps.append(comp)
+        elif len(new_comps) > 0:
+            new_comps.pop()
+    out = "/".join(new_comps)
+    if initial_slashes:
+        out = "/" * initial_slashes + out
+    if out == "":
+        return "."
+    return out
+
+def abspath(path):
+    if not isabs(path):
+        path = join(_vfs.cwd[0], path)
+    return normpath(path)
+
+def realpath(path, strict=False):
+    p = normpath(abspath(path))
+    if strict and not exists(p):
+        raise FileNotFoundError("No such file or directory: " + p)
+    return p
+
+def exists(path):
+    p = _vfs.abspath(path)
+    return p in _vfs.files or p in _vfs.dirs
+
+def lexists(path):
+    return exists(path)
+
+def isfile(path):
+    p = _vfs.abspath(path)
+    return p in _vfs.files
+
+def isdir(path):
+    p = _vfs.abspath(path)
+    return p in _vfs.dirs
+
+def islink(path):
+    return False
+
+def ismount(path):
+    return isabs(path) and normpath(path) == "/"
+
+def getsize(path):
+    p = _vfs.abspath(path)
+    if p in _vfs.files:
+        return len(_vfs.files[p])
+    if p in _vfs.dirs:
+        return 4096
+    raise FileNotFoundError("No such file or directory: " + p)
+
+def getmtime(path):
+    if not exists(path):
+        raise FileNotFoundError("No such file or directory: " + str(path))
+    return 0.0
+
+def getatime(path):
+    return getmtime(path)
+
+def getctime(path):
+    return getmtime(path)
+
+def samefile(f1, f2):
+    p1 = _vfs.abspath(f1)
+    p2 = _vfs.abspath(f2)
+    return p1 == p2 and (p1 in _vfs.files or p1 in _vfs.dirs)
+
+def sameopenfile(fp1, fp2):
+    return fp1 == fp2
+
+def samestat(s1, s2):
+    return s1.st_ino == s2.st_ino and s1.st_dev == s2.st_dev
+
+def expanduser(path):
+    if not path.startswith("~"):
+        return path
+    i = path.find("/", 1)
+    if i < 0:
+        i = len(path)
+    if i == 1:
+        if "HOME" not in _vfs.environ:
+            return path
+        userhome = _vfs.environ["HOME"]
+    else:
+        return path
+    userhome = userhome.rstrip("/")
+    res = userhome + path[i:]
+    if res == "":
+        return "/"
+    return res
+
+def expandvars(path):
+    out = ""
+    i = 0
+    n = len(path)
+    while i < n:
+        c = path[i]
+        if c != "$":
+            out = out + c
+            i += 1
+            continue
+        j = i + 1
+        if j < n and path[j] == "{":
+            k = path.find("}", j + 1)
+            if k < 0:
+                out = out + path[i:]
+                break
+            name = path[j + 1:k]
+            if name in _vfs.environ:
+                out = out + _vfs.environ[name]
+            else:
+                out = out + path[i:k + 1]
+            i = k + 1
+            continue
+        start = j
+        while j < n and (path[j].isalnum() or path[j] == "_"):
+            j += 1
+        if j == start:
+            out = out + "$"
+            i += 1
+            continue
+        name = path[start:j]
+        if name in _vfs.environ:
+            out = out + _vfs.environ[name]
+        else:
+            out = out + path[i:j]
+        i = j
+    return out
+
+def relpath(path, start="."):
+    if path == "":
+        raise ValueError("no path specified")
+    start_abs = abspath(start)
+    path_abs = abspath(path)
+    start_list = []
+    for x in start_abs.split("/"):
+        if x != "":
+            start_list.append(x)
+    path_list = []
+    for x in path_abs.split("/"):
+        if x != "":
+            path_list.append(x)
+    i = 0
+    while i < len(start_list) and i < len(path_list) and start_list[i] == path_list[i]:
+        i += 1
+    rel_list = []
+    k = i
+    while k < len(start_list):
+        rel_list.append("..")
+        k += 1
+    k = i
+    while k < len(path_list):
+        rel_list.append(path_list[k])
+        k += 1
+    if len(rel_list) == 0:
+        return curdir
+    return "/".join(rel_list)
 """))
     out
 }
