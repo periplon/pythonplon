@@ -346,7 +346,8 @@ fn instance_repr(prog: Program, mut vm: Vm, v: Value) -> str needs {std.sys.Fs, 
 
 pub fn get_exc_args(vm: Vm, inst: Value) -> Vec<Value> {
     if inst is .Instance(id) {
-        for pair in vm.instances[id.to_u64()].attrs {
+        let _iattrs_1 = inst_attr_all(vm, id)
+for pair in _iattrs_1 {
             if sym_name(vm, pair.0) == "args" && pair.1 is .Tuple(tid) {
                 return vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
             }

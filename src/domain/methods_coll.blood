@@ -281,7 +281,7 @@ pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value
         let nm = match args[1] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "attribute name must be string") }
         let sym = vm_intern(mut vm, nm)
         if args[0] is .Instance(iid) {
-            vars_set_pub(mut vm.instances[iid.to_u64()].attrs, sym, args[2])
+            inst_attr_set(mut vm, iid, sym, args[2])
         } else {
             set_attr(prog, mut vm, args[0], sym, args[2])?
         }

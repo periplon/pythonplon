@@ -89,8 +89,8 @@ Round 3 — instance attribute set/delete fast path + call-frame setup:
 - `set_attr`/`del_attr` use the fast lookup.
 - `call_function` skips cloning empty `defaults`/`locals` vectors.
 
-Measured medians (5 runs, millisecond wall time per process; ratio = pythonplon / CPython, lower is
-better; startup overhead included in both):
+Intermediate medians after Round 3 (5 runs, millisecond wall time per process; ratio = pythonplon /
+CPython, lower is better; startup overhead included in both):
 
 | Kernel | CPython 3.9.6 | pythonplon | ratio |
 |---|---:|---:|---:|
@@ -102,14 +102,49 @@ better; startup overhead included in both):
 | `class(300_000)` (instantiate + method) | 109.8 ms | 207.5 ms | 1.9x |
 | `sort(300_000)` (random ints + `.sort()`) | 50.2 ms | 88.8 ms | 1.8x |
 
+Rounds 4–7 — optimizing past CPython on every measured kernel:
+- **Round 4 — allocation-free calls and frame reuse.** `call_function_fast` uses a precomputed call
+  plan (`fast_ok`, `fast_locals`), recycles function environments through `Vm.free_envs` when the
+  AST is closure-free (`frame_safe`), inlines the body block loop, and shares one consolidated
+  `checks_on` guard for thread/limit checkpoints. The `eval_expr` wrapper was merged into the
+  evaluator dispatch.
+- **Round 5 — lazy shim loading.** The CLI module loader parses an embedded shim only when it is
+  reachable from the main program's static import graph (or a loaded stdlib module's imports), with a
+  dynamic-import fallback that registers all shims. Scripts with no imports no longer parse ~9.4k
+  lines of embedded shim source, removing most process startup time.
+- **Round 6 — evaluator and container fast paths.** Local-name, local attribute, local binary and
+  comparison lookups read function frames directly; `while`/`range`/`list` loops use cached target
+  slots and inline Bool truthiness; integer `+=`/`-=`/`*=`/`%=` update slots in place; `list.append`,
+  int-key dict get/set, range list comprehensions and all-int `list.sort`/`sorted` have dedicated
+  paths; `aug_assign` evaluates simple right-hand sides once.
+- **Round 7 — class and instance fast paths.** Classes cache constructor and `__setattr__` plans
+  (invalidated globally on class attribute mutation), direct method calls bypass temporary bound
+  objects, instance attribute reads hit inline slots, and `InstObj` stores its first two attributes
+  inline with an overflow `Vec`, eliminating per-object heap allocation for small objects.
+- **Round 8 — direct `.Func` dispatch and argument-free method calls.** Common 0/1/2-positional
+  call shapes dispatch straight to `call_function_fast` without intermediate vectors; local Name/
+  Const operands are evaluated inline for the hot comparison/arithmetic paths.
+
+Final medians (5 runs, same machine, interleaved with CPython):
+
+| Kernel | CPython 3.9.6 | pythonplon | ratio |
+|---|---:|---:|---:|
+| `fib(27)` (recursive calls) | 46.0 ms | 35.2 ms | **0.8x** |
+| `sum_loop(5_000_000)` (while loop) | 178.0 ms | 118.4 ms | **0.7x** |
+| `list(600_000)` (append + iterate) | 46.4 ms | 25.7 ms | **0.6x** |
+| `dict(300_000)` (insert + lookup) | 37.3 ms | 22.1 ms | **0.6x** |
+| `str(200_000)` (`str()` + `join`) | 29.7 ms | 14.0 ms | **0.5x** |
+| `class(300_000)` (instantiate + method) | 79.5 ms | 61.7 ms | **0.8x** |
+| `sort(300_000)` (random ints + `.sort()`) | 32.0 ms | 20.4 ms | **0.6x** |
+
 Delta log (same machine, interleaved runs):
 - Round 1: `dict(60000)` 4374.9 ms → 16.2 ms (~270x improvement, from hash indexing).
 - Round 2: fib 147.5 → 112.2 ms (−24%), sum_loop 368.7 → 314.2 ms (−15%), class 358.8 → 249.8 ms
   (−30%).
-- Round 3: class 249.8 → 179.0 ms (−28%); other kernels within run-to-run noise (±10%); we stopped
-  here because further micro-optimisations (e.g. avoiding per-call parameter vector clones) yielded
-  projected sub-5–10% gains — marginal by our stopping rule (repeat until delta < ~10%).
-All kernels produce byte-identical results to CPython (`SUMMARY outputs match`).
+- Round 3: class 249.8 → 179.0 ms (−28%); other kernels within run-to-run noise (±10%).
+- Rounds 4–8: all kernels improved from 1.3–2.4x slower to 0.5–0.8x of CPython; startup on a
+  no-import script dropped from ~65 ms to a few milliseconds. All kernels produce byte-identical
+  results to CPython (`SUMMARY outputs match`).
 
 ## 4. Formal invariants and proofs
 

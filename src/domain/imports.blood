@@ -91,3 +91,18 @@ pub fn register_shim_modules(mut prog: Program) {
         }
     }
 }
+
+pub fn find_shim_module(name: str) -> Option<(bool, str)> {
+    let shims = pythonplon.domain.shim_sources()
+    for sh in shims {
+        if sh.0 == name { return .Some((sh.1, sh.2.clone())) }
+    }
+    .None
+}
+
+pub fn shim_has_dynamic(src: str) -> bool {
+    if src.contains("__import__") { return true }
+    if src.contains("importlib") { return true }
+    if src.contains("import_module") { return true }
+    false
+}

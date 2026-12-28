@@ -293,9 +293,7 @@ pub fn do_import_builtin(prog: Program, mut vm: Vm, name: str, fromlist: Vec<str
 }
 
 pub fn new_instance_attrs_pub(mut vm: Vm, class: u32, move attrs: Vec<(u32, Value)>) -> Value {
-    let id = vm.instances.len().to_u32()
-    vm.instances.push(InstObj { class, attrs })
-    .Instance(id)
+    push_instance_attrs(mut vm, class, move attrs)
 }
 
 fn build_builtins_module(prog: Program, mut vm: Vm) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {

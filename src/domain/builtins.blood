@@ -551,6 +551,30 @@ fn builtin_sorted(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
 pub fn sort_values(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     let pairs: Vec<(Value, Value)> = Vec.new()
     let use_key = key_v is .Some(kv) && !(kv is .None)
+    if !use_key {
+        let mut_all_int = true
+        for x in items {
+            if !(x is .Int(_)) { mut_all_int = false }
+        }
+        if mut_all_int {
+            let nums: Vec<i64> = Vec.with_capacity(items.len())
+            for x in items {
+                if x is .Int(n) { nums.push(n) }
+            }
+            nums.sort()
+            let out: Vec<Value> = Vec.with_capacity(nums.len())
+            if reverse {
+                let ri = nums.len()
+                while ri > 0 {
+                    ri -= 1
+                    out.push(.Int(nums[ri]))
+                }
+            } else {
+                for n in nums { out.push(.Int(n)) }
+            }
+            return new_list(mut vm, move out)
+        }
+    }
     for x in items {
         let k: Value = if key_v is .Some(kv) && !(kv is .None) {
             call_value(prog, mut vm, kv, [x], Vec.new())?
@@ -802,7 +826,7 @@ fn builtin_type_new(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     for pair in attrs.clone() {
         if pair.1 is .Func(fid) { vm.funcs[fid.to_u64()].owner_class = cid }
     }
-    vm.classes.push(ClassObj { name: nm, bases: bases.clone(), attrs: attrs.clone(), builtin: false, doc: mut_doc, metaclass: meta_cid })
+    vm.classes.push(ClassObj { name: nm, bases: bases.clone(), attrs: attrs.clone(), builtin: false, doc: mut_doc, metaclass: meta_cid, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false })
     // __set_name__ hooks
     for pair in attrs {
         if pair.1 is .Instance(did) {
@@ -869,7 +893,7 @@ fn builtin_type(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, V
             }
         }
         let cid = vm.classes.len().to_u32()
-        vm.classes.push(ClassObj { name: nm, bases, attrs, builtin: false, doc: Option.None, metaclass: CLS_TYPE })
+        vm.classes.push(ClassObj { name: nm, bases, attrs, builtin: false, doc: Option.None, metaclass: CLS_TYPE, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false })
         return .Class(cid)
     }
     fail make_err(CLS_TYPE_ERROR, "type() takes 1 or 3 arguments")
@@ -1268,7 +1292,8 @@ fn builtin_dir(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
             names.push(new_str(mut vm, sym_name(vm, pair.0)))
         }
     } else if args[0] is .Instance(id) {
-        for pair in vm.instances[id.to_u64()].attrs {
+        let _iattrs_1 = inst_attr_all(vm, id)
+for pair in _iattrs_1 {
             names.push(new_str(mut vm, sym_name(vm, pair.0)))
         }
         let icls = vm.instances[id.to_u64()].class
@@ -1321,7 +1346,7 @@ fn builtin_vars(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, V
                 dict_set(prog, mut vm, did, k, pair.1)?
             }
         } else if args[0] is .Instance(id) {
-            let attrs = vm.instances[id.to_u64()].attrs.clone()
+            let attrs = inst_attr_all(vm, id)
             for pair in attrs {
                 let k = new_str(mut vm, sym_name(vm, pair.0))
                 dict_set(prog, mut vm, did, k, pair.1)?
@@ -1722,7 +1747,7 @@ fn builtin_sys_exc_info(mut vm: Vm) -> Value {
     cattrs.push((cf, .Int(1)))
     let cinst = new_instance(mut vm, CLS_CODE)
     if cinst is .Instance(cid0) {
-        for pair in cattrs { vars_set_pub(mut vm.instances[cid0.to_u64()].attrs, pair.0, pair.1) }
+        for pair in cattrs { inst_attr_set(mut vm, cid0, pair.0, pair.1) }
     }
     let sfc = vm_intern(mut vm, "f_code")
     f_attrs.push((sfc, cinst))
@@ -1942,7 +1967,7 @@ fn builtin_sys_getframe(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec
     let cinst = new_instance(mut vm, CLS_CODE)
     if cinst is .Instance(cid) {
         for pair in cattrs {
-            vars_set_pub(mut vm.instances[cid.to_u64()].attrs, pair.0, pair.1)
+            inst_attr_set(mut vm, cid, pair.0, pair.1)
         }
     }
     let gdict = new_dict_empty(mut vm)
@@ -1969,7 +1994,7 @@ fn builtin_sys_getframe(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec
     let inst = new_instance(mut vm, CLS_FRAME)
     if inst is .Instance(iid) {
         for pair in attrs {
-            vars_set_pub(mut vm.instances[iid.to_u64()].attrs, pair.0, pair.1)
+            inst_attr_set(mut vm, iid, pair.0, pair.1)
         }
     }
     inst
@@ -2419,10 +2444,10 @@ pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Va
         let inst = new_instance(mut vm, CLS_MEMORYVIEW)
         let sym = vm_intern(mut vm, "_bytes")
         if inst is .Instance(iid) {
-            vars_set_pub(mut vm.instances[iid.to_u64()].attrs, sym, .Int(id0.to_i64()))
+            inst_attr_set(mut vm, iid, sym, .Int(id0.to_i64()))
             let ro_sym = vm_intern(mut vm, "_readonly")
             let ro = bytearray_id(vm, args[0]) is .None
-            vars_set_pub(mut vm.instances[iid.to_u64()].attrs, ro_sym, .Bool(ro))
+            inst_attr_set(mut vm, iid, ro_sym, .Bool(ro))
         }
         return inst
     }
@@ -2617,12 +2642,13 @@ fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
 
 fn desc_set(mut vm: Vm, inst: Value, name: str, v: Value) {
     let sym = vm_intern(mut vm, name)
-    if inst is .Instance(iid) { vars_set_pub(mut vm.instances[iid.to_u64()].attrs, sym, v) }
+    if inst is .Instance(iid) { inst_attr_set(mut vm, iid, sym, v) }
 }
 
 fn desc_get(vm: Vm, inst: Value, name: str) -> Option<Value> {
     if inst is .Instance(iid) {
-        for pair in vm.instances[iid.to_u64()].attrs {
+        let _iattrs_2 = inst_attr_all(vm, iid)
+for pair in _iattrs_2 {
             if sym_name(vm, pair.0) == name { return .Some(pair.1) }
         }
     }

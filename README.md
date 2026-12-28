@@ -54,9 +54,13 @@ $ ./pythonplon script.py arg1 arg2
   `std.sys.Net`), `subprocess` (real process execution via `std.sys.Process`), `sqlite3` (via host
   sqlite3 CLI), plus embedded shims for `re`, `io`, `os`/`posixpath`, `hashlib`, `base64`,
   `struct`, `array`, `zlib`, `csv`, `json`, `collections`, `itertools`, `codecs`, `cmath`,
-  `asyncio`, `threading` (synchronous subset), `logging`, `unittest`, `inspect`, `dataclasses`,
+  `asyncio`, `threading` (real OS threads), `logging`, `unittest`, `inspect`, `dataclasses`,
   `typing`, `enum`, `pathlib`, `shutil`, `tempfile`, `decimal`, `fractions`, `statistics`, `random`,
   `errno`, `atexit`, `contextvars`.
+- **Performance**: benchmark kernels (`python3 bench/run_bench.py --runs 5`) run at **0.5x–0.8x**
+  of CPython 3.9 wall time (including process startup): frame reuse and allocation-free call plans,
+  direct local/attribute/loop fast paths, inline instance attributes, int-key dict/list/sort fast
+  paths, and lazy shim parsing. Outputs are checked byte-for-byte against CPython.
 - **Embedding API**: `pythonplon.app.run_source`, `run_string`, `run_embedded`,
   `run_with_bindings` — execution functions declare `needs { std.sys.Fs, std.sys.Process,
   std.sys.Net, std.sys.Random, std.sys.Threads }` (auto-wired in a `main` entry point),

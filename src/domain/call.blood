@@ -52,14 +52,128 @@ fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>
 /// Creates a function value from a `def` / `lambda` in the current environment.
 pub fn make_function(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, body: Block, closure_env: u32, doc: Option<str>, locals: Vec<u32>, globals_decl: Vec<u32>, nonlocals_decl: Vec<u32>, first_line: u32, filename: str) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: locals.clone(), globals_decl: globals_decl.clone(), nonlocals_decl: nonlocals_decl.clone(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog, async_kind: 0, first_line, filename: filename.clone() })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body, expr_body: NO_ID, closure_env, doc: doc.clone(), owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: locals.clone(), globals_decl: globals_decl.clone(), nonlocals_decl: nonlocals_decl.clone(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog, frame_safe: false, fast_ok: false, fast_locals: Vec.new(), async_kind: 0, first_line, filename: filename.clone() })
     .Func(fid)
 }
 
 pub fn make_lambda(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Value>, expr_body: u32, closure_env: u32) -> Value {
     let fid = vm.funcs.len().to_u32()
-    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: Vec.new(), globals_decl: Vec.new(), nonlocals_decl: Vec.new(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog, async_kind: 0, first_line: 0, filename: "" })
+    vm.funcs.push(FuncObj { name: name.clone(), params: params.clone(), defaults: defaults.clone(), body: Block { start: 0, len: 0 }, expr_body, closure_env, doc: Option.None, owner_class: NO_CLASS, is_gen: false, code_id: NO_ID, locals: Vec.new(), globals_decl: Vec.new(), nonlocals_decl: Vec.new(), attrs: Vec.new(), dict_obj: NO_ID, dyn_prog: vm.cur_dyn_prog, frame_safe: false, fast_ok: false, fast_locals: Vec.new(), async_kind: 0, first_line: 0, filename: "" })
     .Func(fid)
+}
+
+pub fn call_function_fast(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value, a2: Value, nargs: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    let fast_ok = vm.funcs[fid.to_u64()].fast_ok
+    if !fast_ok || vm.funcs[fid.to_u64()].params.len().to_u32() != nargs {
+        vm.depth += 1
+        if vm.depth > vm.max_depth {
+            vm.depth -= 1
+            fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded")
+        }
+        let vargs: Vec<Value> = Vec.with_capacity(nargs.to_u64())
+        if nargs >= 1 { vargs.push(a0) }
+        if nargs >= 2 { vargs.push(a1) }
+        if nargs >= 3 { vargs.push(a2) }
+        let r = call_function(prog, mut vm, fid, move vargs, Vec.new()) catch {
+            e => { vm.depth -= 1; fail e }
+        }
+        vm.depth -= 1
+        return r
+    }
+    vm.depth += 1
+    if vm.depth > vm.max_depth {
+        vm.depth -= 1
+        fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded")
+    }
+    let env: u32 = 0
+    let can_recycle = vm.funcs[fid.to_u64()].frame_safe
+    if can_recycle && vm.free_envs.len() > 0 {
+        env = vm.free_envs.pop() catch { _ => vm.envs.len().to_u32() }
+        vm.envs[env.to_u64()].vars.clear()
+    } else {
+        env = vm.envs.len().to_u32()
+        let ncap = nargs.to_u64() + vm.funcs[fid.to_u64()].fast_locals.len() + 2
+        vm.envs.push(EnvObj {
+            vars: Vec.with_capacity(ncap),
+            parent: NO_ENV,
+            kind: .Function,
+            globals_decl: Vec.new(),
+            nonlocals_decl: Vec.new(),
+            is_comp: false,
+        })
+    }
+    vm.envs[env.to_u64()].parent = vm.funcs[fid.to_u64()].closure_env
+    if nargs >= 1 { let sym = vm.funcs[fid.to_u64()].params[0].name; vm.envs[env.to_u64()].vars.push((sym, a0)) }
+    if nargs >= 2 { let sym = vm.funcs[fid.to_u64()].params[1].name; vm.envs[env.to_u64()].vars.push((sym, a1)) }
+    if nargs >= 3 { let sym = vm.funcs[fid.to_u64()].params[2].name; vm.envs[env.to_u64()].vars.push((sym, a2)) }
+    let nlocals = vm.funcs[fid.to_u64()].fast_locals.len()
+    for i in 0..nlocals {
+        let sym = vm.funcs[fid.to_u64()].fast_locals[i]
+        vm.envs[env.to_u64()].vars.push((sym, Value.Unbound))
+    }
+    let owner = vm.funcs[fid.to_u64()].owner_class
+    let body = vm.funcs[fid.to_u64()].body
+    let prev_env = vm.cur_env
+    let prev_func = vm.cur_func
+    let prev_owner = vm.cur_owner
+    vm.cur_env = env
+    vm.cur_func = fid
+    vm.cur_owner = owner
+    let flow: Flow = Flow.Normal
+    let done = false
+    let bi: u64 = 0
+    while bi < body.len.to_u64() && !done {
+        let sid = prog.blocks[body.start.to_u64() + bi]
+        let st = exec_stmt(prog, mut vm, env, sid) catch {
+            e => {
+                vm.cur_env = prev_env
+                vm.cur_func = prev_func
+                vm.cur_owner = prev_owner
+                if can_recycle {
+                    vm.envs[env.to_u64()].vars.clear()
+                    vm.free_envs.push(env)
+                }
+                vm.depth -= 1
+                if e.line == 0 {
+                    let ln = prog.stmts[sid.to_u64()].line
+                    fail PyErr { cls: e.cls, msg: e.msg.clone(), line: ln, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
+                }
+                fail e
+            }
+        }
+        if st is .Normal {
+            bi += 1
+        } else {
+            flow = st
+            done = true
+        }
+    }
+    vm.cur_env = prev_env
+    vm.cur_func = prev_func
+    vm.cur_owner = prev_owner
+    if can_recycle {
+        vm.envs[env.to_u64()].vars.clear()
+        vm.free_envs.push(env)
+    }
+    vm.depth -= 1
+    match flow {
+        .Return(v) => v,
+        .Normal => .None,
+        .Break => fail make_err(CLS_SYNTAX_ERROR, "'break' outside loop"),
+        .Continue => fail make_err(CLS_SYNTAX_ERROR, "'continue' not properly in loop"),
+    }
+}
+
+pub fn call_func0(prog: Program, mut vm: Vm, fid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    call_function_fast(prog, mut vm, fid, .None, .None, .None, 0)?
+}
+
+pub fn call_func1(prog: Program, mut vm: Vm, fid: u32, a0: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    call_function_fast(prog, mut vm, fid, a0, .None, .None, 1)?
+}
+
+pub fn call_func2(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    call_function_fast(prog, mut vm, fid, a0, a1, .None, 2)?
 }
 
 pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
@@ -307,7 +421,7 @@ pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value
         mut_base_val = call_builtin_class(prog, mut vm, bc, args.clone(), kwargs.clone())?
         let base_sym = vm_intern(mut vm, "_base")
         if mut_inst is .Instance(biid) {
-            vars_set_pub(mut vm.instances[biid.to_u64()].attrs, base_sym, mut_base_val)
+            inst_attr_set(mut vm, biid, base_sym, mut_base_val)
         }
     }
     if lookup_attr_fast_name(vm, cid, "__new__") is .Some(nf) {
@@ -348,7 +462,7 @@ pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value
         set_exc_args(mut vm, inst, move args)
         for pair in kwargs {
             let sym = pair.0
-            if inst is .Instance(iid) { vars_set_pub(mut vm.instances[iid.to_u64()].attrs, sym, pair.1) }
+            if inst is .Instance(iid) { inst_attr_set(mut vm, iid, sym, pair.1) }
         }
     } else if (args.len() > 0 || kwargs.len() > 0) && !mut_custom_new && storage_base is .None {
         fail make_err(CLS_TYPE_ERROR, "${cname}() takes no arguments")
@@ -358,7 +472,8 @@ pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value
 
 fn instance_has_attr(vm: Vm, inst: Value, name: str) -> bool {
     if inst is .Instance(id) {
-        for pair in vm.instances[id.to_u64()].attrs {
+        let _iattrs_1 = inst_attr_all(vm, id)
+for pair in _iattrs_1 {
             if sym_name(vm, pair.0) == name { return true }
         }
     }
@@ -369,7 +484,7 @@ pub fn set_exc_args(mut vm: Vm, inst: Value, move args: Vec<Value>) -> () {
     if inst is .Instance(id) {
         let sym = vm_intern(mut vm, "args")
         let tup = new_tuple(mut vm, move args)
-        vars_set_pub(mut vm.instances[id.to_u64()].attrs, sym, tup)
+        inst_attr_set(mut vm, id, sym, tup)
     }
 }
 

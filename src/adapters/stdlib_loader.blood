@@ -93,6 +93,31 @@ pub fn load_module_tree(mut prog: pythonplon.domain.Program, roots: Vec<str>) ne
         let name = queue[qi].clone()
         qi += 1
         if pythonplon.domain.program_has_module(prog, name) { continue }
+        let shim = pythonplon.domain.find_shim_module(name.clone())
+        if shim is .Some(shinfo) {
+            let sh_body_opt: Option<pythonplon.domain.Block> = try {
+                .Some(pythonplon.domain.parse_into(mut prog, shinfo.1, "<shim:${name}>")?)
+            } catch {
+                _ => .None
+            }
+            if sh_body_opt is .Some(sh_body) {
+                let _ = pythonplon.domain.program_add_module(mut prog, name.clone(), "<shim:${name}>", shinfo.0, sh_body)
+                let sh_pkg = if shinfo.0 { name.clone() } else { pythonplon.domain.parent_name(name.clone()) }
+                enqueue_block_imports(mut prog, sh_body, sh_pkg, mut queue, mut queued)
+                if pythonplon.domain.shim_has_dynamic(shinfo.1) {
+                    let before = prog.mod_infos.len()
+                    pythonplon.domain.register_shim_modules(mut prog)
+                    let after = prog.mod_infos.len()
+                    for mi in before..after {
+                        let mn = prog.mod_infos[mi].name.clone()
+                        let mb = prog.mod_infos[mi].body
+                        let mp = if prog.mod_infos[mi].is_pkg { mn } else { pythonplon.domain.parent_name(prog.mod_infos[mi].name.clone()) }
+                        enqueue_block_imports(mut prog, mb, mp, mut queue, mut queued)
+                    }
+                }
+            }
+            continue
+        }
         let found = find_module_file(roots, name)
         let .Some(f) = found else { continue }
         let path = f.0
@@ -107,5 +132,16 @@ pub fn load_module_tree(mut prog: pythonplon.domain.Program, roots: Vec<str>) ne
         let _ = pythonplon.domain.program_add_module(mut prog, name.clone(), path, is_pkg, body)
         let pkg = if is_pkg { name.clone() } else { pythonplon.domain.parent_name(name.clone()) }
         enqueue_block_imports(mut prog, body, pkg, mut queue, mut queued)
+        if pythonplon.domain.shim_has_dynamic(src) {
+            let before = prog.mod_infos.len()
+            pythonplon.domain.register_shim_modules(mut prog)
+            let after = prog.mod_infos.len()
+            for mi in before..after {
+                let mn = prog.mod_infos[mi].name.clone()
+                let mb = prog.mod_infos[mi].body
+                let mp = if prog.mod_infos[mi].is_pkg { mn } else { pythonplon.domain.parent_name(prog.mod_infos[mi].name.clone()) }
+                enqueue_block_imports(mut prog, mb, mp, mut queue, mut queued)
+            }
+        }
     }
 }

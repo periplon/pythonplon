@@ -502,3 +502,25 @@ remains future work.
   snapshot and their changes are merged into the shared VM under the holder mutex via
   `merge_shared` (additive integer/float deltas, list prefix/suffix and element merges, dict/set
   key diffs, env variable merges), so the shared heap has no concurrent unsynchronized writers.
+
+## Addendum: optimization fast paths (I24)
+
+- **I24 — Optimization fast paths preserve the formal semantics.** (a) `call_function_fast` is
+  selected only when `FuncObj.fast_ok` holds (ordinary positional-only parameters, no defaults
+  beyond exact arity, no closures/globals/nonlocals, not generator/coroutine/lambda/dynamic) and
+  `frame_safe` is set only by the conservative AST walker that rejects nested `def`/`class`/lambda/
+  generator expressions. Only `frame_safe` frames are returned to `Vm.free_envs`; a completed frame
+  has no live closure references, and any recycled id's parent is an active ancestor frame, so
+  environment chains remain acyclic; all other calls use the original allocating path. (b) `InstObj`
+  stores two inline attributes plus an overflow `Vec`; `inst_attr_find/set/at/all/del/set_all_attrs`
+  reproduce first-match update and insertion-order iteration of `Vec<(u32, Value)>`, and every
+  reader/writer uses these helpers. Class constructor/`__setattr__` caches are invalidated for all
+  classes whenever any class attribute is set or deleted. (c) Evaluator fast paths (`Name`/`Attr`/
+  `Bin`/`Compare` local reads, integer augmented assignment, special `while`/`range`/`list` loops,
+  `list.append`, int-key dict get/set, range comprehensions, all-int sort) trigger only on exact
+  type/shape preconditions and otherwise fall through to the generic operations; arithmetic checks
+  overflow and falls back to the numeric tower. (d) Lazy shim loading parses the same embedded shim
+  modules requested by statically reachable imports (transitively, including file modules); scripts
+  mentioning dynamic import mechanisms pre-load every shim, preserving runtime `__import__`/
+  `importlib` behavior. Differential conformance (39 files, ~2545 checks), vendored CPython tests
+  (15 files, 88 tests), and Blood tests remain the executable gate for these invariants.

@@ -55,7 +55,49 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs {std.s
         }
         .Assign { targets, value } => {
             let v = eval_expr(prog, mut vm, env, value)?
-            for t in targets { assign_target(prog, mut vm, env, t, v)? }
+            if targets.len() == 1 && prog.exprs[targets[0].to_u64()].kind is .Name(sym) {
+                env_set(mut vm, env, sym, v)?
+            } else if targets.len() == 1 && prog.exprs[targets[0].to_u64()].kind is .Subscript { obj, index } {
+                let o = eval_expr(prog, mut vm, env, obj)?
+                let k = eval_expr(prog, mut vm, env, index)?
+                if o is .Dict(did) && k is .Int(n) {
+                    dict_set(prog, mut vm, did, k, v)?
+                } else {
+                    subscript_set(prog, mut vm, o, k, v)?
+                }
+            } else if targets.len() == 1 && prog.exprs[targets[0].to_u64()].kind is .Attr { obj, name } {
+                let mut_fast_attr = false
+                if prog.exprs[obj.to_u64()].kind is .Name(osym) {
+                    if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+                        let nv = vm.envs[env.to_u64()].vars.len()
+                        let mut_i: u64 = 0
+                        while mut_i < nv && !mut_fast_attr {
+                            let p = vm.envs[env.to_u64()].vars[mut_i]
+                            if p.0 == osym {
+                                if p.1 is .Instance(iid) {
+                                    let cls = vm.instances[iid.to_u64()].class
+                                    if !vm.classes[cls.to_u64()].setattr_checked {
+                                        let sa_opt = sym_lookup(vm, "__setattr__")
+                                        let has_sa = if sa_opt is .Some(sa_sym) { lookup_attr_fast_sym(vm, cls, sa_sym) is .Some(_) } else { false }
+                                        vm.classes[cls.to_u64()].has_setattr = has_sa
+                                        vm.classes[cls.to_u64()].setattr_checked = true
+                                    }
+                                    if !vm.classes[cls.to_u64()].has_setattr && lookup_attr_fast_sym(vm, cls, name) is .None {
+                                        inst_attr_set(mut vm, iid, name, v)
+                                        mut_fast_attr = true
+                                    }
+                                }
+                            }
+                            mut_i += 1
+                        }
+                    }
+                }
+                if !mut_fast_attr {
+                    assign_target(prog, mut vm, env, targets[0], v)?
+                }
+            } else {
+                for t in targets { assign_target(prog, mut vm, env, t, v)? }
+            }
             .Normal
         }
         .AugAssign { target, op, value } => {
@@ -125,7 +167,9 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs {std.s
         }
         .If { cond, body, orelse } => {
             let c = eval_expr(prog, mut vm, env, cond)?
-            if truthy(prog, mut vm, c)? {
+            let mut_t = false
+            if c is .Bool(b) { mut_t = b } else { mut_t = truthy(prog, mut vm, c)? }
+            if mut_t {
                 exec_block(prog, mut vm, env, body)?
             } else {
                 exec_block(prog, mut vm, env, orelse)?
@@ -234,8 +278,160 @@ fn make_user_function(prog: Program, mut vm: Vm, env: u32, name: u32, params: Ve
             vm.funcs[fid.to_u64()].is_gen = has_y
             vm.funcs[fid.to_u64()].async_kind = 0
         }
+        if !has_y && !is_async { vm.funcs[fid.to_u64()].frame_safe = frame_safe_block(prog, body) }
+        let mut_ok = !has_y && !is_async && gdecls.len() == 0 && ndecls.len() == 0 && vm.cur_dyn_prog < 0
+        if mut_ok {
+            for p in params { if !(p.kind is .Pos) { mut_ok = false } }
+        }
+        if mut_ok {
+            let fl: Vec<u32> = Vec.new()
+            let lcopy = vm.funcs[fid.to_u64()].locals.clone()
+            for sym in lcopy {
+                let mut_is_param = false
+                for p in params { if p.name == sym { mut_is_param = true } }
+                if !mut_is_param { fl.push(sym) }
+            }
+            vm.funcs[fid.to_u64()].fast_locals = fl
+            vm.funcs[fid.to_u64()].fast_ok = true
+        }
     }
     fval
+}
+
+fn frame_safe_expr(prog: Program, eid: u32) -> bool {
+    match prog.exprs[eid.to_u64()].kind {
+        .Const(_) | .Name(_) | .Ellipsis => true,
+        .Lambda { .. } => false,
+        .GenExp { .. } => false,
+        .Yield(_) | .YieldFrom(_) => false,
+        .Bin { left, right, .. } => frame_safe_expr(prog, left) && frame_safe_expr(prog, right),
+        .Unary { operand, .. } => frame_safe_expr(prog, operand),
+        .Bool { left, right, .. } => frame_safe_expr(prog, left) && frame_safe_expr(prog, right),
+        .Compare { left, comparators, .. } => {
+            if !frame_safe_expr(prog, left) { return false }
+            for c in comparators { if !frame_safe_expr(prog, c) { return false } }
+            true
+        }
+        .IfExp { cond, body, orelse } => frame_safe_expr(prog, cond) && frame_safe_expr(prog, body) && frame_safe_expr(prog, orelse),
+        .Call { func, args } => {
+            if !frame_safe_expr(prog, func) { return false }
+            for a in args {
+                let e = match a {
+                    .Pos(x) => x
+                    .Kw(_, x) => x
+                    .Star(x) => x
+                    .KwStar(x) => x
+                }
+                if !frame_safe_expr(prog, e) { return false }
+            }
+            true
+        }
+        .Attr { obj, .. } => frame_safe_expr(prog, obj),
+        .Subscript { obj, index } => frame_safe_expr(prog, obj) && frame_safe_expr(prog, index),
+        .Slice { lower, upper, step } => {
+            if lower != NO_ID && !frame_safe_expr(prog, lower) { return false }
+            if upper != NO_ID && !frame_safe_expr(prog, upper) { return false }
+            if step != NO_ID && !frame_safe_expr(prog, step) { return false }
+            true
+        }
+        .List(items) | .Tuple(items) | .Set(items) => {
+            for it in items { if !frame_safe_expr(prog, it) { return false } }
+            true
+        }
+        .Dict(entries) => {
+            for pair in entries {
+                if pair.0 != NO_ID && !frame_safe_expr(prog, pair.0) { return false }
+                if !frame_safe_expr(prog, pair.1) { return false }
+            }
+            true
+        }
+        .ListComp { elt, gens } | .SetComp { elt, gens } => {
+            if !frame_safe_expr(prog, elt) { return false }
+            for g in gens {
+                if !frame_safe_expr(prog, g.target) { return false }
+                if !frame_safe_expr(prog, g.iter) { return false }
+                for cond in g.ifs { if !frame_safe_expr(prog, cond) { return false } }
+            }
+            true
+        }
+        .DictComp { key, value, gens } => {
+            if !frame_safe_expr(prog, key) || !frame_safe_expr(prog, value) { return false }
+            for g in gens {
+                if !frame_safe_expr(prog, g.target) { return false }
+                if !frame_safe_expr(prog, g.iter) { return false }
+                for cond in g.ifs { if !frame_safe_expr(prog, cond) { return false } }
+            }
+            true
+        }
+        .NamedExpr { target, value } => frame_safe_expr(prog, target) && frame_safe_expr(prog, value),
+        .Starred(inner) => frame_safe_expr(prog, inner),
+        .FStr(parts) => {
+            for part in parts {
+                match part {
+                    .Lit(_) => {}
+                    .Expr { expr, .. } => if !frame_safe_expr(prog, expr) { return false }
+                }
+            }
+            true
+        }
+        .Await(inner) => frame_safe_expr(prog, inner),
+    }
+}
+
+fn frame_safe_stmt(prog: Program, sid: u32) -> bool {
+    match prog.stmts[sid.to_u64()].kind {
+        .Expr(e) => frame_safe_expr(prog, e),
+        .Assign { targets, value } => {
+            if !frame_safe_expr(prog, value) { return false }
+            for t in targets { if !frame_safe_expr(prog, t) { return false } }
+            true
+        }
+        .AugAssign { target, value, .. } => frame_safe_expr(prog, target) && frame_safe_expr(prog, value),
+        .AnnAssign { target, ann, value } => {
+            if !frame_safe_expr(prog, target) || !frame_safe_expr(prog, ann) { return false }
+            value == NO_ID || frame_safe_expr(prog, value)
+        }
+        .Pass | .Break | .Continue | .Global(_) | .Nonlocal(_) | .Import { .. } | .ImportFrom { .. } => true,
+        .Return(e) => e == NO_ID || frame_safe_expr(prog, e),
+        .Raise { exc, cause } => (exc == NO_ID || frame_safe_expr(prog, exc)) && (cause == NO_ID || frame_safe_expr(prog, cause)),
+        .Assert { cond, msg } => frame_safe_expr(prog, cond) && (msg == NO_ID || frame_safe_expr(prog, msg)),
+        .Delete(targets) => {
+            for t in targets { if !frame_safe_expr(prog, t) { return false } }
+            true
+        }
+        .If { cond, body, orelse } => frame_safe_expr(prog, cond) && frame_safe_block(prog, body) && frame_safe_block(prog, orelse),
+        .While { cond, body, orelse } => frame_safe_expr(prog, cond) && frame_safe_block(prog, body) && frame_safe_block(prog, orelse),
+        .For { target, iter, body, orelse } => frame_safe_expr(prog, target) && frame_safe_expr(prog, iter) && frame_safe_block(prog, body) && frame_safe_block(prog, orelse),
+        .AsyncFor { target, iter, body, orelse } => frame_safe_expr(prog, target) && frame_safe_expr(prog, iter) && frame_safe_block(prog, body) && frame_safe_block(prog, orelse),
+        .Try { body, handler_blocks, orelse, finalbody, .. } => {
+            if !frame_safe_block(prog, body) { return false }
+            for hb in handler_blocks { if !frame_safe_block(prog, hb) { return false } }
+            frame_safe_block(prog, orelse) && frame_safe_block(prog, finalbody)
+        }
+        .With { items, body } => {
+            for item in items {
+                if !frame_safe_expr(prog, item.context) { return false }
+                if item.target != NO_ID && !frame_safe_expr(prog, item.target) { return false }
+            }
+            frame_safe_block(prog, body)
+        }
+        .AsyncWith { items, body } => {
+            for item in items {
+                if !frame_safe_expr(prog, item.context) { return false }
+                if item.target != NO_ID && !frame_safe_expr(prog, item.target) { return false }
+            }
+            frame_safe_block(prog, body)
+        }
+        .FuncDef { .. } | .ClassDef { .. } => false,
+    }
+}
+
+fn frame_safe_block(prog: Program, block: Block) -> bool {
+    for i in 0..block.len.to_u64() {
+        let sid = prog.blocks[block.start.to_u64() + i]
+        if !frame_safe_stmt(prog, sid) { return false }
+    }
+    true
 }
 
 fn add_target_names(prog: Program, tid: u32, mut out: Vec<u32>) {
@@ -517,7 +713,7 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
             vm.funcs[fid.to_u64()].owner_class = cid
         } else if pair.1 is .Instance(did) {
             let dcls = vm.instances[did.to_u64()].class
-            let dattrs = vm.instances[did.to_u64()].attrs.clone()
+            let dattrs = inst_attr_all(vm, did)
             for dp in dattrs {
                 let dn = sym_name(vm, dp.0)
                 if dn == "func" || dn == "fget" || dn == "fset" || dn == "fdel" {
@@ -528,7 +724,7 @@ fn exec_classdef(prog: Program, mut vm: Vm, env: u32, name: u32, bases_e: Vec<u3
         }
     }
     let base_list = bases.clone()
-    vm.classes.push(ClassObj { name: cname, bases, attrs, builtin: false, doc: cdoc, metaclass: mut_meta })
+    vm.classes.push(ClassObj { name: cname, bases, attrs, builtin: false, doc: cdoc, metaclass: mut_meta, ctor_checked: false, ctor_ok: false, ctor_fid: 0, setattr_checked: false, has_setattr: false })
     mro_strict_check(vm, cid, bases_desc)?
     let own_attrs = vm.classes[cid.to_u64()].attrs.clone()
     for pair in own_attrs {
@@ -562,15 +758,37 @@ fn exec_while(prog: Program, mut vm: Vm, env: u32, cond: u32, body: Block, orels
     let going = true
     while going {
         let c = eval_expr(prog, mut vm, env, cond)?
-        if !truthy(prog, mut vm, c)? {
+        let mut_t = false
+        if c is .Bool(b) { mut_t = b } else { mut_t = truthy(prog, mut vm, c)? }
+        if !mut_t {
             going = false
         } else {
-            let f = exec_block(prog, mut vm, env, body)?
-            if f is .Break {
+            let flow: Flow = Flow.Normal
+            let done = false
+            let bi: u64 = 0
+            while bi < body.len.to_u64() && !done {
+                let sid = prog.blocks[body.start.to_u64() + bi]
+                let f = exec_stmt(prog, mut vm, env, sid) catch {
+                    e => {
+                        if e.line == 0 {
+                            let ln = prog.stmts[sid.to_u64()].line
+                            fail PyErr { cls: e.cls, msg: e.msg.clone(), line: ln, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
+                        }
+                        fail e
+                    }
+                }
+                if f is .Normal {
+                    bi += 1
+                } else {
+                    flow = f
+                    done = true
+                }
+            }
+            if flow is .Break {
                 broke = true
                 going = false
-            } else if f is .Return(_) {
-                return f
+            } else if flow is .Return(_) {
+                return flow
             }
         }
     }
@@ -582,13 +800,86 @@ fn exec_while(prog: Program, mut vm: Vm, env: u32, cond: u32, body: Block, orels
 
 fn exec_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body: Block, orelse: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     let iterable = eval_expr(prog, mut vm, env, iter_e)?
+    let target_name = match prog.exprs[target.to_u64()].kind {
+        .Name(sym) => sym,
+        _ => NO_ID,
+    }
+    if iterable is .Range(rid) {
+        let r = vm.ranges[rid.to_u64()]
+        let cur = r.start
+        let broke = false
+        let going = true
+        let mut_ti: i64 = -1
+        if target_name != NO_ID && vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+            let nv = vm.envs[env.to_u64()].vars.len()
+            let mut_i: u64 = 0
+            while mut_i < nv {
+                if vm.envs[env.to_u64()].vars[mut_i].0 == target_name { mut_ti = mut_i.to_i64() }
+                mut_i += 1
+            }
+        }
+        while going && ((r.step > 0 && cur < r.stop) || (r.step < 0 && cur > r.stop)) {
+            let x: Value = Value.Int(cur)
+            if target_name != NO_ID {
+                if mut_ti >= 0 && mut_ti.to_u64() < vm.envs[env.to_u64()].vars.len() && vm.envs[env.to_u64()].vars[mut_ti.to_u64()].0 == target_name {
+                    vm.envs[env.to_u64()].vars[mut_ti.to_u64()] = (target_name, x)
+                } else {
+                    env_set(mut vm, env, target_name, x)?
+                }
+            } else { assign_target(prog, mut vm, env, target, x)? }
+            let f = exec_block(prog, mut vm, env, body)?
+            if f is .Break {
+                broke = true
+                going = false
+            } else if f is .Return(_) {
+                return f
+            }
+            cur += r.step
+        }
+        if !broke && orelse.len > 0 { return exec_block(prog, mut vm, env, orelse)? }
+        return .Normal
+    }
+    if iterable is .List(lid) {
+        let mut_i: u64 = 0
+        let broke = false
+        let going = true
+        let mut_ti: i64 = -1
+        if target_name != NO_ID && vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+            let nv = vm.envs[env.to_u64()].vars.len()
+            let mut_k: u64 = 0
+            while mut_k < nv {
+                if vm.envs[env.to_u64()].vars[mut_k].0 == target_name { mut_ti = mut_k.to_i64() }
+                mut_k += 1
+            }
+        }
+        while going && mut_i < vm.lists[lid.to_u64()].len() {
+            let x = vm.lists[lid.to_u64()].get_cloned(mut_i) ?? Value.None
+            mut_i += 1
+            if target_name != NO_ID {
+                if mut_ti >= 0 && mut_ti.to_u64() < vm.envs[env.to_u64()].vars.len() && vm.envs[env.to_u64()].vars[mut_ti.to_u64()].0 == target_name {
+                    vm.envs[env.to_u64()].vars[mut_ti.to_u64()] = (target_name, x)
+                } else {
+                    env_set(mut vm, env, target_name, x)?
+                }
+            } else { assign_target(prog, mut vm, env, target, x)? }
+            let f = exec_block(prog, mut vm, env, body)?
+            if f is .Break {
+                broke = true
+                going = false
+            } else if f is .Return(_) {
+                return f
+            }
+        }
+        if !broke && orelse.len > 0 { return exec_block(prog, mut vm, env, orelse)? }
+        return .Normal
+    }
     let it = py_iter(prog, mut vm, iterable)?
     let broke = false
     let going = true
     while going {
         match py_next(prog, mut vm, it)? {
             .Some(x) => {
-                assign_target(prog, mut vm, env, target, x)?
+                if target_name != NO_ID { env_set(mut vm, env, target_name, x)? } else { assign_target(prog, mut vm, env, target, x)? }
                 let f = exec_block(prog, mut vm, env, body)?
                 if f is .Break {
                     broke = true
@@ -833,9 +1124,9 @@ fn set_exc_chain(prog: Program, mut vm: Vm, env: u32, inst: Value, cause_e: u32)
         let s_cause = vm_intern(mut vm, "__cause__")
         let s_context = vm_intern(mut vm, "__context__")
         let s_supp = vm_intern(mut vm, "__suppress_context__")
-        vars_set_pub(mut vm.instances[iid.to_u64()].attrs, s_cause, mut_cause)
-        vars_set_pub(mut vm.instances[iid.to_u64()].attrs, s_context, mut_context)
-        vars_set_pub(mut vm.instances[iid.to_u64()].attrs, s_supp, .Bool(suppress))
+        inst_attr_set(mut vm, iid, s_cause, mut_cause)
+        inst_attr_set(mut vm, iid, s_context, mut_context)
+        inst_attr_set(mut vm, iid, s_supp, .Bool(suppress))
     }
 }
 
@@ -872,6 +1163,21 @@ fn raise_error(prog: Program, mut vm: Vm, env: u32, exc_e: u32, cause_e: u32) ->
 fn load_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     match prog.exprs[target.to_u64()].kind {
         .Name(sym) => {
+            if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+                let nv = vm.envs[env.to_u64()].vars.len()
+                let mut_i: u64 = 0
+                while mut_i < nv {
+                    let p = vm.envs[env.to_u64()].vars[mut_i]
+                    if p.0 == sym {
+                        if p.1 is .Unbound {
+                            let nm = sym_name(vm, sym)
+                            fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${nm}' referenced before assignment")
+                        }
+                        return p.1
+                    }
+                    mut_i += 1
+                }
+            }
             match env_get(vm, env, sym) {
                 .Some(v) => {
                     if v is .Unbound {
@@ -887,13 +1193,39 @@ fn load_target(prog: Program, mut vm: Vm, env: u32, target: u32) -> Value needs 
             }
         }
         .Attr { obj, name } => {
+            if prog.exprs[obj.to_u64()].kind is .Name(osym) {
+                if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+                    if !sym_is(vm, name, "__class__") && !sym_is(vm, name, "__dict__") {
+                        let nv = vm.envs[env.to_u64()].vars.len()
+                        let mut_i: u64 = 0
+                        while mut_i < nv {
+                            let p = vm.envs[env.to_u64()].vars[mut_i]
+                            if p.0 == osym {
+                                if p.1 is .Instance(iid) {
+                                    if inst_attr_find(vm, iid, name) is .Some(fv) {
+                                        if !sym_is(vm, name, "_base") { return fv }
+                                    }
+                                }
+                            }
+                            mut_i += 1
+                        }
+                    }
+                }
+            }
             let o = eval_expr(prog, mut vm, env, obj)?
             get_attr(prog, mut vm, o, name)?
         }
         .Subscript { obj, index } => {
             let o = eval_expr(prog, mut vm, env, obj)?
             let k = eval_expr(prog, mut vm, env, index)?
-            subscript_get(prog, mut vm, o, k)?
+            if o is .Dict(did) && k is .Int(n) {
+                match dict_get_int(prog, mut vm, did, n)? {
+                    .Some(v) => v,
+                    .None => fail key_error(mut vm, k),
+                }
+            } else {
+                subscript_get(prog, mut vm, o, k)?
+            }
         }
         _ => fail make_err(CLS_SYNTAX_ERROR, "cannot assign to expression"),
     }
@@ -1103,9 +1435,151 @@ fn store_aug_target(prog: Program, mut vm: Vm, env: u32, t: AugTarget, val: Valu
     fail make_err(CLS_SYNTAX_ERROR, "cannot assign to expression")
 }
 
-fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value_e: u32) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn fast_int_op_i(op: BinOp, x: i64, y: i64) -> Option<i64> fails { PyErr } {
+    if op is .Add {
+        match add_checked(x, y) {
+            .Some(r) => return .Some(r),
+            .None => return .None,
+        }
+    }
+    if op is .Sub {
+        match sub_checked(x, y) {
+            .Some(r) => return .Some(r),
+            .None => return .None,
+        }
+    }
+    if op is .Mul {
+        match mul_checked(x, y) {
+            .Some(r) => return .Some(r),
+            .None => return .None,
+        }
+    }
+    if op is .Mod {
+        if y == 0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "integer division or modulo by zero") }
+        if x == std.i64.MIN && y == -1 { return .Some(0) }
+        let r = wrap_rem(x, y)
+        return .Some(if r != 0 && ((r < 0) != (y < 0)) { r + y } else { r })
+    }
+    if op is .FloorDiv {
+        if y == 0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "integer division or modulo by zero") }
+        if x == std.i64.MIN && y == -1 { return .None }
+        let q = wrap_div(x, y)
+        let r = wrap_rem(x, y)
+        return .Some(if r != 0 && ((r < 0) != (y < 0)) { q - 1 } else { q })
+    }
+    .None
+}
+
+fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value_e: u32) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    if prog.exprs[target.to_u64()].kind is .Name(sym) {
+        let no_decls = vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0
+        let mut_ti: i64 = -1
+        let mut_ri: i64 = -1
+        let mut_rhs: Option<Value> = .None
+        if no_decls {
+            let nv = vm.envs[env.to_u64()].vars.len()
+            let mut_i: u64 = 0
+            while mut_i < nv {
+                let p = vm.envs[env.to_u64()].vars[mut_i]
+                if p.0 == sym { mut_ti = mut_i.to_i64() }
+                mut_i += 1
+            }
+            if mut_ti >= 0 {
+                let cur0 = vm.envs[env.to_u64()].vars[mut_ti.to_u64()].1
+                if !(cur0 is .Unbound) {
+                    if prog.exprs[value_e.to_u64()].kind is .Const(cid) {
+                        if prog.consts[cid.to_u64()] is .Int(k) {
+                            mut_rhs = .Some(.Int(k))
+                        }
+                    } else if prog.exprs[value_e.to_u64()].kind is .Name(rsym) {
+                        let mut_j: u64 = 0
+                        while mut_j < nv {
+                            let p = vm.envs[env.to_u64()].vars[mut_j]
+                            if p.0 == rsym { mut_ri = mut_j.to_i64() }
+                            mut_j += 1
+                        }
+                        if mut_ri >= 0 {
+                            let rv = vm.envs[env.to_u64()].vars[mut_ri.to_u64()].1
+                            if !(rv is .Unbound) { mut_rhs = .Some(rv) }
+                        }
+                    } else if prog.exprs[value_e.to_u64()].kind is .Subscript { obj, index } {
+                        if prog.exprs[obj.to_u64()].kind is .Name(osym) {
+                            if prog.exprs[index.to_u64()].kind is .Name(isym) {
+                                let mut_oi: i64 = -1
+                                let mut_ii: i64 = -1
+                                let mut_j: u64 = 0
+                                while mut_j < nv {
+                                    let p = vm.envs[env.to_u64()].vars[mut_j]
+                                    if p.0 == osym { mut_oi = mut_j.to_i64() }
+                                    if p.0 == isym { mut_ii = mut_j.to_i64() }
+                                    mut_j += 1
+                                }
+                                if mut_oi >= 0 && mut_ii >= 0 {
+                                    let ov = vm.envs[env.to_u64()].vars[mut_oi.to_u64()].1
+                                    let iv = vm.envs[env.to_u64()].vars[mut_ii.to_u64()].1
+                                    if ov is .Dict(did) && iv is .Int(kn) {
+                                        let found = dict_get_int(prog, mut vm, did, kn)?
+                                        if found is .Some(fv) { mut_rhs = .Some(fv) }
+                                    }
+                                }
+                            } else if prog.exprs[index.to_u64()].kind is .Const(icid) {
+                                if prog.consts[icid.to_u64()] is .Int(kn) {
+                                    let mut_oi: i64 = -1
+                                    let mut_j: u64 = 0
+                                    while mut_j < nv {
+                                        let p = vm.envs[env.to_u64()].vars[mut_j]
+                                        if p.0 == osym { mut_oi = mut_j.to_i64() }
+                                        mut_j += 1
+                                    }
+                                    if mut_oi >= 0 {
+                                        let ov = vm.envs[env.to_u64()].vars[mut_oi.to_u64()].1
+                                        if ov is .Dict(did) {
+                                            let found = dict_get_int(prog, mut vm, did, kn)?
+                                            if found is .Some(fv) { mut_rhs = .Some(fv) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if mut_rhs is .Some(rv) && cur0 is .Int(x) {
+                        if rv is .Int(y) {
+                            let fused = fast_int_op_i(op, x, y)?
+                            if fused is .Some(res) {
+                                vm.envs[env.to_u64()].vars[mut_ti.to_u64()] = (sym, .Int(res))
+                                return
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let cur = match env_get(vm, env, sym) {
+            .Some(v) => if v is .Unbound { fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${sym_name(vm, sym)}' referenced before assignment") } else { v },
+            .None => fail make_err(CLS_NAME_ERROR, "name '${sym_name(vm, sym)}' is not defined"),
+        }
+        let rhs = if mut_rhs is .Some(rv) { rv } else { eval_expr(prog, mut vm, env, value_e)? }
+        if cur is .Int(x) && rhs is .Int(y) {
+            let fused = fast_int_op_i(op, x, y)?
+            if fused is .Some(res) {
+                if mut_ti >= 0 && mut_ti.to_u64() < vm.envs[env.to_u64()].vars.len() && vm.envs[env.to_u64()].vars[mut_ti.to_u64()].0 == sym {
+                    vm.envs[env.to_u64()].vars[mut_ti.to_u64()] = (sym, .Int(res))
+                } else {
+                    env_set(mut vm, env, sym, .Int(res))?
+                }
+                return
+            }
+        }
+        let cache = AugTarget { kind: 0, base: .None, key: .None, name: sym }
+        aug_apply(prog, mut vm, env, target, op, cur, rhs, cache)?
+        return
+    }
     let (cur, cache) = load_aug_target(prog, mut vm, env, target)?
     let rhs = eval_expr(prog, mut vm, env, value_e)?
+    aug_apply(prog, mut vm, env, target, op, cur, rhs, cache)?
+}
+
+fn aug_apply(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, cur: Value, rhs: Value, cache: AugTarget) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
     if cur is .Instance(_) && frozenset_id(vm, cur) is .None {
         let iname = inplace_dunder_name(op)
         if get_dunder(mut vm, cur, iname) is .Some(m) {
@@ -1188,25 +1662,34 @@ fn aug_assign(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, value
 
 // ---- expressions ---------------------------------------------------------
 
-fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
-    if vm.has_threads { vm_thread_checkpoint(prog, mut vm)? }
-    if vm.max_steps != 0 || vm.deadline_ns != 0 { vm_tick(mut vm)? }
-    vm.expr_depth += 1
-    if vm.expr_depth > 4000 {
-        vm.expr_depth -= 1
-        fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded")
-    }
-    let r = eval_expr_inner(prog, mut vm, env, eid) catch {
-        e => {
-            vm.expr_depth -= 1
-            fail e
+fn local_int_value(prog: Program, vm: Vm, env: u32, eid: u32) -> Option<i64> {
+    match prog.exprs[eid.to_u64()].kind {
+        .Const(cid) => match prog.consts[cid.to_u64()] {
+            .Int(n) => .Some(n),
+            _ => .None,
+        },
+        .Name(sym) => {
+            let nv = vm.envs[env.to_u64()].vars.len()
+            let mut_i: u64 = 0
+            while mut_i < nv {
+                let p = vm.envs[env.to_u64()].vars[mut_i]
+                if p.0 == sym {
+                    if p.1 is .Int(n) { return .Some(n) }
+                    return .None
+                }
+                mut_i += 1
+            }
+            .None
         }
+        _ => .None,
     }
-    vm.expr_depth -= 1
-    r
 }
 
-fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    if vm.checks_on {
+        if vm.has_threads { vm_thread_checkpoint(prog, mut vm)? }
+        if vm.max_steps != 0 || vm.deadline_ns != 0 { vm_tick(mut vm)? }
+    }
     match prog.exprs[eid.to_u64()].kind {
         .Const(cid) => eval_const(prog, mut vm, cid)?,
         .Name(sym) => {
@@ -1225,8 +1708,49 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs
             }
         }
         .Bin { op, left, right } => {
+            if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+                if local_int_value(prog, vm, env, left) is .Some(x) {
+                    if local_int_value(prog, vm, env, right) is .Some(y) {
+                        if (fast_int_op_i(op, x, y)?) is .Some(res) { return .Int(res) }
+                    }
+                }
+            }
             let a = eval_expr(prog, mut vm, env, left)?
             let b = eval_expr(prog, mut vm, env, right)?
+            if a is .Int(x) && b is .Int(y) {
+                if op is .Add {
+                    match add_checked(x, y) {
+                        .Some(r) => return .Int(r),
+                        .None => {}
+                    }
+                } else if op is .Sub {
+                    match sub_checked(x, y) {
+                        .Some(r) => return .Int(r),
+                        .None => {}
+                    }
+                } else if op is .Mul {
+                    match mul_checked(x, y) {
+                        .Some(r) => return .Int(r),
+                        .None => {}
+                    }
+                } else if op is .Mod {
+                    if y == 0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "integer division or modulo by zero") }
+                    if x == std.i64.MIN && y == -1 {
+                        return .Int(0)
+                    }
+                    let r = wrap_rem(x, y)
+                    let v = if r != 0 && ((r < 0) != (y < 0)) { r + y } else { r }
+                    return .Int(v)
+                } else if op is .FloorDiv {
+                    if y == 0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "integer division or modulo by zero") }
+                    if !(x == std.i64.MIN && y == -1) {
+                        let q = wrap_div(x, y)
+                        let r = wrap_rem(x, y)
+                        let v = if r != 0 && ((r < 0) != (y < 0)) { q - 1 } else { q }
+                        return .Int(v)
+                    }
+                }
+            }
             bin_op(prog, mut vm, op, a, b)?
         }
         .Unary { op, operand } => {
@@ -1247,7 +1771,74 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs
             }
         }
         .Compare { left, ops, comparators } => {
+            if ops.len() == 1 && comparators.len() == 1 {
+                if prog.exprs[left.to_u64()].kind is .Name(lsym) {
+                    if prog.exprs[comparators[0].to_u64()].kind is .Name(rsym) {
+                        if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+                            let lv: Option<Value> = .None
+                            let rv: Option<Value> = .None
+                            let mut_lv = lv
+                            let mut_rv = rv
+                            let nv = vm.envs[env.to_u64()].vars.len()
+                            let mut_i: u64 = 0
+                            while mut_i < nv {
+                                let p = vm.envs[env.to_u64()].vars[mut_i]
+                                if p.0 == lsym { mut_lv = .Some(p.1) }
+                                if p.0 == rsym { mut_rv = .Some(p.1) }
+                                mut_i += 1
+                            }
+                            if mut_lv is .Some(a) && mut_rv is .Some(b) && a is .Int(x) && b is .Int(y) {
+                                let c = ops[0]
+                                if c is .Lt { return .Bool(x < y) }
+                                if c is .Le { return .Bool(x <= y) }
+                                if c is .Gt { return .Bool(x > y) }
+                                if c is .Ge { return .Bool(x >= y) }
+                                if c is .Eq { return .Bool(x == y) }
+                                if c is .Ne { return .Bool(x != y) }
+                            }
+                        }
+                    }
+                }
+                if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+                    let lopt = local_int_value(prog, vm, env, left)
+                    if lopt is .Some(x) {
+                        let ropt = local_int_value(prog, vm, env, comparators[0])
+                        if ropt is .Some(y) {
+                            let c = ops[0]
+                            if c is .Lt { return .Bool(x < y) }
+                            if c is .Le { return .Bool(x <= y) }
+                            if c is .Gt { return .Bool(x > y) }
+                            if c is .Ge { return .Bool(x >= y) }
+                            if c is .Eq { return .Bool(x == y) }
+                            if c is .Ne { return .Bool(x != y) }
+                        }
+                    }
+                }
+            }
             let first = eval_expr(prog, mut vm, env, left)?
+            if ops.len() == 1 && comparators.len() == 1 && first is .Int(x) {
+                let rhs0 = eval_expr(prog, mut vm, env, comparators[0])?
+                if rhs0 is .Int(y) {
+                    let c = ops[0]
+                    if c is .Lt { return .Bool(x < y) }
+                    if c is .Le { return .Bool(x <= y) }
+                    if c is .Gt { return .Bool(x > y) }
+                    if c is .Ge { return .Bool(x >= y) }
+                    if c is .Eq { return .Bool(x == y) }
+                    if c is .Ne { return .Bool(x != y) }
+                    let rv = compare_op(prog, mut vm, c, first, rhs0)?
+                    return .Bool(rv)
+                }
+                let mut_prev = first
+                let mut_cur = rhs0
+                let result = true
+                let going = true
+                let r2 = compare_op(prog, mut vm, ops[0], mut_prev, mut_cur)?
+                let _ = result
+                let _ = going
+                let _ = mut_cur
+                return .Bool(r2)
+            }
             let mut_prev = first
             let result = true
             let going = true
@@ -1373,6 +1964,36 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs
             d
         }
         .ListComp { elt, gens } => {
+            if gens.len() == 1 {
+                let g = gens[0]
+                if !g.is_async && g.ifs.len() == 0 {
+                    if prog.exprs[g.target.to_u64()].kind is .Name(tsym) {
+                        let iterable = eval_expr(prog, mut vm, env, g.iter)?
+                        if iterable is .Range(rid) {
+                            let r = vm.ranges[rid.to_u64()]
+                            let cenv = new_comp_env(mut vm, env)
+                            vm.envs[cenv.to_u64()].vars.push((tsym, .Int(r.start)))
+                            let nlen = range_len(r)
+                            let out: Vec<Value> = Vec.with_capacity(nlen)
+                            let mut_cur = r.start
+                            if r.step > 0 {
+                                while mut_cur < r.stop {
+                                    vm.envs[cenv.to_u64()].vars[0] = (tsym, .Int(mut_cur))
+                                    out.push(eval_expr(prog, mut vm, cenv, elt)?)
+                                    mut_cur = mut_cur.wrapping_add(r.step)
+                                }
+                            } else if r.step < 0 {
+                                while mut_cur > r.stop {
+                                    vm.envs[cenv.to_u64()].vars[0] = (tsym, .Int(mut_cur))
+                                    out.push(eval_expr(prog, mut vm, cenv, elt)?)
+                                    mut_cur = mut_cur.wrapping_add(r.step)
+                                }
+                            }
+                            return new_list(mut vm, move out)
+                        }
+                    }
+                }
+            }
             let cenv = new_comp_env(mut vm, env)
             let out: Vec<Value> = Vec.new()
             comp_collect(prog, mut vm, cenv, gens, 0, elt, mut out)?
@@ -1471,9 +2092,206 @@ fn eval_const(prog: Program, mut vm: Vm, cid: u32) -> Value fails { PyErr } {
     }
 }
 
+fn try_fast_new(prog: Program, mut vm: Vm, cid: u32, a0: Value, a1: Value, a2: Value, nargs: u32) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    if cid < CLS_COUNT { return .None }
+    if vm.classes[cid.to_u64()].metaclass != CLS_TYPE { return .None }
+    if vm.classes[cid.to_u64()].bases.len() != 1 { return .None }
+    if vm.classes[cid.to_u64()].bases[0] != CLS_OBJECT { return .None }
+    if !vm.classes[cid.to_u64()].ctor_checked {
+        let mut_ok = false
+        let mut_fid: u32 = 0
+        if sym_lookup(vm, "__new__") is .Some(ns) {
+            if lookup_attr_fast_sym(vm, cid, ns) is .Some(_) { mut_ok = false } else { mut_ok = true }
+        } else {
+            mut_ok = true
+        }
+        if mut_ok && sym_lookup(vm, "__init__") is .Some(isym) {
+            if lookup_attr_fast_sym(vm, cid, isym) is .Some(.Func(ifid)) {
+                mut_fid = ifid
+            } else {
+                mut_ok = false
+            }
+        } else {
+            mut_ok = false
+        }
+        vm.classes[cid.to_u64()].ctor_ok = mut_ok
+        vm.classes[cid.to_u64()].ctor_fid = mut_fid
+        vm.classes[cid.to_u64()].ctor_checked = true
+    }
+    if !vm.classes[cid.to_u64()].ctor_ok { return .None }
+    let ifid = vm.classes[cid.to_u64()].ctor_fid
+    let inst = new_instance(mut vm, cid)
+    let r = call_function_fast(prog, mut vm, ifid, inst, a0, a1, nargs + 1)?
+    if !(r is .None) {
+        fail make_err(CLS_TYPE_ERROR, "__init__() should return None, not '${type_name(vm, r)}'")
+    }
+    .Some(inst)
+}
+
+fn fast_call0(prog: Program, mut vm: Vm, callee: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    if callee is .Func(fid) { return .Some(call_func0(prog, mut vm, fid)?) }
+    if callee is .Bound(bid) {
+        let bd = vm.bounds[bid.to_u64()]
+        if bd.func is .Func(fid) { return .Some(call_func1(prog, mut vm, fid, bd.this)?) }
+        if bd.func is .Builtin(b) {
+            if b == .ListCopy && bd.this is .List(lid) {
+                let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
+                return .Some(new_list(mut vm, move items))
+            }
+        }
+    }
+    if callee is .Class(cid) {
+        if cid == CLS_STR { return .Some(new_str(mut vm, "")) }
+        if cid == CLS_LIST { return .Some(new_list(mut vm, Vec.new())) }
+        if cid == CLS_DICT { return .Some(new_dict_empty(mut vm)) }
+        if cid >= CLS_COUNT {
+            if (try_fast_new(prog, mut vm, cid, .None, .None, .None, 0)?) is .Some(v) { return .Some(v) }
+        }
+    }
+    .None
+}
+
+fn fast_call1(prog: Program, mut vm: Vm, callee: Value, a0: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    if callee is .Func(fid) { return .Some(call_func1(prog, mut vm, fid, a0)?) }
+    if callee is .Bound(bid) {
+        let bd = vm.bounds[bid.to_u64()]
+        if bd.func is .Func(fid) { return .Some(call_func2(prog, mut vm, fid, bd.this, a0)?) }
+        if bd.func is .Builtin(b) {
+            if b == .ListAppend && bd.this is .List(lid) {
+                vm.lists[lid.to_u64()].push(a0)
+                return .Some(.None)
+            }
+        }
+    }
+    if callee is .Builtin(b) {
+        if b == .Len {
+            if a0 is .Str(id) { return .Some(.Int(str_char_len(vm.strings[id.to_u64()]).to_i64())) }
+            if a0 is .List(id) { return .Some(.Int(vm.lists[id.to_u64()].len().to_i64())) }
+            if a0 is .Dict(id) { return .Some(.Int(vm.dicts[id.to_u64()].len().to_i64())) }
+            if a0 is .Tuple(id) { return .Some(.Int(vm.tuples[id.to_u64()].len().to_i64())) }
+            if a0 is .Set(id) { return .Some(.Int(vm.sets[id.to_u64()].len().to_i64())) }
+            if a0 is .Bytes(id) { return .Some(.Int(vm.bytes_objs[id.to_u64()].len().to_i64())) }
+        }
+    }
+    if callee is .Class(cid) {
+        if cid == CLS_STR {
+            if a0 is .Str(_) { return .Some(a0) }
+            let t = py_str(prog, mut vm, a0)?
+            return .Some(new_str(mut vm, t))
+        }
+        if cid == CLS_RANGE {
+            if a0 is .Int(stop) { return .Some(new_range(mut vm, 0, stop, 1)) }
+        }
+        if cid == CLS_LIST {
+            let items = collect_iter(prog, mut vm, a0)?
+            return .Some(new_list(mut vm, move items))
+        }
+        if cid >= CLS_COUNT {
+            if (try_fast_new(prog, mut vm, cid, a0, .None, .None, 1)?) is .Some(v) { return .Some(v) }
+        }
+    }
+    .None
+}
+
+fn fast_call2(prog: Program, mut vm: Vm, callee: Value, a0: Value, a1: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    if callee is .Func(fid) { return .Some(call_func2(prog, mut vm, fid, a0, a1)?) }
+    if callee is .Bound(bid) {
+        let bd = vm.bounds[bid.to_u64()]
+        if bd.func is .Func(fid) {
+            return .Some(call_function_fast(prog, mut vm, fid, bd.this, a0, a1, 3)?)
+        }
+    }
+    if callee is .Class(cid) {
+        if cid == CLS_RANGE {
+            if a0 is .Int(start) && a1 is .Int(stop) {
+                return .Some(new_range(mut vm, start, stop, 1))
+            }
+        }
+        if cid >= CLS_COUNT {
+            if (try_fast_new(prog, mut vm, cid, a0, a1, .None, 2)?) is .Some(v) { return .Some(v) }
+        }
+    }
+    .None
+}
+
 fn eval_call(prog: Program, mut vm: Vm, env: u32, func_e: u32, args: Vec<CallArg>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    if prog.exprs[func_e.to_u64()].kind is .Attr { obj, name } {
+        let o = eval_expr(prog, mut vm, env, obj)?
+        let nargs_call = args.len()
+        if o is .List(lid) && sym_is(vm, name, "append") && nargs_call == 1 {
+            if args[0] is .Pos(e0) {
+                let a0 = eval_expr(prog, mut vm, env, e0)?
+                vm.lists[lid.to_u64()].push(a0)
+                return .None
+            }
+        }
+        if o is .Instance(iid) {
+            if !sym_is(vm, name, "__class__") && !sym_is(vm, name, "__dict__") {
+                let mut_shadow = inst_attr_find(vm, iid, name) is .Some(_)
+                if !mut_shadow {
+                    let cls = vm.instances[iid.to_u64()].class
+                    if lookup_attr_fast_sym(vm, cls, name) is .Some(.Func(fid)) {
+                        if nargs_call == 0 {
+                            return call_function_fast(prog, mut vm, fid, o, .None, .None, 1)?
+                        }
+                        if nargs_call == 1 {
+                            if args[0] is .Pos(e0) {
+                                let a0 = eval_expr(prog, mut vm, env, e0)?
+                                return call_function_fast(prog, mut vm, fid, o, a0, .None, 2)?
+                            }
+                        }
+                        if nargs_call == 2 {
+                            if args[0] is .Pos(e0) {
+                                if args[1] is .Pos(e1) {
+                                    let a0 = eval_expr(prog, mut vm, env, e0)?
+                                    let a1 = eval_expr(prog, mut vm, env, e1)?
+                                    return call_function_fast(prog, mut vm, fid, o, a0, a1, 3)?
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let callee = get_attr(prog, mut vm, o, name)?
+        return eval_call_with_callee(prog, mut vm, env, callee, args)?
+    }
     let callee = eval_expr(prog, mut vm, env, func_e)?
-    let pos: Vec<Value> = Vec.new()
+    eval_call_with_callee(prog, mut vm, env, callee, args)?
+}
+
+fn eval_call_with_callee(prog: Program, mut vm: Vm, env: u32, callee: Value, args: Vec<CallArg>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr } {
+    let nargs_call = args.len()
+    if nargs_call == 0 {
+        if callee is .Func(fid) { return call_function_fast(prog, mut vm, fid, .None, .None, .None, 0)? }
+        if (fast_call0(prog, mut vm, callee)?) is .Some(v) { return v }
+        return call_value(prog, mut vm, callee, Vec.new(), Vec.new())?
+    }
+    if nargs_call == 1 {
+        if args[0] is .Pos(e0) {
+            let a0 = eval_expr(prog, mut vm, env, e0)?
+            if callee is .Func(fid) { return call_function_fast(prog, mut vm, fid, a0, .None, .None, 1)? }
+            if (fast_call1(prog, mut vm, callee, a0)?) is .Some(v) { return v }
+            let pos: Vec<Value> = Vec.with_capacity(1)
+            pos.push(a0)
+            return call_value(prog, mut vm, callee, move pos, Vec.new())?
+        }
+    }
+    if nargs_call == 2 {
+        if args[0] is .Pos(e0) {
+            if args[1] is .Pos(e1) {
+                let a0 = eval_expr(prog, mut vm, env, e0)?
+                let a1 = eval_expr(prog, mut vm, env, e1)?
+                if callee is .Func(fid) { return call_function_fast(prog, mut vm, fid, a0, a1, .None, 2)? }
+                if (fast_call2(prog, mut vm, callee, a0, a1)?) is .Some(v) { return v }
+                let pos: Vec<Value> = Vec.with_capacity(2)
+                pos.push(a0)
+                pos.push(a1)
+                return call_value(prog, mut vm, callee, move pos, Vec.new())?
+            }
+        }
+    }
+    let pos: Vec<Value> = Vec.with_capacity(nargs_call)
     let kwargs: Vec<(u32, Value)> = Vec.new()
     for a in args {
         match a {

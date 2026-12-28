@@ -2115,11 +2115,11 @@ pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val:
                 let err_inst = make_exc_instance(mut vm, CLS_RUNTIME_ERROR, move rargs)
                 if err_inst is .Instance(eiid) {
                     let s_cause = vm_intern(mut vm, "__cause__")
-                    vars_set_pub(mut vm.instances[eiid.to_u64()].attrs, s_cause, stop_inst)
+                    inst_attr_set(mut vm, eiid, s_cause, stop_inst)
                     let s_ctx = vm_intern(mut vm, "__context__")
-                    vars_set_pub(mut vm.instances[eiid.to_u64()].attrs, s_ctx, stop_inst)
+                    inst_attr_set(mut vm, eiid, s_ctx, stop_inst)
                     let s_supp = vm_intern(mut vm, "__suppress_context__")
-                    vars_set_pub(mut vm.instances[eiid.to_u64()].attrs, s_supp, .Bool(true))
+                    inst_attr_set(mut vm, eiid, s_supp, .Bool(true))
                 }
                 fail err_from_instance(mut vm, err_inst)
             }

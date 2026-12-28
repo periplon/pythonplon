@@ -4,7 +4,8 @@
 namespace pythonplon.domain
 
 fn code_attr(vm: Vm, iid: u32, name: str) -> Option<Value> {
-    for pair in vm.instances[iid.to_u64()].attrs {
+    let _iattrs_1 = inst_attr_all(vm, iid)
+for pair in _iattrs_1 {
         if sym_name(vm, pair.0) == name { return .Some(pair.1) }
     }
     .None

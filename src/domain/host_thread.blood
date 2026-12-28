@@ -56,6 +56,7 @@ pub fn host_thread_start(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
     match res {
         .Ok(handle) => {
             vm.has_threads = true
+            vm.checks_on = true
             let idx = std.sync.Shared.with_mutex(vm.thread_registry, |mut list| {
                 list.push(handle)
                 list.len()
