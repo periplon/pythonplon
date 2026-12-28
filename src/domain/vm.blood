@@ -59,12 +59,14 @@ pub struct ModuleObj {
     attrs: Vec<(u32, Value)>
 }
 
+@derive(Copy)
 pub struct RangeObj {
     start: i64
     stop: i64
     step: i64
 }
 
+@derive(Copy)
 pub struct SliceObj {
     lower: Value
     upper: Value
