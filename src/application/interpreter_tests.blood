@@ -292,3 +292,13 @@ print(asyncio.run(main()))
     assert o.exit_code == 0
     assert o.stdout == "True\n"
 }
+
+test "embedded time.time uses supplied real UTC wall clock" {
+    provide { std.sys.Clock.Live } {
+        let expected = std.time.wall_ns()
+        let src = "import time\nd = time.time_ns() - ${expected}\nprint(abs(d) < 500000000)\nprint(time.time() > 1600000000.0)\n"
+        let o = pythonplon.app.run_string_with_wall_clock(src, expected)
+        assert o.exit_code == 0
+        assert o.stdout == "True\nTrue\n"
+    }
+}

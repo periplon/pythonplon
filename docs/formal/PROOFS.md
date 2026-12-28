@@ -430,5 +430,8 @@ remains future work.
   child tasks before awaiting their shared outer Future; `wait_for` races a task against a timer
   and cancels on timeout; `Event`/`Lock`/`Semaphore`/`Queue`/`Condition` wake waiters through
   futures. When the ready queue is empty and timers exist, the loop waits until the earliest real
-  timer deadline before firing due timers. Verified by `t3_async_await.py` (30 checks), 51 Blood
-  tests, and CPython test suite gates.
+  timer deadline before firing due timers. UTC wall time (`time.time()`) is `wall_base_epoch_ns`
+  (captured at startup from `std.time.wall_ns()` by the CLI or an embedding host) plus the
+  monotonic elapsed delta since capture, so `time.time()` advances at real UTC rate without
+  needing a per-call host clock service inside domain code. Verified by `t3_async_await.py`
+  (31 checks), 52 Blood tests, and CPython test suite gates.

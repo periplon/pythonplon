@@ -356,7 +356,11 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   `LifoQueue`/`PriorityQueue` (including `task_done`/`join`), and `Condition`. Timers advance
   real elapsed time: `asyncio.sleep`/`time.sleep` wait for the requested real duration (via an
   in-process `now_ns` loop), and `_run_once` blocks on the earliest real timer deadline when no
-  ready callbacks remain. Embedded Python shims also include `inspect`
+  ready callbacks remain. The native `time` module also exposes UTC wall-clock
+  `time.time()`/`time.time_ns()`: the CLI captures `std.time.wall_ns()` (Blood `Clock` service)
+  at startup and installs it as the VM wall-clock base, advanced by `std.perf.now_ns` elapsed
+  time; `app.run_source_with_wall_clock` / `run_string_with_wall_clock` expose the same hook to
+  embedded hosts. Embedded Python shims also include `inspect`
   (`iscoroutine*`, `isawaitable`, generator/coroutine/asyncgen state helpers) and `cmath`;
   generator objects expose `gi_state`/`cr_state`/`ag_state` and functions expose async/generator
   predicate attributes.
@@ -367,10 +371,10 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
 
 ### Verification
 
-- Differential conformance: **37 / 37** files, ~2376 checks pass byte-for-byte against CPython
+- Differential conformance: **37 / 37** files, ~2377 checks pass byte-for-byte against CPython
   3.9.6, including new files `t3_complex_numbers.py` (64 checks) and `t3_async_await.py`
-  (30 checks, including concurrent gather/task/event/lock/queue/timeout/as_completed ordering
-  and real wall-clock sleep timing).
-- Blood unit tests: **51 / 51** pass (embedded complex/`cmath`, async coroutine/async generator,
-  concurrent event-loop interleaving and real monotonic sleep tests).
+  (31 checks, including concurrent gather/task/event/lock/queue/timeout/as_completed ordering,
+  real wall-clock sleep timing and plausible UTC epoch seconds).
+- Blood unit tests: **52 / 52** pass (embedded complex/`cmath`, async coroutine/async generator,
+  concurrent event-loop interleaving, real monotonic sleep and supplied UTC wall-clock tests).
 - Vendored CPython v3.9.6 tests remain **15 / 15 files, 88 tests** passing.

@@ -208,6 +208,8 @@ pub struct Program {
     filename: str
     mod_infos: Vec<ModuleInfo>
     module_paths: Vec<str>
+    wall_epoch_ns: i64
+    wall_perf_ns: u64
 }
 
 pub fn program_find_module(prog: Program, name: str) -> Option<u32> {
@@ -225,6 +227,11 @@ pub fn program_add_module(mut prog: Program, name: str, path: str, is_pkg: bool,
     let id = prog.mod_infos.len().to_u32()
     prog.mod_infos.push(ModuleInfo { name: name.clone(), path: path.clone(), is_pkg, body })
     id
+}
+
+pub fn program_set_wall_clock(mut prog: Program, epoch_ns: i64) {
+    prog.wall_epoch_ns = epoch_ns
+    prog.wall_perf_ns = std.perf.now_ns()
 }
 
 pub fn program_add_path(mut prog: Program, move path: str) {

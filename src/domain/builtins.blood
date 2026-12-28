@@ -159,8 +159,8 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .TimeMonotonicNs => .Int(std.perf.now_ns().to_i64()),
         .TimePerfCounter => .Float(std.perf.now_ns().to_f64() / 1000000000.0),
         .TimePerfCounterNs => .Int(std.perf.now_ns().to_i64()),
-        .TimeTime => .Float(1700000000.0 + std.perf.now_ns().to_f64() / 1000000000.0),
-        .TimeTimeNs => .Int(1700000000000000000i64.wrapping_add(std.perf.now_ns().to_i64())),
+        .TimeTime => .Float(time_wall_now_ns(vm).to_f64() / 1000000000.0),
+        .TimeTimeNs => .Int(time_wall_now_ns(vm)),
         .TimeSleep => builtin_time_sleep(mut vm, args, kwargs)?,
         .TypeMro => {
             need_count("mro", args, 1, 1)?
@@ -325,6 +325,16 @@ fn builtin_range(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Val
         let start = range_arg(vm, args[0]) ?? 0
         let stop = range_arg(vm, args[1]) ?? 0
         new_range(mut vm, start, stop, step)
+    }
+}
+
+fn time_wall_now_ns(vm: Vm) -> i64 {
+    let now = std.perf.now_ns()
+    if vm.wall_epoch_ns != 0 {
+        let delta = now.wrapping_sub(vm.wall_perf_ns).to_i64()
+        vm.wall_epoch_ns.wrapping_add(delta)
+    } else {
+        1700000000000000000i64.wrapping_add(now.to_i64())
     }
 }
 

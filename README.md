@@ -105,7 +105,7 @@ rules and key decisions.
 Requires Blood 0.0.25 (or compatible) and Clang 16+.
 
 ```sh
-blood test                      # Blood unit tests (51 tests across lexer/parser/embedding/demo)
+blood test                      # Blood unit tests (52 tests across lexer/parser/embedding/demo)
 blood check                     # type/ownership/failure checking
 blood lint                      # 0 errors
 blood build pythonplon.cli.main -o ./pythonplon
@@ -118,7 +118,7 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
 
 ## Status and known limitations
 
-- Differential conformance: **37 / 37** corpus files pass (~2376 individual checks): all tier-1
+- Differential conformance: **37 / 37** corpus files pass (~2377 individual checks): all tier-1
   (15/15), tier-2 (12/12) and tier-3 (10/10) files, including generators (`yield`, `send`, `throw`,
   `close`, `yield from`, lazy generator expressions), `contextlib` (`contextmanager`, `suppress`),
   complex numbers (`1j` literals, arithmetic, constructor/string parsing, repr/format, `cmath`) and
@@ -150,9 +150,13 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   `loop.time()` advances with real elapsed time, `asyncio.sleep(delay)` and `time.sleep(delay)`
   really wait for that duration (in-process busy-wait), and timers fire in real deadline order
   while other tasks continue to be scheduled cooperatively.
-- The native `time` module provides real monotonic/perf-counter clocks and real sleeping
-  (`time.sleep`); `time.time()` is derived from that monotonic clock plus a fixed epoch offset
-  rather than a UTC wall-clock source.
+- The native `time` module provides real monotonic/perf-counter clocks (`std.perf.now_ns`),
+  real sleeping (`time.sleep`), and real UTC wall-clock `time.time()`/`time.time_ns()`: the CLI
+  captures `std.time.wall_ns()` once at startup and feeds it into the VM wall-clock base (the
+  monotonic intrinsic advances it in real time thereafter). Embedded hosts can pass a real wall
+  clock with `pythonplon.app.run_source_with_wall_clock` / `run_string_with_wall_clock` using
+  `std.time.wall_ns()`; plain `run_string` without a supplied wall clock keeps the epoch-offset
+  monotonic fallback.
 - Not implemented: file I/O builtins (`open`), C extensions and modules needing them (`_io`,
   `_sre`/`re`, `_struct`/`struct`, `os`, `array`, `zlib`, ...), garbage collection (arenas are
   append-only), full Unicode case-fold/category tables (ASCII + common ranges implemented),

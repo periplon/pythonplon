@@ -171,6 +171,8 @@ pub struct Vm {
     sys_modules: Value
     dyn_progs: Vec<Program>
     cur_dyn_prog: i64
+    wall_epoch_ns: i64
+    wall_perf_ns: u64
 }
 
 // ---- construction --------------------------------------------------------
@@ -230,6 +232,8 @@ pub fn vm_init(prog: Program) -> Vm {
         sys_modules: .None,
         dyn_progs: Vec.new(),
         cur_dyn_prog: -1,
+        wall_epoch_ns: prog.wall_epoch_ns,
+        wall_perf_ns: prog.wall_perf_ns,
     }
     for p in prog.module_paths { vm.module_paths.push(p.clone()) }
     let sysmods = new_dict_empty(mut vm)
