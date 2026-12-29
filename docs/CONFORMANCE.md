@@ -9,12 +9,13 @@ blood test
 # ok listed=0 picked=70 executed=70 passed=70 failed=0 skipped=0 refused=0
 ```
 Covers lexer (15 tests), parser (17 tests), embedding/application API (including generator and
-contextlib programs), the embedding demo, later language/async/complex/host-FS tests, and 13 REPL
+contextlib programs), the embedding demo, later language/async/complex/host-FS tests, 13 REPL
 tests (input-completeness policy, persistent session, expression display, errors, SystemExit,
-imports/eval-string sync, metadata/prompts, and CLI `Stdio.Capture` tests) — 70 total. `blood
-check` passes; `blood lint` reports **0 errors**; pre-existing warnings in recent HostGuard/host
-bridge files remain repo-wide, while the REPL files add none. The 115+ stylistic advice items are
-mostly `unmarked_copy` on plain data structs and `bool_param_flag` on internal helpers.
+imports/eval-string sync, metadata/prompts, and CLI `Stdio.Capture` tests), and 6 pure line-editor
+tests — 79 total. `blood check` passes; `blood lint` reports **0 errors, 0 warnings** on Blood
+0.0.26 (the remaining items are advice-only; `blood-lint.json` allows `unwired_export` for the
+documented embedding API wrappers). The 0.0.26 `blood lint --fix` run also removed needless
+literal clones in host-bridge code.
 
 ## 2. Differential conformance against CPython 3.9.6
 

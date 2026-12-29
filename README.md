@@ -177,12 +177,12 @@ rules and key decisions.
 
 ## Development
 
-Requires Blood 0.0.25 (or compatible) and Clang 16+.
+Requires Blood 0.0.26 (pinned in `package.blood`) and Clang 16+.
 
 ```sh
 blood test                      # Blood unit tests (79 tests across lexer/parser/embedding/REPL/editor/language)
 blood check                     # type/ownership/failure checking
-blood lint                      # 0 errors (pre-existing repository warnings/advice remain; REPL files add no warnings)
+blood lint                      # 0 errors, 0 warnings (advice-only; embedding API exports allowed in blood-lint.json)
 blood build pythonplon.cli.main -o ./pythonplon
 python3 tests/tools/oracle.py --bin ./pythonplon      # differential conformance vs CPython 3.9
 python3 tests/tools/cpython_tests.py --bin ./pythonplon # CPython v3.9.6 test subset

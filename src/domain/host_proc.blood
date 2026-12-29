@@ -27,7 +27,7 @@ pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
         let cwd = str_content(vm, cwd_id)
         if cwd.len() > 0 { std.sys.in_dir(mut mut_cmd, cwd) }
     }
-    if guard_denial("process.run".clone(), cmd_text.clone(), "".clone()) is .Some(e) { fail e }
+    if guard_denial("process.run", cmd_text.clone(), "") is .Some(e) { fail e }
     let out = std.sys.Process.run_status(mut_cmd) catch {
         e => fail make_err(CLS_OS_ERROR, "process execution failed: ${e.path}")
     }
@@ -57,7 +57,7 @@ pub fn host_proc_kill(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     let pidv = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "kill expected int pid")
     let sigv = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "kill expected int signal")
     if pidv < 0 { fail make_err(CLS_VALUE_ERROR, "negative pid") }
-    if guard_denial("process.kill".clone(), "${pidv}".clone(), "signal ${sigv}".clone()) is .Some(e) { fail e }
+    if guard_denial("process.kill", "${pidv}".clone(), "signal ${sigv}".clone()) is .Some(e) { fail e }
     std.sys.Process.kill(pidv.to_u64(), sigv.to_i32()) catch { _ => fail make_err(CLS_OS_ERROR, "kill failed") }
     Value.None
 }

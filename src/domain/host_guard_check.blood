@@ -29,7 +29,7 @@ pub fn guard_denial(op: str, target: str, detail: str) -> Option<PyErr> needs { 
 /// Denial for filesystem operations: an `IoError` with kind `Denied`, which
 /// `host_io_error` maps to `PermissionError` with `errno` 13 and `filename`.
 pub fn guard_io_denial(op: str, target: str) -> Option<std.sys.IoError> needs { pythonplon.ports.HostGuard } {
-    if guard_denial_reason(op, target.clone(), "".clone()) is .Some(_reason) {
+    if guard_denial_reason(op, target.clone(), "") is .Some(_reason) {
         .Some(std.sys.io(.Denied, target.clone()))
     } else {
         .None
@@ -41,7 +41,9 @@ pub fn guard_io_denial(op: str, target: str) -> Option<std.sys.IoError> needs { 
 /// outside it. The policy sees the canonical target; errors report the
 /// original path.
 pub fn guard_fs_denial(op: str, path: str) -> Option<std.sys.IoError> needs { pythonplon.ports.HostGuard, std.sys.Fs } {
-    let resolved: Option<str> = try { .Some(std.sys.Fs.resolve(path.clone())?) } catch { _ => .None }
+    let resolved: Option<str> = try { .Some(std.sys.Fs.resolve(path.clone())?) } catch {
+        std.sys.IoError { .. } => .None
+    }
     let canonical = resolved ?? path.clone()
     if guard_denial_reason(op, canonical.clone(), "requested:${guard_target(path.clone())}".clone()) is .Some(_reason) {
         .Some(std.sys.io(.Denied, path.clone()))

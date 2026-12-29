@@ -50,7 +50,7 @@ pub fn host_thread_start(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
     let _ = prog
     let _ = kwargs
     if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "thread_start expected callable") }
-    if guard_denial("thread.start".clone(), "thread".clone(), "spawn".clone()) is .Some(e) { fail e }
+    if guard_denial("thread.start", "thread", "spawn") is .Some(e) { fail e }
     let callargs: Vec<Value> = Vec.new()
     for i in 1..args.len() { callargs.push(args[i]) }
     let call_tuple = new_tuple(mut vm, move callargs)
