@@ -320,7 +320,7 @@ fn repl_loop_inner(mut session: pythonplon.app.ReplSession, client: pythonplon.d
     let running = true
     let exit_code: u8 = 0
     let history = pythonplon.domain.history_new()
-    let tty_editor = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && show_ui
+    let tty_editor = std.sys.Stdio.is_tty(0) && show_ui
     while running {
         pythonplon.ports.Interrupts.clear()
         let cont_prompt = pythonplon.domain.sys_prompt(session.prog, mut session.vm, false, "... ")

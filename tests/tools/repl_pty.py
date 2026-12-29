@@ -587,6 +587,78 @@ def editor_pty_checks(bin_path, timeout=10.0):
         os.close(master)
 
 
+def redirected_stderr_editor_check(bin_path, timeout=10.0):
+    """Raw editing with stdin on a TTY and stderr redirected to a pipe."""
+    master, slave = pty.openpty()
+    set_winsize(slave, rows=30, cols=100)
+    env = dict(os.environ, TERM="xterm-256color", LC_ALL="en_US.UTF-8", PYTHONSTARTUP="")
+
+    def setup():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    proc = subprocess.Popen(
+        [bin_path, "-q"],
+        stdin=slave,
+        stdout=slave,
+        stderr=subprocess.PIPE,
+        close_fds=True,
+        preexec_fn=setup,
+        env=env,
+    )
+    os.close(slave)
+    os.set_blocking(master, False)
+    os.set_blocking(proc.stderr.fileno(), False)
+    tty_buf = b""
+    err_buf = b""
+
+    def pump(limit=0.2):
+        nonlocal tty_buf, err_buf
+        end = time.time() + limit
+        while time.time() < end:
+            fds = [master, proc.stderr.fileno()]
+            r, _, _ = select.select(fds, [], [], 0.02)
+            if not r:
+                continue
+            for fd in r:
+                try:
+                    data = os.read(fd, 65536)
+                except OSError:
+                    data = b""
+                if fd == master:
+                    tty_buf += data
+                else:
+                    err_buf += data
+
+    try:
+        deadline = time.time() + timeout
+        while b"\x1b[?2004h>>> " not in tty_buf and time.time() < deadline:
+            pump(0.1)
+        assert b"\x1b[?2004h>>> " in tty_buf, f"raw prompt missing on /dev/tty: {tty_buf!r}"
+        os.write(master, b"2+3\r")
+        deadline = time.time() + timeout
+        while b"5\r\n" not in tty_buf and time.time() < deadline:
+            pump(0.1)
+        assert b"5\r\n" in tty_buf, f"result missing on tty: {tty_buf[-300:]!r}"
+        deadline = time.time() + timeout
+        while tty_buf.count(b"\x1b[?2004h>>> ") < 3 and time.time() < deadline:
+            pump(0.1)
+        assert b"\x1b[?2004h>>> " in tty_buf[-200:], f"next raw prompt missing: {tty_buf[-200:]!r}"
+        os.write(master, b"\x04")
+        end = time.time() + timeout
+        while time.time() < end and proc.poll() is None:
+            pump(0.05)
+        assert proc.poll() is not None, "redirected-stderr editor did not exit"
+        rc = proc.wait(timeout=1.0)
+        assert rc == 0, f"redirected-stderr exit {rc}"
+        assert b">>>" not in err_buf and b"\x1b" not in err_buf, f"ANSI leaked to stderr pipe: {err_buf!r}"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(master)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(ROOT, "pythonplon"))
@@ -604,10 +676,12 @@ def main():
     assert rc_eof == 0, f"EOF PTY exit {rc_eof}"
     assert b">>> " in raw_eof and b"Traceback" not in raw_eof
     editor_pty_checks(args.bin, args.timeout)
+    redirected_stderr_editor_check(args.bin, args.timeout)
     print("PASS full_pty_visual session")
     print("PASS stream_tty_prompt_split")
     print("PASS eof_pty_exit")
     print("PASS editor_completion_paste_interrupt_input_streaming")
+    print("PASS redirected_stderr_raw_editor")
     if args.visual_out:
         out_dir = args.visual_out
         os.makedirs(out_dir, exist_ok=True)
@@ -640,7 +714,7 @@ def main():
                     check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 print(f"WROTE {args.png}")
-    print("SUMMARY passed=4 failed=0")
+    print("SUMMARY passed=5 failed=0")
 
 
 if __name__ == "__main__":

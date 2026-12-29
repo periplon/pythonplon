@@ -33,13 +33,13 @@ pub struct EmbeddedOutcome {
     globals: Vec<(str, Binding)>
 }
 
-pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
-pub fn run_string(source: str) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
-pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
-pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
-pub fn run_source_with_limits(source: str, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
-pub fn run_string_with_limits(source: str, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
-pub fn run_program_with_limits(prog: Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }
+pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts }
+pub fn run_string(source: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts }
+pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts }
+pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts }
+pub fn run_source_with_limits(source: str, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts }
+pub fn run_string_with_limits(source: str, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts }
+pub fn run_program_with_limits(prog: Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts }
 ```
 
 - `source` is Python 3 source text; `filename` is used in `__file__` and error messages.
@@ -96,16 +96,18 @@ Package {
 ```
 
 Then call `pythonplon.app.run_source(...)` (or `run_embedded` / `run_with_bindings`); the host's
-`main` adds `needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads }`
+`main` adds the same `needs` row with `std.sys.Fs`, `std.sys.Stdio`, `std.sys.Process`, `std.sys.Net`, `std.sys.Random`, `std.sys.Threads`, `HostGuard` and `Interrupts`
 (auto-wired to the default layers) so Python `open`/`os`/`io`/`subprocess`/`os.environ`/`socket`/
 `urandom` can access the host. In tests, wrap the call in `provide { std.sys.SystemFs,
 std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live }`. Use
 `run_string_with_limits` / `run_source_with_limits` to cap steps and wall-clock time.
 
-Embedded stdin is captured too: `run_source_with_input(source, filename, argv, input_text)`,
-`run_string_with_input(source, input_text)` and `run_embedded_with_input(source, bindings, input_text)`
-preload standard input so `input()`, `sys.stdin.readline()`, `read(size)` and `readlines()` read
-from the supplied text before reporting EOF.
+Embedded capture runs read standard input automatically from the active `std.sys.Stdio` layer when
+stdin is not a TTY (for example a `Stdio.Capture` layer with `feed_text`, or a piped host stdin).
+`run_source_with_input(source, filename, argv, input_text)`, `run_string_with_input(source, input_text)`
+and `run_embedded_with_input(source, bindings, input_text)` override that stream with explicit text.
+`input()`, `sys.stdin.readline()`, `read(size)` and `readlines()` consume the text before reporting
+EOF.
 If the host wants pythonplon to read script files through the `SourceLoader` port, it can use
 `pythonplon.ports.SourceLoader` / the `pythonplon.adapters.loaders.SourceLoader.Live` layer, or read
 the text itself and pass it to `run_source`.
@@ -130,7 +132,7 @@ For hosts that want to inspect or extend the interpreter internals, `pythonplon.
 
 - `parse_source(source, filename) -> Program fails { PyErr }` (pure)
 - `vm_init(prog) -> Vm` (pure)
-- `exec_program(prog, mut vm) -> Flow needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { PyErr }`
+- `exec_program(prog, mut vm) -> Flow needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr }`
 - `vm_intern`, `env_define`, `new_str`, `sym_name`, `str_content`
 - `pythonplon.domain.Value` and the typed heap arenas on `Vm`
 
@@ -186,4 +188,4 @@ loop/output streams. `repl_parse` appends a complete entry to the shared `Progra
 dry-run syntax checking and symbol/constant alignment; `repl_exec_block` executes the returned
 `Block` against the persistent VM, returning captured stdout/stderr, an optional stop flag and
 `exit_code`. The CLI adapter in `src/adapters/repl.blood` is the reference line-oriented host;
-see [REPL.md](REPL.md) for behavior, limitations and evidence.
+see [REPL.md](REPL.md) for behavior, status and evidence.

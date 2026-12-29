@@ -15,7 +15,7 @@ fn open_session() -> ReplSession needs {std.sys.Fs, std.sys.Process, std.sys.Net
 }
 
 test "repl persistent globals functions closures and classes" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let a = parse_and_run(mut s, "x = 10\n", true)
         assert a.stdout == ""
@@ -36,7 +36,7 @@ test "repl persistent globals functions closures and classes" {
 }
 
 test "repl expression display underscores and semicolons" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let a = parse_and_run(mut s, "1; 2\n", true)
         assert a.stdout == "1\n2\n"
@@ -61,7 +61,7 @@ test "repl expression display underscores and semicolons" {
 }
 
 test "repl syntax and runtime error recovery" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let bad = parse_and_run(mut s, "1 +\n", true)
         assert bad.stderr.contains("SyntaxError")
@@ -80,7 +80,7 @@ test "repl syntax and runtime error recovery" {
 }
 
 test "repl system exit and caught system exit" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let caught = parse_and_run(mut s, "try:\n    exit(4)\nexcept SystemExit:\n    print('caught')\n", true)
         assert caught.stdout == "caught\n"
@@ -94,7 +94,7 @@ test "repl system exit and caught system exit" {
 }
 
 test "repl imports and eval string constant synchronization" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let a = parse_and_run(mut s, "import math\nmath.sqrt(16)\n", true)
         assert a.stdout == "4.0\n"
@@ -111,7 +111,7 @@ test "repl imports and eval string constant synchronization" {
 }
 
 test "repl interactive metadata and prompts" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let a = parse_and_run(mut s, "print(__name__, '__file__' in globals())\n", true)
         assert a.stdout == "__main__ False\n"
@@ -126,7 +126,7 @@ test "repl interactive metadata and prompts" {
 }
 
 test "repl completions are side-effect free and resolve attributes" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let prep = parse_and_run(mut s, "import math\nimport sys\nclass Box:\n    @property\n    def boom(self):\n        raise RuntimeError('descriptor ran')\n    def twice(self):\n        return 2\nbox = Box()\n", true)
         assert prep.stderr == ""
@@ -148,7 +148,7 @@ test "repl completions are side-effect free and resolve attributes" {
 }
 
 test "repl traceback includes every frame and syntax carets" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let bad = parse_and_run(mut s, "1 +\n", true)
         assert bad.stderr.contains("^")
@@ -162,7 +162,7 @@ test "repl traceback includes every frame and syntax carets" {
 }
 
 test "repl dynamic exec sees later root definitions and displayhook override" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let a = parse_and_run(mut s, "exec('def dyn():\\n    return later()')\n", true)
         assert a.stderr == ""

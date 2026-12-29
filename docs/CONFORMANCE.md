@@ -12,7 +12,7 @@ Covers lexer (15 tests), parser (17 tests), embedding/application API (including
 contextlib programs), the embedding demo, later language/async/complex/host-FS tests, 13 REPL
 tests (input-completeness policy, persistent session, expression display, errors, SystemExit,
 imports/eval-string sync, metadata/prompts, and CLI `Stdio.Capture` tests), 6 pure line-editor
-tests, and an embedded preloaded-stdin test — 80 total. `blood check` passes; `blood lint` reports **0 errors, 0 warnings** on Blood
+tests, an embedded preloaded-stdin test, and an ambient host-stdin test — 81 total. `blood check` passes; `blood lint` reports **0 errors, 0 warnings** on Blood
 0.0.26 (the remaining items are advice-only; `blood-lint.json` allows `unwired_export` for the
 documented embedding API wrappers). The 0.0.26 `blood lint --fix` run also removed needless
 literal clones in host-bridge code.
@@ -698,6 +698,7 @@ python3 tests/tools/repl_pty.py --bin ./pythonplon --visual-out docs/repl --png 
 # PASS stream_tty_prompt_split
 # PASS eof_pty_exit
 # PASS editor_completion_paste_interrupt_input_streaming
+# PASS redirected_stderr_raw_editor
 ```
 
 The PTY harness drives a real 100×30 PTY (waiting for each prompt and asserting the
@@ -710,16 +711,17 @@ traceback recovery, and SystemExit. The editor PTY check additionally exercises 
 grapheme-aware UTF-8 Delete, Ctrl-U kill, Up history recall, tab completion (bare names and
 `sys.path`), bracketed multi-line paste, Ctrl-C prompt cancellation, SIGINT during evaluation with
 termios canonical/echo/ISIG restoration assertions, interactive `input()`, and streaming output
-arrival before entry completion, plus SIGINT during `time.sleep`, a large `sorted(list(range(...)))`
-and a blocked `input()`. The pipe conformance suite now covers 48 scenarios, including stdin
+arrival before entry completion, plus SIGINT during `time.sleep`, a large `sorted(list(range(...)))`,
+a blocked `input()`, and raw editing with stderr redirected to a pipe (rendering via `/dev/tty`).
+The pipe conformance suite now covers 48 scenarios, including stdin
 bridges for `-c`, script files and initial `-i -c`, `input()` prompt/EOF, shared stdin buffer for
 `sys.stdin.readline()`/`read()`, `sys.displayhook`
 overrides, non-str `sys.ps1`, builtin help format, full credits/license repr, `sys.path[0] == ''`,
 dynamic `exec()` functions calling later root definitions, multi-frame tracebacks, syntax carets,
 `-i` after script/`-c`, cwd imports, script-level `__file__` removal, exit keywords/arity,
 whitespace-only blank lines, dedent errors, and the original 20 core cases. Final gates: Blood
-tests **80 / 80**, oracle **39 / 39 files (~2575 checks)**, CPython subset **15 / 15 files, 88
-tests**, REPL conformance **48 / 48**, real-PTY checks **4 / 4**, `blood check`/`blood build`
+tests **81 / 81**, oracle **39 / 39 files (~2575 checks)**, CPython subset **15 / 15 files, 88
+tests**, REPL conformance **48 / 48**, real-PTY checks **5 / 5**, `blood check`/`blood build`
 clean, `blood lint` 0 warnings. The previously documented REPL limitations are implemented:
 interruptible long builtins/stdin/network/FIFO I/O, shared pump across REPL/script/batch/initial
 blocks, and embedded input via `run_*_with_input`; design notes are documented in `docs/REPL.md`.

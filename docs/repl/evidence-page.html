@@ -242,9 +242,9 @@ a { color: var(--accent); }
       <section class="card">
         <h2>Verified by</h2>
         <div class="metrics">
-          <div class="metric"><div class="num">80/80</div><div class="label">Blood unit tests</div></div>
+          <div class="metric"><div class="num">81/81</div><div class="label">Blood unit tests</div></div>
           <div class="metric"><div class="num">48/48</div><div class="label">REPL pipe scenarios</div></div>
-          <div class="metric"><div class="num">4/4</div><div class="label">real PTY checks</div></div>
+          <div class="metric"><div class="num">5/5</div><div class="label">real PTY checks</div></div>
           <div class="metric"><div class="num">39/39</div><div class="label">oracle files · 2575 checks</div></div>
         </div>
       </section>
@@ -339,9 +339,9 @@ ZeroDivisionError: division by zero</span>
         <table>
           <thead><tr><th>Gate</th><th>Result</th><th>Coverage</th></tr></thead>
           <tbody>
-            <tr><td>Blood unit tests</td><td class="result">80 / 80</td><td>editor, completion, traceback, dynamic, REPL tests</td></tr>
+            <tr><td>Blood unit tests</td><td class="result">81 / 81</td><td>editor, completion, traceback, dynamic, REPL tests</td></tr>
             <tr><td>REPL conformance</td><td class="result">48 / 48</td><td>pipe/script scenarios vs CPython</td></tr>
-            <tr><td>Real PTY harness</td><td class="result">4 / 4</td><td>visual + stream split + EOF + editor/interrupt/input/streaming</td></tr>
+            <tr><td>Real PTY harness</td><td class="result">5 / 5</td><td>visual + stream split + EOF + editor/interrupt/input/streaming + redirected-stderr raw editor</td></tr>
             <tr><td>Oracle corpus</td><td class="result">39 / 39</td><td>~2575 checks</td></tr>
             <tr><td>CPython subset</td><td class="result">15 / 15</td><td>88 tests</td></tr>
           </tbody>
@@ -351,13 +351,10 @@ ZeroDivisionError: division by zero</span>
   </section>
 
   <section class="section">
-    <h2>Design notes</h2>
+    <h2>Implemented capabilities</h2>
     <div class="limits">
       <ul>
-        <li>Interrupt delivery is cooperative: evaluator checkpoints and sliced builtins (<code>time.sleep</code>, iteration/sort, file/FIFO/network I/O, blocked stdin reads) poll frequently; future blocking host calls should use the same polling loop.</li>
-        <li>Raw-mode editing, history, tab completion and bracketed paste intentionally activate only when stdin and stderr are TTYs; piped stdin or redirected stderr uses canonical OS editing with the shared pump for byte-stable transcripts.</li>
-        <li>Embedded capture runs receive input through the explicit host bridge <code>run_source_with_input</code>, <code>run_string_with_input</code> or <code>run_embedded_with_input</code>.</li>
-        <li>All previously documented gaps are implemented: raw readline editing, shared stdin/input across REPL/script/batch/initial blocks, embedded input bridges, streaming output, interruptible long builtins and stdin/network/FIFO reads and writes, SIGINT during evaluation, multi-frame tracebacks with carets and module/dynamic filenames, dynamic <code>exec()</code>/<code>eval()</code> calling later root definitions, <code>sys.displayhook</code> overrides, richer <code>help()</code>, full credits/license, non-<code>str</code> prompts and <code>sys.path[0] == ''</code>.</li>
+        <li>All previously documented gaps are implemented: raw readline editing (including <code>/dev/tty</code> rendering with redirected stderr), shared stdin/input across REPL/script/batch/initial blocks, ambient and explicit embedded host-stdin bridges, streaming output, interruptible long builtins and stdin/network/FIFO I/O, SIGINT during evaluation, multi-frame tracebacks with carets and module/dynamic filenames, dynamic <code>exec()</code>/<code>eval()</code> calling later root definitions, <code>sys.displayhook</code> overrides, richer <code>help()</code>, full credits/license, non-<code>str</code> prompts and <code>sys.path[0] == ''</code>.</li>
       </ul>
     </div>
   </section>

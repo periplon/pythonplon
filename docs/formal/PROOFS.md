@@ -699,5 +699,7 @@ remains future work.
   waits on replies in
   10 ms slices, sets the shared cancellation flag on interrupt and fails after a `Cancelled` reply.
   CLI script/batch and the initial `-i` block share `run_program_streamed`/`repl_loop_with_initial`,
-  and embedded capture runs expose `run_*_with_input`. Verified by 80 Blood tests, 48 pipe
-  scenarios, 4 PTY checks, and the oracle/CPython suites.
+  and embedded capture runs automatically preload ambient host `Stdio` when stdin is not a TTY
+  (explicit `run_*_with_input` overrides). Raw editing renders through `/dev/tty` when stderr is
+  redirected. Verified by 81 Blood tests, 48 pipe scenarios, 5 PTY checks, and the oracle/CPython
+  suites.

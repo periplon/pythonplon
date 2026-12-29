@@ -29,7 +29,7 @@ layer Guard.DenyRules: pythonplon.ports.HostGuard {
 }
 
 test "host guard hook denies filtered file reads and allows other reads" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
         let root = std.r#test.TempDir.with_prefix("pythonplon-guard")?.keep()
         let dir = std.path.join(root, "t.txt")
         let w = try { std.sys.Fs.write(dir.clone(), std.bytes.of_str("hello"))? }
@@ -49,7 +49,7 @@ test "host guard hook denies filtered file reads and allows other reads" {
 }
 
 test "host guard hook filters process, network, env and threads" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
         let proc_src = "import subprocess\ntry:\n    subprocess.run(['rm', '-rf', '/tmp/nope'])\nexcept PermissionError:\n    print('PROC_DENIED')\nexcept OSError:\n    print('PROC_DENIED')\n"
         let p = pythonplon.app.run_string(proc_src)
         assert p.stdout.contains("PROC_DENIED")
@@ -63,7 +63,7 @@ test "host guard hook filters process, network, env and threads" {
 }
 
 test "host guard resolves symlinks so allowed prefixes cannot alias denied targets" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
         let root = std.r#test.TempDir.with_prefix("pythonplon-guard-symlink")?.keep()
         let secret_dir = std.path.join(root, "secret_dir")
         std.sys.Fs.make_dir_all(secret_dir.clone())?

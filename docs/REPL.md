@@ -36,9 +36,11 @@ application session in `src/application/repl.blood`.
   live VM arenas without invoking descriptors (`src/domain/repl_complete.blood`): bare names from
   environment 0/builtins and dotted attributes on modules, classes, instances and builtin types;
   a unique completion or common prefix is inserted, otherwise candidates are listed. When stdin
-  is piped or stderr is redirected the loop deliberately uses canonical OS line editing with the
-  same I/O pump instead of raw ANSI rendering (no history/tab/paste editing), preserving
-  byte-for-byte pipe transcripts.
+  is piped the loop deliberately uses canonical OS line editing with the same I/O pump instead
+  of raw ANSI rendering (no history/tab/paste editing), preserving byte-for-byte pipe transcripts.
+  When stdin is a TTY but stderr is redirected, the raw editor renders through `/dev/tty` if a
+  controlling terminal is available and falls back to canonical editing otherwise, so redirected
+  logs never receive ANSI control sequences.
 - **Expression display**: every top-level expression statement is displayed with `repr`, including
   multiple expressions on one line (`1; 2` prints `1` then `2`), `print(3); 4` (`3` then `4`), and
   expressions at top level inside `if`/`for` blocks. `None` is suppressed. Expressions inside
@@ -72,7 +74,8 @@ application session in `src/application/repl.blood`.
   buffer as the REPL line reader, so lines past the code line are visible to Python and vice
   versa. `input()` raises `EOFError` at end of input. For embedded hosts, `run_source_with_input`,
   `run_string_with_input` and `run_embedded_with_input` preload a text stdin buffer for capture
-  runs.
+  runs; otherwise embedded capture runs automatically read ambient host stdin from `Stdio` when
+  stdin is not a TTY (and consume nothing when stdin is an interactive TTY).
 - **Ctrl-C during evaluation**: in the interactive loop `SIGINT` is watched on the main thread via
   `pythonplon.ports.Interrupts` (`Interrupts.Watch` layer) and polled at VM checkpoints every 256
   steps/expressions and inside long builtins; it raises `KeyboardInterrupt` as an ordinary `PyErr`
@@ -162,8 +165,9 @@ python3 tests/tools/repl_pty.py --bin ./pythonplon \
     --visual-out docs/repl                                   # real PTY + stream split checks
 ```
 
-`repl_pty.py` checks four real-terminal cases: a full-PTY visual session, a split-stream TTY
-session (stdout/stderr captured separately), Ctrl-D EOF exit, and an editor session exercising
+`repl_pty.py` checks five real-terminal cases: a full-PTY visual session, a split-stream TTY
+session (stdout/stderr captured separately), Ctrl-D EOF exit, a redirected-stderr raw-editor
+session rendering through `/dev/tty`, and an editor session exercising
 cursor/history/UTF-8 deletion, Ctrl-U kill, tab completion, bracketed multi-line paste, Ctrl-C at
 the prompt, SIGINT during evaluation (loops, `time.sleep`, a large sort/list, and a blocked
 `input()`), terminal-mode restoration assertions, interactive `input()`, and streaming output
@@ -175,16 +179,11 @@ the raw editor; the transcript is produced by a small VT100 screen emulator and 
 a rendering of that final screen. The session exercises persistence, multiline `def`, expression
 display, `_`, custom `sys.ps1`, traceback recovery and `SystemExit`.
 
-## Design notes
+## Status
 
-- Interrupt delivery is cooperative by design: evaluator checkpoints poll every 256 ticks and
-  sliced builtins (`time.sleep`, iteration/sort, file/FIFO/network I/O, stdin) poll every few
-  milliseconds to a few thousand operations. There are no known unsliced blocking operations in
-  the REPL's supported builtins; future blocking host calls should use the same `vm_poll_builtin`
-  loop or an interruptible I/O request.
-- Raw-mode line editing, history, tab completion and bracketed paste intentionally require stdin
-  and stderr to be TTYs, because ANSI redraws must not corrupt redirected logs; non-TTY input
-  uses canonical OS line editing with the shared pump for byte-stable transcripts.
-- Embedded capture runs receive stdin through the explicit host bridge
-  `run_source_with_input`, `run_string_with_input` or `run_embedded_with_input` (no ambient
-  process stdin is consumed by embedded hosts).
+All previously documented interactive-REPL limitations are implemented: raw line editing (with
+`/dev/tty` rendering when stderr is redirected), shared stdin/input across REPL/script/batch/initial
+blocks, automatic embedded host-stdin capture plus explicit `run_*_with_input` overrides, streaming
+output, interruptible long builtins and stdin/network/FIFO I/O, multi-frame tracebacks with carets,
+and dynamic `exec()`/`eval()` root snapshots. Interrupt polling runs at evaluator checkpoints and
+inside sliced builtins as described in the Ctrl-C section above.
