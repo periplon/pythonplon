@@ -457,7 +457,7 @@ fn time_wall_now_ns(vm: Vm) -> i64 {
     }
 }
 
-fn builtin_time_sleep(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+fn builtin_time_sleep(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("sleep", kwargs)?
     need_count("sleep", args, 1, 1)?
     let sec = match args[0] {
@@ -471,10 +471,16 @@ fn builtin_time_sleep(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -
     let ns_f = sec * 1000000000.0
     let ns: u64 = if ns_f > 9000000000000000000.0 { 9000000000000000000u64 } else { ns_f.to_u64() }
     let start = std.perf.now_ns()
+    let mut_next_poll = start
     let going = true
     while going {
         let cur = std.perf.now_ns()
-        if cur.wrapping_sub(start) >= ns { going = false }
+        if cur.wrapping_sub(start) >= ns {
+            going = false
+        } else if cur >= mut_next_poll {
+            vm_poll_builtin(mut vm)?
+            mut_next_poll = cur + 1_000_000
+        }
     }
     Value.None
 }
@@ -561,6 +567,55 @@ fn builtin_sorted(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
     sort_values(prog, mut vm, move items, key_v, reverse)?
 }
 
+fn sort_i64_interruptible(mut vm: Vm, mut nums: Vec<i64>) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+    let n = nums.len()
+    if n <= 1 { return () }
+    let tmp: Vec<i64> = Vec.filled(n, 0)
+    let width: u64 = 1
+    let mut_w = width
+    while mut_w < n {
+        let mut_start: u64 = 0
+        while mut_start < n {
+            let mid = std.num.min(mut_start + mut_w, n)
+            let end = std.num.min(mid + mut_w, n)
+            let mut_i = mut_start
+            let mut_j = mid
+            let mut_k = mut_start
+            while mut_i < mid && mut_j < end {
+                if nums[mut_i] <= nums[mut_j] {
+                    tmp[mut_k] = nums[mut_i]
+                    mut_i += 1
+                } else {
+                    tmp[mut_k] = nums[mut_j]
+                    mut_j += 1
+                }
+                mut_k += 1
+                vm_builtin_tick(mut vm)?
+            }
+            while mut_i < mid {
+                tmp[mut_k] = nums[mut_i]
+                mut_i += 1
+                mut_k += 1
+                vm_builtin_tick(mut vm)?
+            }
+            while mut_j < end {
+                tmp[mut_k] = nums[mut_j]
+                mut_j += 1
+                mut_k += 1
+                vm_builtin_tick(mut vm)?
+            }
+            let mut_c = mut_start
+            while mut_c < end {
+                nums[mut_c] = tmp[mut_c]
+                mut_c += 1
+                vm_builtin_tick(mut vm)?
+            }
+            mut_start += mut_w * 2
+        }
+        mut_w *= 2
+    }
+}
+
 /// Stable sort helper shared by `sorted` and `list.sort`; reuses the input
 /// buffer instead of allocating a parallel output vector.
 pub fn sort_sequence(prog: Program, mut vm: Vm, mut items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
@@ -575,7 +630,11 @@ pub fn sort_sequence(prog: Program, mut vm: Vm, mut items: Vec<Value>, key_v: Op
             for x in items {
                 if x is .Int(n) { nums.push(n) }
             }
-            nums.sort()
+            if vm.interrupts_armed && nums.len() > 50000 {
+                sort_i64_interruptible(mut vm, mut nums)?
+            } else {
+                nums.sort()
+            }
             items.clear()
             if reverse {
                 let ri = nums.len()
@@ -589,6 +648,7 @@ pub fn sort_sequence(prog: Program, mut vm: Vm, mut items: Vec<Value>, key_v: Op
             return ()
         }
         items.sort_by({ a, b => {
+            vm_builtin_tick(mut vm)?
             let base = py_order(prog, mut vm, a, b, "<")?
             if base == 0 { return .Equal }
             let lt = if reverse { base > 0 } else { base < 0 }
@@ -602,6 +662,7 @@ pub fn sort_sequence(prog: Program, mut vm: Vm, mut items: Vec<Value>, key_v: Op
         pairs.push((k, x))
     }
     pairs.sort_by({ a, b => {
+        vm_builtin_tick(mut vm)?
         let base = py_order(prog, mut vm, a.0, b.0, "<")?
         if base == 0 { return .Equal }
         let lt = if reverse { base > 0 } else { base < 0 }
@@ -637,6 +698,7 @@ fn builtin_reversed(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
         let out: Vec<Value> = Vec.new()
         let mut_i: i64 = n.to_i64() - 1
         while mut_i >= 0 {
+            vm_builtin_tick(mut vm)?
             if str_char_at(s, mut_i.to_u64()) is .Some(cp) {
                 let ch = new_str(mut vm, std.text.from_scalar(cp))
                 out.push(ch)
@@ -651,6 +713,7 @@ fn builtin_reversed(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
         let out: Vec<Value> = Vec.new()
         let mut_i: i64 = n.to_i64() - 1
         while mut_i >= 0 {
+            vm_builtin_tick(mut vm)?
             out.push(.Int(r.start + mut_i * r.step))
             mut_i -= 1
         }
@@ -1822,15 +1885,15 @@ fn builtin_stream_writelines(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs
     .None
 }
 
-fn builtin_stdin_readline(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+fn builtin_stdin_readline(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("readline", kwargs)?
     need_count("readline", args, 0, 1)?
-    let (st, mut_data) = vm_read_line(mut vm)
+    let (st, mut_data) = vm_read_line(mut vm)?
     let _ = st
     new_str(mut vm, mut_data)
 }
 
-fn builtin_stdin_read_size(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+fn builtin_stdin_read_size(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("read", kwargs)?
     need_count("read", args, 0, 1)?
     let mut_n: i64 = -1
@@ -1844,22 +1907,22 @@ fn builtin_stdin_read_size(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
     }
     if mut_n == 0 { return new_str(mut vm, "") }
     if mut_n < 0 {
-        let (st, data) = vm_read_all(mut vm)
+        let (st, data) = vm_read_all(mut vm)?
         let _ = st
         return new_str(mut vm, data)
     }
-    let (st, data) = vm_read_some(mut vm, mut_n.to_u64())
+    let (st, data) = vm_read_some(mut vm, mut_n.to_u64())?
     let _ = st
     new_str(mut vm, data)
 }
 
-fn builtin_stdin_readlines(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+fn builtin_stdin_readlines(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("readlines", kwargs)?
     need_count("readlines", args, 0, 1)?
     let items: Vec<Value> = Vec.new()
     let going = true
     while going {
-        let (st, data) = vm_read_line(mut vm)
+        let (st, data) = vm_read_line(mut vm)?
         if data.len() == 0 {
             let _ = st
             going = false
@@ -2775,7 +2838,12 @@ pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Va
         if v is .Int(n) {
             let out: Vec<u8> = Vec.new()
             if n < 0 { fail make_err(CLS_VALUE_ERROR, "negative count") }
-            for _ in 0..n.to_u64() { out.push_byte(0) }
+            let mut_bi: u64 = 0
+            while mut_bi < n.to_u64() {
+                vm_builtin_tick(mut vm)?
+                out.push_byte(0)
+                mut_bi += 1
+            }
             return if as_ba { new_bytearray(mut vm, move out) } else { new_bytes(mut vm, move out) }
         }
         if v is .Str(_) {

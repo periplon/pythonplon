@@ -36,8 +36,9 @@ application session in `src/application/repl.blood`.
   live VM arenas without invoking descriptors (`src/domain/repl_complete.blood`): bare names from
   environment 0/builtins and dotted attributes on modules, classes, instances and builtin types;
   a unique completion or common prefix is inserted, otherwise candidates are listed. When stdin
-  is piped or stderr is redirected the loop uses canonical OS line editing with the same I/O pump,
-  preserving byte-for-byte pipe transcripts.
+  is piped or stderr is redirected the loop deliberately uses canonical OS line editing with the
+  same I/O pump instead of raw ANSI rendering (no history/tab/paste editing), preserving
+  byte-for-byte pipe transcripts.
 - **Expression display**: every top-level expression statement is displayed with `repr`, including
   multiple expressions on one line (`1; 2` prints `1` then `2`), `print(3); 4` (`3` then `4`), and
   expressions at top level inside `if`/`for` blocks. `None` is suppressed. Expressions inside
@@ -61,18 +62,28 @@ application session in `src/application/repl.blood`.
   `<string>` frames and imported module filenames) and print every frame in CPython order;
   `KeyboardInterrupt` uses the same path.
 - **Stdio and streaming**: the REPL installs a scoped `PoolTasks` I/O pump (one shared request
-  channel, per-client reply channels) for the session. `print`, `sys.stdout.write`/`writelines`,
-  `sys.stderr.write`, expression display and `help()` stream to the terminal as they execute,
-  preserving interleaving instead of waiting for the entry to finish. `input(prompt)` writes its
-  prompt, waits for the write acknowledgement, then reads a line; `sys.stdin.readline()`,
-  `readline(size)`/`read()` and `readlines()` consume the same stdin buffer as the REPL line
-  reader, so lines past the code line are visible to Python and vice versa. `input()` raises
-  `EOFError` at end of input.
+  channel, per-client reply channels) for the session; the same pump now also runs CLI script,
+  `-c`, batch-stdin and the initial `-i script`/`-i -c` block, so output streams as it is produced
+  and `input()`/`sys.stdin` work outside interactive REPL entries too. `print`,
+  `sys.stdout.write`/`writelines`, `sys.stderr.write`, expression display and `help()` stream to
+  the terminal as they execute, preserving interleaving instead of waiting for the entry to
+  finish. `input(prompt)` writes its prompt, waits for the write acknowledgement, then reads a
+  line; `sys.stdin.readline()`, `readline(size)`/`read()` and `readlines()` consume the same stdin
+  buffer as the REPL line reader, so lines past the code line are visible to Python and vice
+  versa. `input()` raises `EOFError` at end of input. For embedded hosts, `run_source_with_input`,
+  `run_string_with_input` and `run_embedded_with_input` preload a text stdin buffer for capture
+  runs.
 - **Ctrl-C during evaluation**: in the interactive loop `SIGINT` is watched on the main thread via
   `pythonplon.ports.Interrupts` (`Interrupts.Watch` layer) and polled at VM checkpoints every 256
-  steps/expressions; it raises `KeyboardInterrupt` as an ordinary `PyErr` (catchable by user
-  `try`/`except`, formatted as a traceback when uncaught), and the next prompt is ready for input.
-  Ctrl-C at the raw prompt cancels the current line without involving the signal watcher.
+  steps/expressions and inside long builtins; it raises `KeyboardInterrupt` as an ordinary `PyErr`
+  (catchable by user `try`/`except`, formatted as a traceback when uncaught), and the next prompt
+  is ready for input. Ctrl-C at the raw prompt cancels the current line without involving the
+  signal watcher. Interruptible builtins include `time.sleep`, iteration/collection builtins
+  (`list`/`tuple`/`set`/`sorted`/`reversed` construction, large `int` and mixed/key sorts),
+  interruptible network `connect`/`accept`/`recv`, file reads via nonblocking fd polling, and
+  stdin `input()`/`readline()`/`read()`/`readlines()` waits: the pump polls fd 0 with a short
+  timeout and a cancellation flag, so a pending signal cancels the read and leaves the pump ready
+  for the next prompt.
 - **Modules and imports**: all embedded shims are registered at session startup, and each parsed
   entry with static imports runs the stdlib module loader for that entry before execution.
   `import math`, `json`, `collections`, `functools`, `csv`, `io`, etc. work in any later entry;
@@ -133,12 +144,19 @@ The interactive signal watcher (`src/adapters/repl_signals.blood`) is opened on 
 for each session and supplied as `pythonplon.ports.Interrupts.Watch`; non-interactive and worker
 paths use `Interrupts.Off` (worker threads are also skipped by the main-thread interrupt check).
 Stale signals are cleared when an entry is accepted and at session start, and interrupt polling
-only runs while a REPL entry is executing (`vm.interrupts_armed`).
+only runs while a REPL entry is executing (`vm.interrupts_armed`). `vm_poll_builtin` checks the
+deadline and consumes interrupts for long builtins (`vm_builtin_tick`/`vm.poll_ticks` throttle
+sort comparators and collection loops); `io_request_vm` waits on its reply channel in short
+slices, takes the interrupt, sets the shared `IoClient.cancel` flag and raises after the pump
+returns `IoStatus.Cancelled`. The pump (`PumpInput`) polls fd 0 with `std.sys.Poll` when stdin is
+interruptible (TTY/pipe/regular file), falling back to blocking reads for capture streams. CLI
+script/batch runs use `run_program_streamed` (no interactive interrupt arming) and embedded
+capture runs can preload `Vm.capture_stdin` through the `run_*_with_input` APIs.
 
 ## Testing and visual evidence
 
 ```sh
-python3 tests/tools/repl_conformance.py --bin ./pythonplon   # 45 pipe/scripted scenarios
+python3 tests/tools/repl_conformance.py --bin ./pythonplon   # 48 pipe/scripted scenarios
 python3 tests/tools/repl_pty.py --bin ./pythonplon \
     --visual-out docs/repl                                   # real PTY + stream split checks
 ```
@@ -146,8 +164,9 @@ python3 tests/tools/repl_pty.py --bin ./pythonplon \
 `repl_pty.py` checks four real-terminal cases: a full-PTY visual session, a split-stream TTY
 session (stdout/stderr captured separately), Ctrl-D EOF exit, and an editor session exercising
 cursor/history/UTF-8 deletion, Ctrl-U kill, tab completion, bracketed multi-line paste, Ctrl-C at
-the prompt, SIGINT during evaluation with terminal-mode restoration assertions, interactive
-`input()`, and streaming output timing. It waits for each prompt and records the raw bytes,
+the prompt, SIGINT during evaluation (loops, `time.sleep`, a large sort/list, and a blocked
+`input()`), terminal-mode restoration assertions, interactive `input()`, and streaming output
+timing. It waits for each prompt and records the raw bytes,
 screen-emulated transcript and syntax-coloured HTML in `docs/repl/repl-session.{raw,txt,html}`;
 `--png` renders the HTML to `docs/repl/repl-session.png` with headless Chrome/Chromium and fails
 loudly if no browser is available. The raw PTY bytes contain ANSI cursor-control sequences from
@@ -157,13 +176,12 @@ display, `_`, custom `sys.ps1`, traceback recovery and `SystemExit`.
 
 ## Remaining limitations
 
-- Interrupts are polled at evaluator checkpoints (statements/expressions/generator ops) about
-  every 256 ticks. A single long-running blocking builtin call (`time.sleep`, a huge builtin
-  sort/list construction, file/network I/O, or `input()`/`readline()` waiting for a line) does
-  not poll until that call returns.
-- Raw-mode editing and tab completion are enabled only when stdin and stderr are TTYs. With
-  piped stdin or redirected stderr the loop deliberately uses canonical OS line editing and the
-  shared pump (no prompt history/tab/paste editing), so pipe transcripts stay byte-stable.
-- Interactive stdin (`input()`, `sys.stdin.read*`) is served by the REPL I/O pump; non-interactive
-  script/batch runs and embedded interpreters keep the in-memory capture stream unless the host
-  provides its own input bridge.
+- Interrupt delivery is cooperative. Evaluator checkpoints and the sliced builtins above poll
+  interrupts every few milliseconds to a few thousand operations; a single blocking OS call that
+  cannot be sliced (a blocking FIFO/device `write` or `open`, or DNS resolution) can still delay
+  `KeyboardInterrupt` until that syscall returns.
+- Raw-mode line editing, history, tab completion and bracketed paste require stdin and stderr to
+  be TTYs; with piped stdin or redirected stderr the loop intentionally uses canonical OS line
+  editing and the shared pump so pipe transcripts stay byte-stable.
+- Embedded capture runs have no automatic host stdin stream; hosts pass input explicitly with
+  `run_source_with_input`, `run_string_with_input` or `run_embedded_with_input`.

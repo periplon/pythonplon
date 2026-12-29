@@ -242,8 +242,8 @@ a { color: var(--accent); }
       <section class="card">
         <h2>Verified by</h2>
         <div class="metrics">
-          <div class="metric"><div class="num">79/79</div><div class="label">Blood unit tests</div></div>
-          <div class="metric"><div class="num">45/45</div><div class="label">REPL pipe scenarios</div></div>
+          <div class="metric"><div class="num">80/80</div><div class="label">Blood unit tests</div></div>
+          <div class="metric"><div class="num">48/48</div><div class="label">REPL pipe scenarios</div></div>
           <div class="metric"><div class="num">4/4</div><div class="label">real PTY checks</div></div>
           <div class="metric"><div class="num">39/39</div><div class="label">oracle files · 2575 checks</div></div>
         </div>
@@ -339,8 +339,8 @@ ZeroDivisionError: division by zero</span>
         <table>
           <thead><tr><th>Gate</th><th>Result</th><th>Coverage</th></tr></thead>
           <tbody>
-            <tr><td>Blood unit tests</td><td class="result">79 / 79</td><td>editor, completion, traceback, dynamic, REPL tests</td></tr>
-            <tr><td>REPL conformance</td><td class="result">45 / 45</td><td>pipe/script scenarios vs CPython</td></tr>
+            <tr><td>Blood unit tests</td><td class="result">80 / 80</td><td>editor, completion, traceback, dynamic, REPL tests</td></tr>
+            <tr><td>REPL conformance</td><td class="result">48 / 48</td><td>pipe/script scenarios vs CPython</td></tr>
             <tr><td>Real PTY harness</td><td class="result">4 / 4</td><td>visual + stream split + EOF + editor/interrupt/input/streaming</td></tr>
             <tr><td>Oracle corpus</td><td class="result">39 / 39</td><td>~2575 checks</td></tr>
             <tr><td>CPython subset</td><td class="result">15 / 15</td><td>88 tests</td></tr>
@@ -354,10 +354,10 @@ ZeroDivisionError: division by zero</span>
     <h2>Known limits, stated plainly</h2>
     <div class="limits">
       <ul>
-        <li>Interrupts are polled at evaluator checkpoints; a single long blocking builtin call (sleep, huge builtin sort/list, file/network I/O, or waiting on <code>input()</code>) does not poll until it returns.</li>
-        <li>Raw-mode editing, history, tab completion and bracketed paste activate only when stdin and stderr are TTYs; piped stdin or redirected stderr deliberately uses canonical OS editing with the shared pump.</li>
-        <li>Interactive stdin (<code>input()</code>, <code>sys.stdin.read*</code>) is served by the REPL pump; non-interactive script/batch and embedded runs keep the in-memory capture stream unless the host supplies an input bridge.</li>
-        <li>Previously listed gaps now implemented: raw readline editing, shared stdin/input, streaming output, SIGINT during evaluation, multi-frame tracebacks with carets and module/dynamic filenames, dynamic <code>exec()</code>/<code>eval()</code> calling later root definitions, <code>sys.displayhook</code> overrides, richer <code>help()</code>, full credits/license, non-<code>str</code> prompts and <code>sys.path[0] == ''</code>.</li>
+        <li>Interrupt delivery is cooperative: evaluator checkpoints and sliced builtins (<code>time.sleep</code>, iteration/sort, file reads, socket connect/accept/recv, blocked stdin reads) poll frequently, but a single unsliced blocking OS call (FIFO/device write/open or DNS lookup) can delay interruption until it returns.</li>
+        <li>Raw-mode editing, history, tab completion and bracketed paste activate only when stdin and stderr are TTYs; piped stdin or redirected stderr deliberately uses canonical OS editing with the shared pump for byte-stable transcripts.</li>
+        <li>Embedded capture runs pass input explicitly with <code>run_source_with_input</code>, <code>run_string_with_input</code> or <code>run_embedded_with_input</code>.</li>
+        <li>Previously listed gaps now implemented: raw readline editing, shared stdin/input across REPL/script/batch/initial blocks, embedded input bridges, streaming output, interruptible long builtins and stdin, SIGINT during evaluation, multi-frame tracebacks with carets and module/dynamic filenames, dynamic <code>exec()</code>/<code>eval()</code> calling later root definitions, <code>sys.displayhook</code> overrides, richer <code>help()</code>, full credits/license, non-<code>str</code> prompts and <code>sys.path[0] == ''</code>.</li>
       </ul>
     </div>
   </section>

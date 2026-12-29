@@ -225,6 +225,8 @@ pub struct Vm {
     io: VmIo
     interrupts_armed: bool
     main_thread_id: u64
+    poll_ticks: u64
+    capture_stdin: str
 }
 
 // ---- construction --------------------------------------------------------
@@ -313,6 +315,8 @@ pub fn vm_init(prog: Program) -> Vm {
         io: .Capture,
         interrupts_armed: false,
         main_thread_id: std.perf.thread_id(),
+        poll_ticks: 0,
+        capture_stdin: "",
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -454,6 +458,8 @@ pub fn vm_clone(vm: Vm) -> Vm {
         io: .Capture,
         interrupts_armed: false,
         main_thread_id: vm.main_thread_id,
+        poll_ticks: vm.poll_ticks,
+        capture_stdin: vm.capture_stdin.clone(),
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -538,6 +544,8 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         io: .Capture,
         interrupts_armed: false,
         main_thread_id: vm.main_thread_id,
+        poll_ticks: vm.poll_ticks,
+        capture_stdin: "",
     }
 }
 
@@ -955,6 +963,28 @@ pub fn vm_set_repl_mode(mut vm: Vm, on: bool) {
 pub fn vm_set_interrupts_armed(mut vm: Vm, on: bool) {
     vm.interrupts_armed = on
     vm.checks_on = vm.max_steps != 0 || vm.deadline_ns != 0 || vm.has_threads || vm.interrupts_armed
+}
+
+/// Polls host interrupts and wall-clock deadlines from long-running builtins.
+pub fn vm_poll_builtin(mut vm: Vm) needs { pythonplon.ports.Interrupts } fails { PyErr } {
+    if vm.deadline_ns > 0 {
+        let now = std.perf.now_ns().to_i64()
+        if now > vm.deadline_ns {
+            fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
+        }
+    }
+    if vm.interrupts_armed && vm.main_thread_id == std.perf.thread_id() {
+        if pythonplon.ports.Interrupts.take() {
+            fail make_err(CLS_KEYBOARD_INTERRUPT, "")
+        }
+    }
+}
+
+pub fn vm_builtin_tick(mut vm: Vm) needs { pythonplon.ports.Interrupts } fails { PyErr } {
+    vm.poll_ticks += 1
+    if (vm.poll_ticks & 1023) == 0 {
+        vm_poll_builtin(mut vm)?
+    }
 }
 
 pub fn vm_reset_limits(mut vm: Vm, max_steps: u64, timeout_ms: u64) {

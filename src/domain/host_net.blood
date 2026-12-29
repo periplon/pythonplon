@@ -14,17 +14,86 @@ fn net_arg_int(mut vm: Vm, args: [Value], idx: u64, fname: str) -> i64 fails { P
     as_int(args[idx]) ?? fail make_err(CLS_TYPE_ERROR, "${fname} expected int")
 }
 
-pub fn host_net_connect(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_connect(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let host = net_arg_str(mut vm, args, 0, "net_connect")?
     let port = net_arg_int(mut vm, args, 1, "net_connect")?
     let addr = std.sys.SocketAddr.parse_ip(host, port.to_u16()) catch { _ => fail make_err(CLS_VALUE_ERROR, "invalid host address") }
     if guard_denial("net.connect", socket_addr_text(addr), "connect") is .Some(e) { fail e }
-    let fd = std.sys.Net.connect(addr, Option.None) catch { e => fail host_io_error(e) }
-    .Int(std.os.into_raw(fd).to_i64())
+    let started = std.sys.Net.connect_start(addr) catch { e => fail host_io_error(e) }
+    match started {
+        .Connected { fd } => {
+            let ok = try {
+                std.sys.Net.set_nonblocking(fd, false)?
+                true
+            } catch {
+                e => {
+                    std.sys.Net.close_quiet(move fd)
+                    fail host_io_error(e)
+                }
+            }
+            let _ = ok
+            .Int(std.os.into_raw(move fd).to_i64())
+        }
+        .InProgress { fd } => {
+            let mut_done = false
+            let mut_err: Option<std.sys.IoError> = .None
+            let mut_pyerr: Option<PyErr> = .None
+            let _run: Option<bool> = try {
+                while !mut_done {
+                    vm_poll_builtin(mut vm)?
+                    let ok = try {
+                        std.sys.Net.connect_finish(fd)?
+                        true
+                    } catch {
+                        e => {
+                            if e.kind is .WouldBlock {
+                                false
+                            } else {
+                                mut_err = .Some(e)
+                                false
+                            }
+                        }
+                    }
+                    if ok {
+                        mut_done = true
+                    } else if mut_err is .Some(_) {
+                        mut_done = true
+                    } else {
+                        let t0 = std.perf.now_ns()
+                        while std.perf.now_ns().wrapping_sub(t0) < 100_000 {}
+                    }
+                }
+                .Some(true)
+            } catch {
+                e => {
+                    mut_pyerr = .Some(e)
+                    .None
+                }
+            }
+            if mut_pyerr is .Some(e) {
+                std.sys.Net.close_quiet(move fd)
+                fail e
+            }
+            if mut_err is .Some(e) {
+                std.sys.Net.close_quiet(move fd)
+                fail host_io_error(e)
+            }
+            let set_ok = try {
+                std.sys.Net.set_nonblocking(fd, false)?
+                true
+            } catch {
+                e => {
+                    std.sys.Net.close_quiet(move fd)
+                    fail host_io_error(e)
+                }
+            }
+            let _ = set_ok
+            .Int(std.os.into_raw(move fd).to_i64())
+        }
+    }
 }
-
 pub fn host_net_listen(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = prog
     let _ = kwargs
@@ -41,17 +110,71 @@ pub fn host_net_listen(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<
     .Int(std.os.into_raw(fd).to_i64())
 }
 
-pub fn host_net_accept(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+fn net_accept_finish(move cfd: std.os.Fd) -> i64 needs { std.sys.Net } fails { std.sys.IoError } {
+    let _ok: bool = try {
+        std.sys.Net.set_nonblocking(cfd, false)?
+        true
+    } catch {
+        e => {
+            std.sys.Net.close_quiet(move cfd)
+            fail e
+        }
+    }
+    std.os.into_raw(move cfd).to_i64()
+}
+
+pub fn host_net_accept(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let raw = net_arg_int(mut vm, args, 0, "net_accept")?.to_i32()
     let lfd = std.os.from_raw(raw)
-    if guard_denial("net.accept", "${raw}".clone(), "accept") is .Some(e) { let _ = std.os.into_raw(lfd); fail e }
-    let cfd = std.sys.Net.accept(lfd) catch { e => { let _ = std.os.into_raw(lfd); fail host_io_error(e) } }
-    let _ = std.os.into_raw(lfd)
-    .Int(std.os.into_raw(cfd).to_i64())
+    if guard_denial("net.accept", "${raw}".clone(), "accept") is .Some(e) { let _ = std.os.into_raw(move lfd); fail e }
+    std.sys.Net.set_nonblocking(lfd, true) catch { e => { let _ = std.os.into_raw(move lfd); fail host_io_error(e) } }
+    let mut_cfd: i64 = -1
+    let mut_done = false
+    let mut_err: Option<std.sys.IoError> = .None
+    let mut_pyerr: Option<PyErr> = .None
+    let _run: Option<bool> = try {
+        while !mut_done {
+            vm_poll_builtin(mut vm)?
+            let ok: bool = try {
+                let cfd = std.sys.Net.accept_nonblocking(lfd)?
+                mut_cfd = net_accept_finish(move cfd)?
+                true
+            } catch {
+                e => {
+                    if e.kind is .WouldBlock {
+                        false
+                    } else {
+                        mut_err = .Some(e)
+                        false
+                    }
+                }
+            }
+            if ok || mut_err is .Some(_) { mut_done = true }
+            if !ok && mut_err is .None {
+                let t0 = std.perf.now_ns()
+                while std.perf.now_ns().wrapping_sub(t0) < 100_000 {}
+            }
+        }
+        .Some(true)
+    } catch {
+        e => {
+            mut_pyerr = .Some(e)
+            .None
+        }
+    }
+    let _restored_l: bool = try {
+        std.sys.Net.set_nonblocking(lfd, false)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let _ = std.os.into_raw(move lfd)
+    if mut_pyerr is .Some(e) { fail e }
+    if mut_err is .Some(e) { fail host_io_error(e) }
+    .Int(mut_cfd)
 }
-
 pub fn host_net_send(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = prog
     let _ = kwargs
@@ -69,21 +192,61 @@ pub fn host_net_send(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     .Int(n.to_i64())
 }
 
-pub fn host_net_recv(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_recv(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let raw = net_arg_int(mut vm, args, 0, "net_recv")?.to_i32()
     let want = net_arg_int(mut vm, args, 1, "net_recv")?.to_u64()
     let fd = std.os.from_raw(raw)
-    if guard_denial("net.recv", "${raw}".clone(), "${want} bytes".clone()) is .Some(e) { let _ = std.os.into_raw(fd); fail e }
+    if guard_denial("net.recv", "${raw}".clone(), "${want} bytes".clone()) is .Some(e) { let _ = std.os.into_raw(move fd); fail e }
+    std.sys.Net.set_nonblocking(fd, true) catch { e => { let _ = std.os.into_raw(move fd); fail host_io_error(e) } }
     let buf = std.bytes.Bytes.with_capacity(want)
-    let got = std.sys.Net.recv_upto(fd, mut buf, want) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
-    let _ = std.os.into_raw(fd)
-    let _ = got
+    let mut_got: u64 = 0
+    let mut_done = false
+    let mut_err: Option<std.sys.IoError> = .None
+    let mut_pyerr: Option<PyErr> = .None
+    let _run: Option<bool> = try {
+        while !mut_done {
+            vm_poll_builtin(mut vm)?
+            let ok = try {
+                mut_got = std.sys.Net.recv_upto(fd, mut buf, want)?
+                true
+            } catch {
+                e => {
+                    if e.kind is .WouldBlock {
+                        false
+                    } else {
+                        mut_err = .Some(e)
+                        false
+                    }
+                }
+            }
+            if ok || mut_err is .Some(_) { mut_done = true }
+            if !ok && mut_err is .None {
+                let t0 = std.perf.now_ns()
+                while std.perf.now_ns().wrapping_sub(t0) < 100_000 {}
+            }
+        }
+        .Some(true)
+    } catch {
+        e => {
+            mut_pyerr = .Some(e)
+            .None
+        }
+    }
+    let _restored_r: bool = try {
+        std.sys.Net.set_nonblocking(fd, false)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    let _ = std.os.into_raw(move fd)
+    if mut_pyerr is .Some(e) { fail e }
+    if mut_err is .Some(e) { fail host_io_error(e) }
+    let _ = mut_got
     let data = std.bytes.Bytes.into_vec(move buf)
     new_bytes(mut vm, move data)
 }
-
 pub fn host_net_close(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
     let _ = prog
     let _ = vm

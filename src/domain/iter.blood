@@ -436,9 +436,14 @@ pub fn collect_iter(prog: Program, mut vm: Vm, v: Value) -> Vec<Value> needs {st
     let out: Vec<Value> = Vec.new()
     let it = py_iter(prog, mut vm, v)?
     let going = true
+    let mut_count: u64 = 0
     while going {
         match py_next(prog, mut vm, it)? {
-            .Some(x) => out.push(x)
+            .Some(x) => {
+                out.push(x)
+                mut_count += 1
+                if (mut_count & 4095) == 0 { vm_poll_builtin(mut vm)? }
+            }
             .None => going = false
         }
     }

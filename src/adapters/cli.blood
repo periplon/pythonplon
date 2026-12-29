@@ -3,14 +3,12 @@
 namespace pythonplon.cli
 
 pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Tty, std.sys.Signals, pythonplon.ports.HostGuard } fails { std.sys.IoError } {
-    provide { std.tasks.PoolTasks } {
-        provide { pythonplon.ports.Interrupts.Off } {
-            cli_main()?
-        }
+    provide { std.tasks.PoolTasks, std.sys.Poll.Live, pythonplon.ports.Interrupts.Off } {
+        cli_main()?
     }
 }
 
-fn cli_main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Tty, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Signals } fails { std.sys.IoError } {
+fn cli_main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Tty, std.sys.Poll, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Signals } fails { std.sys.IoError } {
     let raw: Vec<str> = Vec.with_capacity(4)
     let arg_i: u64 = 0
     while arg_i < 100000 {
@@ -165,7 +163,7 @@ fn read_all_stdin_text() -> str needs {std.sys.Stdio} fails { std.sys.IoError } 
     std.bytes.Bytes.into_str_lossy(move bs)
 }
 
-fn run_batch_stdin(filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Tty, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
+fn run_batch_stdin(filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Tty, std.sys.Poll, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
     let source = read_all_stdin_text()?
     let prog: pythonplon.domain.Program = pythonplon.domain.parse_source(source.clone(), filename) catch {
         e => {
@@ -199,7 +197,7 @@ fn prepare_repl_program(mut prog: pythonplon.domain.Program, roots: Vec<str>) ne
     pythonplon.adapters.load_module_tree(mut prog, roots)
 }
 
-fn run_repl_program(move prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, max_steps: u64, timeout_ms: u64, show_ui: bool, quiet: bool) -> u8 needs {std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Tty, std.tasks.Tasks, pythonplon.ports.HostGuard, std.sys.Signals } fails { std.sys.IoError } {
+fn run_repl_program(move prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, max_steps: u64, timeout_ms: u64, show_ui: bool, quiet: bool) -> u8 needs {std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Tty, std.sys.Poll, std.tasks.Tasks, pythonplon.ports.HostGuard, std.sys.Signals } fails { std.sys.IoError } {
     prepare_repl_program(mut prog, roots.clone())
     let watch: std.sys.SignalWatcher = std.sys.Signals.open([std.sys.Signal.Int])?
     let code = provide { pythonplon.adapters.Interrupts.Watch(move watch) } {
@@ -209,32 +207,17 @@ fn run_repl_program(move prog: pythonplon.domain.Program, filename: str, argv: V
     code
 }
 
-fn run_repl_after_block(move prog: pythonplon.domain.Program, block: pythonplon.domain.Block, filename: str, argv: Vec<str>, roots: Vec<str>, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Tty, std.tasks.Tasks, pythonplon.ports.HostGuard, std.sys.Signals } fails { std.sys.IoError } {
+fn run_repl_after_block(move prog: pythonplon.domain.Program, block: pythonplon.domain.Block, filename: str, argv: Vec<str>, roots: Vec<str>, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Tty, std.sys.Poll, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Signals } fails { std.sys.IoError } {
     prepare_repl_program(mut prog, roots.clone())
     let watch: std.sys.SignalWatcher = std.sys.Signals.open([std.sys.Signal.Int])?
     let code = provide { pythonplon.adapters.Interrupts.Watch(move watch) } {
         let session = pythonplon.app.repl_open(move prog, filename, argv, max_steps, timeout_ms)
-        let res = pythonplon.app.repl_exec_block_opts(mut session, block, false, false)
-        let mut_io_err: Option<std.sys.IoError> = .None
-        if res.stdout.len() > 0 { std.sys.Stdio.write_out(res.stdout) catch { e => { mut_io_err = .Some(e) } } }
-        if res.stderr.len() > 0 { std.sys.Stdio.write_err_bytes(res.stderr) catch { e => { mut_io_err = .Some(e) } } }
-        if mut_io_err is .Some(err) {
-            pythonplon.app.repl_close(move session)
-            fail err
-        }
-        if res.stop {
-            let code_r = res.exit_code
-            pythonplon.app.repl_close(move session)
-            return code_r
-        }
-        pythonplon.app.repl_set_filename(mut session, "<stdin>")
-        pythonplon.app.repl_remove_file_global(mut session)
-        pythonplon.adapters.repl_loop(move session, roots, true, true)?
+        pythonplon.adapters.repl_loop_with_initial(move session, roots, true, true, Option<pythonplon.domain.Block>.Some(block))?
     }
     code
 }
 
-fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, load_mods: bool, dynamic: bool, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
+fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, load_mods: bool, dynamic: bool, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Poll, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
     if load_mods {
         for r in roots.clone() {
             pythonplon.domain.program_add_path(mut prog, r.clone())
@@ -244,7 +227,7 @@ fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>
             pythonplon.domain.program_set_env(mut prog, std.sys.Env.vars())
         }
     }
-    let outcome = pythonplon.app.run_program_with_limits(prog, filename, argv, max_steps, timeout_ms)
+    let outcome = pythonplon.adapters.run_program_streamed(prog, filename, argv, max_steps, timeout_ms)
     if outcome.stdout.len() > 0 { std.sys.Stdio.write_out(outcome.stdout)? }
     if outcome.stderr.len() > 0 { std.sys.Stdio.eprintln(strip_trailing_nl(outcome.stderr)) }
     outcome.exit_code

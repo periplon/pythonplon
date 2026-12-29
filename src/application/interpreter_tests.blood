@@ -407,3 +407,31 @@ print(ids[0] != main_id, counter[0], _thread.get_ident())
     assert o.stdout.starts_with("True 100 ")
     }
 }
+
+test "embed preloaded stdin feeds input and sys.stdin" {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let src = """
+name = input('Name? ')
+import sys
+rest = sys.stdin.readline()
+tail = sys.stdin.read()
+print(name, repr(rest), repr(tail))
+"""
+        let o = run_string_with_input(src, "Ada\nsecond\nlast\n")
+        assert o.exit_code == 0
+        assert o.stdout == "Name? Ada 'second\\n' 'last\\n'\n"
+        let eof_src = "import sys\nprint(repr(sys.stdin.readline()), repr(sys.stdin.read()))\n"
+        let e = run_string_with_input(eof_src, "only\n")
+        assert e.exit_code == 0
+        assert e.stdout == "'only\\n' ''\n"
+        let b_src = "value = int(input())\nresult = value + 1\n"
+        let bindings: Vec<(str, Binding)> = Vec.new()
+        let b = run_embedded_with_input(b_src, bindings, "41\n")
+        assert b.outcome.exit_code == 0
+        let mut_found = false
+        for pair in b.globals {
+            if pair.0 == "result" && pair.1 is .Int(n) && n == 42 { mut_found = true }
+        }
+        assert mut_found
+    }
+}

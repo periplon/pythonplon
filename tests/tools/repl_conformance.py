@@ -118,6 +118,12 @@ SCENARIOS = [
          err_contains=["Traceback (most recent call last):", "in f", "in g", "ZeroDivisionError"], cpython=False),
     dict(name="syntax_caret", args=["-q", "-i"], input="1 +\n", out="", rc=0,
          err_contains=["^", "SyntaxError"], cpython=False),
+    dict(name="c_input_stdin", args=["-c", "print(input())"], input="hello\n",
+         out="hello\n", rc=0),
+    dict(name="script_file_input_stdin", script="print(input())\n", args=["{script}"],
+         input="hello\n", out="hello\n", rc=0, err_exact=""),
+    dict(name="i_after_c_initial_input", args=["-i", "-c", "print('init', input())"],
+         input="data\n", out="init data\n", rc=0),
 ]
 
 

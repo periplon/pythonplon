@@ -18,6 +18,7 @@ pub enum IoStatus {
     Ok
     Eof
     Failed
+    Cancelled
 }
 
 pub struct IoRequest {
@@ -36,6 +37,8 @@ pub struct IoClient {
     req: std.sync.Sink<IoRequest>
     replies: std.sync.Channel<IoReply>
     reply_tx: std.sync.Sink<IoReply>
+    cancel: std.sync.Shared<std.sync.Mutex<bool>>
+    cancel_capable: bool
 }
 
 pub enum VmIo {
@@ -88,6 +91,19 @@ pub fn io_drop_client(move c: IoClient) {
     std.sync.Sink.release(move c.req)
     std.sync.Sink.release(move c.reply_tx)
     std.sync.Channel.release(move c.replies)
+    std.sync.Shared.release_mutex(move c.cancel)
+}
+
+fn io_set_cancel(client: IoClient) {
+    std.sync.Shared.with_mutex(client.cancel, |mut v| { v = true })
+}
+
+fn io_clear_cancel(client: IoClient) {
+    std.sync.Shared.with_mutex(client.cancel, |mut v| { v = false })
+}
+
+pub fn io_new_cancel() -> std.sync.Shared<std.sync.Mutex<bool>> {
+    std.sync.Shared.new_mutex(false)
 }
 
 pub fn io_drop_vm_io(move io: VmIo) {
@@ -107,6 +123,48 @@ pub fn io_request(client: IoClient, op: IoOp, data: str) -> IoReply {
         std.sync.ChannelClosed { .. } => return IoReply { status: .Failed, data: "", raw: Vec.new() }
     }
     rep
+}
+
+pub fn io_request_vm(mut vm: Vm, client: IoClient, op: IoOp, data: str) -> IoReply needs { pythonplon.ports.Interrupts } fails { PyErr } {
+    let tx = std.sync.Sink.share(client.req)
+    let reply_tx = std.sync.Sink.share(client.reply_tx)
+    if !io_send_request(move tx, IoRequest { op, data: data.clone(), reply: reply_tx }) {
+        return IoReply { status: .Failed, data: "", raw: Vec.new() }
+    }
+    let mut_interrupted = false
+    let going = true
+    while going {
+        let res = std.sync.Channel.recv_timeout(client.replies, 10_000_000)
+        match res {
+            .Ok(rep) => {
+                if mut_interrupted || rep.status is .Cancelled {
+                    io_clear_cancel(client)
+                    fail make_err(CLS_KEYBOARD_INTERRUPT, "")
+                }
+                return rep
+            }
+            .Err(e) => {
+                match e {
+                    .Closed => {
+                        if mut_interrupted {
+                            io_clear_cancel(client)
+                            fail make_err(CLS_KEYBOARD_INTERRUPT, "")
+                        }
+                        return IoReply { status: .Failed, data: "", raw: Vec.new() }
+                    }
+                    .Timeout => {
+                        if !mut_interrupted && client.cancel_capable && vm.interrupts_armed && vm.main_thread_id == std.perf.thread_id() {
+                            if pythonplon.ports.Interrupts.take() {
+                                mut_interrupted = true
+                                io_set_cancel(client)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    IoReply { status: .Failed, data: "", raw: Vec.new() }
 }
 
 pub fn io_request_raw(client: IoClient, n: u64) -> (IoStatus, Vec<u8>) {
@@ -148,32 +206,126 @@ pub fn vm_write_err(mut vm: Vm, s: str) {
     }
 }
 
-pub fn vm_read_line(mut vm: Vm) -> (IoStatus, str) {
+pub fn vm_set_capture_stdin(mut vm: Vm, text: str) {
+    vm.capture_stdin = text.clone()
+}
+
+fn capture_take_line(mut vm: Vm) -> (IoStatus, str) {
+    let cur = vm.capture_stdin.clone()
+    if cur.len() == 0 { return (IoStatus.Eof, "") }
+    let n = cur.len()
+    let mut_nl: i64 = -1
+    let mut_i: u64 = 0
+    while mut_i < n {
+        if cur.byte(mut_i) == 10 {
+            mut_nl = mut_i.to_i64()
+            mut_i = n
+        } else {
+            mut_i += 1
+        }
+    }
+    if mut_nl >= 0 {
+        let end = mut_nl.to_u64() + 1
+        let line: str = cur[0..end].clone()
+        if end < n {
+            let rest: view str = cur[end..n]
+            vm.capture_stdin = rest.to_owned()
+        } else {
+            vm.capture_stdin = ""
+        }
+        (IoStatus.Ok, line)
+    } else {
+        vm.capture_stdin = ""
+        (IoStatus.Ok, cur)
+    }
+}
+
+fn capture_take_some(mut vm: Vm, n: u64) -> (IoStatus, str) {
+    if n == 0 { return (IoStatus.Ok, "") }
+    let cur = vm.capture_stdin.clone()
+    if cur.len() == 0 { return (IoStatus.Eof, "") }
+    let mut_end = std.num.min(n, cur.len())
+    mut_end = cur.floor_char_boundary(mut_end)
+    let data: str = cur[0..mut_end].clone()
+    if mut_end < cur.len() {
+        let rest: view str = cur[mut_end..cur.len()]
+        vm.capture_stdin = rest.to_owned()
+    } else {
+        vm.capture_stdin = ""
+    }
+    (IoStatus.Ok, data)
+}
+
+fn capture_take_all(mut vm: Vm) -> (IoStatus, str) {
+    let cur = vm.capture_stdin.clone()
+    vm.capture_stdin = ""
+    if cur.len() == 0 { return (IoStatus.Eof, "") }
+    (IoStatus.Ok, cur)
+}
+
+pub fn vm_read_line(mut vm: Vm) -> (IoStatus, str) needs { pythonplon.ports.Interrupts } fails { PyErr } {
     match vm.io {
-        .Capture => (IoStatus.Eof, ""),
+        .Capture => capture_take_line(mut vm),
         .Stream { client } => {
-            let rep = io_request(client, .ReadLine, "")
+            let rep = io_request_vm(mut vm, client, .ReadLine, "")?
             (rep.status, rep.data)
         }
     }
 }
 
-pub fn vm_read_some(mut vm: Vm, n: u64) -> (IoStatus, str) {
+pub fn vm_read_some(mut vm: Vm, n: u64) -> (IoStatus, str) needs { pythonplon.ports.Interrupts } fails { PyErr } {
     match vm.io {
-        .Capture => (IoStatus.Eof, ""),
+        .Capture => capture_take_some(mut vm, n),
         .Stream { client } => {
-            let (st, raw) = io_request_raw(client, n)
-            if raw.len() == 0 { return (st, "") }
-            (st, std.text.from_utf8_lossy(raw))
+            let tx = std.sync.Sink.share(client.req)
+            let reply_tx = std.sync.Sink.share(client.reply_tx)
+            if !io_send_request(move tx, IoRequest { op: .ReadSome { n }, data: "", reply: reply_tx }) {
+                return (IoStatus.Failed, "")
+            }
+            let mut_interrupted = false
+            let going = true
+            while going {
+                let res = std.sync.Channel.recv_timeout(client.replies, 10_000_000)
+                match res {
+                    .Ok(rep) => {
+                        if mut_interrupted || rep.status is .Cancelled {
+                            io_clear_cancel(client)
+                            fail make_err(CLS_KEYBOARD_INTERRUPT, "")
+                        }
+                        if rep.raw.len() == 0 { return (rep.status, "") }
+                        return (rep.status, std.text.from_utf8_lossy(rep.raw))
+                    }
+                    .Err(e) => {
+                        match e {
+                            .Closed => {
+                                if mut_interrupted {
+                                    io_clear_cancel(client)
+                                    fail make_err(CLS_KEYBOARD_INTERRUPT, "")
+                                }
+                                return (IoStatus.Failed, "")
+                            }
+                            .Timeout => {
+                                if !mut_interrupted && client.cancel_capable && vm.interrupts_armed && vm.main_thread_id == std.perf.thread_id() {
+                                    if pythonplon.ports.Interrupts.take() {
+                                        mut_interrupted = true
+                                        io_set_cancel(client)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            (IoStatus.Failed, "")
         }
     }
 }
 
-pub fn vm_read_all(mut vm: Vm) -> (IoStatus, str) {
+pub fn vm_read_all(mut vm: Vm) -> (IoStatus, str) needs { pythonplon.ports.Interrupts } fails { PyErr } {
     match vm.io {
-        .Capture => (IoStatus.Eof, ""),
+        .Capture => capture_take_all(mut vm),
         .Stream { client } => {
-            let rep = io_request(client, .ReadAll, "")
+            let rep = io_request_vm(mut vm, client, .ReadAll, "")?
             (rep.status, rep.data)
         }
     }

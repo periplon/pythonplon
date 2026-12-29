@@ -32,20 +32,60 @@ fn client_read_line(client: pythonplon.domain.IoClient) -> Option<str> {
         .Ok => .Some(rep.data)
         .Eof => if rep.data.len() > 0 { .Some(rep.data) } else { .None }
         .Failed => .None
+        .Cancelled => .None
     }
 }
 
-fn pump_read_chunk(mut pending: std.bytes.Bytes, mut eof: bool) -> u8 needs { std.sys.Stdio } {
-    if eof { return 0 }
+struct PumpInput {
+    pending: std.bytes.Bytes
+    eof: bool
+    interruptible: bool
+    poll: std.sys.Poller
+    events: Vec<std.sys.PollEvent>
+    poll_ok: bool
+}
+
+fn pump_cancelled(cancel: std.sync.Shared<std.sync.Mutex<bool>>) -> bool {
+    std.sync.Shared.with_mutex(cancel, |mut v| v)
+}
+
+fn pump_read_chunk(mut inp: PumpInput, cancel: std.sync.Shared<std.sync.Mutex<bool>>) -> u8 needs { std.sys.Stdio, std.sys.Poll } {
+    if inp.eof { return 0 }
+    if inp.interruptible {
+        if inp.poll_ok {
+            let waiting = true
+            let ready = false
+            while waiting {
+                if pump_cancelled(cancel) { return 3 }
+                let n: u64 = try {
+                    std.sys.Poll.wait(mut inp.poll, mut inp.events, std.Option.Some(10_000_000))?
+                } catch {
+                    std.sys.IoError { .. } => {
+                        inp.poll_ok = false
+                        0
+                    }
+                }
+                if !inp.poll_ok {
+                    waiting = false
+                } else if n > 0 {
+                    ready = true
+                    waiting = false
+                }
+            }
+            if ready && pump_cancelled(cancel) { return 3 }
+        } else if pump_cancelled(cancel) {
+            return 3
+        }
+    }
     let chunk = std.bytes.Bytes.with_capacity(4096)
     let got = std.sys.Stdio.read_in(mut chunk) catch {
         std.sys.IoError { .. } => return 2
     }
     if got == 0 {
-        eof = true
+        inp.eof = true
         return 0
     }
-    pending.push_bytes(chunk.view_of())
+    inp.pending.push_bytes(chunk.view_of())
     1
 }
 
@@ -56,14 +96,14 @@ fn pump_take_str(mut pending: std.bytes.Bytes, count: u64) -> str {
     std.text.from_utf8_lossy(v)
 }
 
-fn pump_take_line(mut pending: std.bytes.Bytes, mut eof: bool) -> (pythonplon.domain.IoStatus, str) needs { std.sys.Stdio } {
+fn pump_take_line(mut inp: PumpInput, cancel: std.sync.Shared<std.sync.Mutex<bool>>) -> (pythonplon.domain.IoStatus, str) needs { std.sys.Stdio, std.sys.Poll } {
     let going = true
     while going {
-        let n = pending.len()
+        let n = inp.pending.len()
         let mut_i: u64 = 0
         let mut_found: i64 = -1
         while mut_i < n {
-            if pending.byte(mut_i) == 10 {
+            if inp.pending.byte(mut_i) == 10 {
                 mut_found = mut_i.to_i64()
                 mut_i = n
             } else {
@@ -71,16 +111,17 @@ fn pump_take_line(mut pending: std.bytes.Bytes, mut eof: bool) -> (pythonplon.do
             }
         }
         if mut_found >= 0 {
-            let line = pump_take_str(mut pending, mut_found.to_u64() + 1)
+            let line = pump_take_str(mut inp.pending, mut_found.to_u64() + 1)
             return (pythonplon.domain.IoStatus.Ok, line)
         }
-        if eof {
+        if inp.eof {
             if n == 0 { return (pythonplon.domain.IoStatus.Eof, "") }
-            let rest = pump_take_str(mut pending, n)
+            let rest = pump_take_str(mut inp.pending, n)
             return (pythonplon.domain.IoStatus.Eof, rest)
         }
-        let r = pump_read_chunk(mut pending, mut eof)
+        let r = pump_read_chunk(mut inp, cancel)
         if r == 2 { return (pythonplon.domain.IoStatus.Failed, "") }
+        if r == 3 { return (pythonplon.domain.IoStatus.Cancelled, "") }
     }
     (pythonplon.domain.IoStatus.Failed, "")
 }
@@ -92,33 +133,62 @@ fn pump_take_raw(mut pending: std.bytes.Bytes, count: u64) -> Vec<u8> {
     v
 }
 
-fn pump_take_some(mut pending: std.bytes.Bytes, mut eof: bool, n: u64) -> (pythonplon.domain.IoStatus, Vec<u8>) needs { std.sys.Stdio } {
+fn pump_take_some(mut inp: PumpInput, cancel: std.sync.Shared<std.sync.Mutex<bool>>, n: u64) -> (pythonplon.domain.IoStatus, Vec<u8>) needs { std.sys.Stdio, std.sys.Poll } {
     if n == 0 { return (pythonplon.domain.IoStatus.Ok, Vec.new()) }
-    while pending.len() < n && !eof {
-        let r = pump_read_chunk(mut pending, mut eof)
+    while inp.pending.len() < n && !inp.eof {
+        let r = pump_read_chunk(mut inp, cancel)
         if r == 2 { return (pythonplon.domain.IoStatus.Failed, Vec.new()) }
+        if r == 3 { return (pythonplon.domain.IoStatus.Cancelled, Vec.new()) }
     }
-    let have = pending.len()
+    let have = inp.pending.len()
     if have == 0 { return (pythonplon.domain.IoStatus.Eof, Vec.new()) }
     let take = if have < n { have } else { n }
-    let data = pump_take_raw(mut pending, take)
+    let data = pump_take_raw(mut inp.pending, take)
     (pythonplon.domain.IoStatus.Ok, data)
 }
 
-fn pump_take_all(mut pending: std.bytes.Bytes, mut eof: bool) -> (pythonplon.domain.IoStatus, str) needs { std.sys.Stdio } {
-    while !eof {
-        let r = pump_read_chunk(mut pending, mut eof)
+fn pump_take_all(mut inp: PumpInput, cancel: std.sync.Shared<std.sync.Mutex<bool>>) -> (pythonplon.domain.IoStatus, str) needs { std.sys.Stdio, std.sys.Poll } {
+    while !inp.eof {
+        let r = pump_read_chunk(mut inp, cancel)
         if r == 2 { return (pythonplon.domain.IoStatus.Failed, "") }
+        if r == 3 { return (pythonplon.domain.IoStatus.Cancelled, "") }
     }
-    let n = pending.len()
+    let n = inp.pending.len()
     if n == 0 { return (pythonplon.domain.IoStatus.Ok, "") }
-    let data = pump_take_str(mut pending, n)
+    let data = pump_take_str(mut inp.pending, n)
     (pythonplon.domain.IoStatus.Ok, data)
 }
 
-fn pump_main(move rx: std.sync.Channel<pythonplon.domain.IoRequest>) -> u64 needs { std.sys.Stdio } {
-    let pending = std.bytes.Bytes.new()
-    let eof = false
+fn pump_main(move rx: std.sync.Channel<pythonplon.domain.IoRequest>, cancel: std.sync.Shared<std.sync.Mutex<bool>>, interruptible: bool) -> u64 needs { std.sys.Stdio, std.sys.Poll } {
+    let poll_opt: Option<std.sys.Poller> = try {
+        .Some(std.sys.Poll.open()?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(poll) = poll_opt else {
+        std.sync.Channel.close_drain(move rx, pythonplon.domain.io_drop_request)
+        return 0
+    }
+    let mut_poll_ok = false
+    if interruptible {
+        let token = std.sys.Token { raw: 1 }
+        let interest = std.sys.Interest.of(std.sys.InterestFlag.Readable)
+        let ok: bool = try {
+            std.sys.Poll.register(mut poll, 0, token, interest)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        mut_poll_ok = ok
+    }
+    let inp = PumpInput {
+        pending: std.bytes.Bytes.new(),
+        eof: false,
+        interruptible,
+        poll,
+        events: Vec.with_capacity(4),
+        poll_ok: mut_poll_ok,
+    }
     let running = true
     while running {
         let recvd: Option<pythonplon.domain.IoRequest> = try {
@@ -146,17 +216,17 @@ fn pump_main(move rx: std.sync.Channel<pythonplon.domain.IoRequest>) -> u64 need
                         }
                     }
                     .ReadLine => {
-                        let (st, line) = pump_take_line(mut pending, mut eof)
+                        let (st, line) = pump_take_line(mut inp, cancel)
                         status = st
                         out_data = line
                     }
                     .ReadSome { n } => {
-                        let (st, chunk) = pump_take_some(mut pending, mut eof, n)
+                        let (st, chunk) = pump_take_some(mut inp, cancel, n)
                         status = st
                         raw_data = chunk
                     }
                     .ReadAll => {
-                        let (st, all) = pump_take_all(mut pending, mut eof)
+                        let (st, all) = pump_take_all(mut inp, cancel)
                         status = st
                         out_data = all
                     }
@@ -169,8 +239,24 @@ fn pump_main(move rx: std.sync.Channel<pythonplon.domain.IoRequest>) -> u64 need
             }
         }
     }
+    let _closed: bool = try {
+        std.sys.Poll.close(mut inp.poll)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
     std.sync.Channel.close_drain(move rx, pythonplon.domain.io_drop_request)
     0
+}
+
+fn stdin_interruptible() -> bool needs { std.sys.Stdio, std.sys.Fs } {
+    if std.sys.Stdio.is_tty(0) { return true }
+    let st_opt = std.sys.Stdio.stdin_stat()
+    if st_opt is .Some(st) {
+        if st.kind is .File { return true }
+        if st.mode != 0 && (st.mode & 0o170000) == 0o010000 { return true }
+    }
+    false
 }
 
 fn drop_pump_channel(move opt: Option<std.sync.Channel<pythonplon.domain.IoRequest>>) {
@@ -178,6 +264,38 @@ fn drop_pump_channel(move opt: Option<std.sync.Channel<pythonplon.domain.IoReque
         .Some(ch) => std.sync.Channel.close_drain(move ch, pythonplon.domain.io_drop_request)
         .None => {}
     }
+}
+
+pub fn run_program_streamed(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> pythonplon.app.Outcome needs {std.sys.Stdio, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+    let req_ch = std.sync.Channel.new<pythonplon.domain.IoRequest>(64)
+    let vm_tx = std.sync.Channel.sink(req_ch)
+    let control_tx = std.sync.Sink.share(vm_tx)
+    let cancel_slot = pythonplon.domain.io_new_cancel()
+    let vm_replies = std.sync.Channel.new<pythonplon.domain.IoReply>(64)
+    let vm_reply_tx = std.sync.Channel.sink(vm_replies)
+    let vm_client = pythonplon.domain.IoClient { req: vm_tx, replies: vm_replies, reply_tx: vm_reply_tx, cancel: std.sync.Shared.share(cancel_slot), cancel_capable: false }
+    let pump_slot: std.sync.Shared<std.sync.Mutex<Option<std.sync.Channel<pythonplon.domain.IoRequest>>>> = std.sync.Shared.new_mutex(Option<std.sync.Channel<pythonplon.domain.IoRequest>>.Some(req_ch))
+    let outcome = pythonplon.app.Outcome { stdout: "", stderr: "", exit_code: 0 }
+    scope {
+        let task = fork {
+            let taken = std.sync.Shared.with_mutex(pump_slot, |mut opt| opt.take())
+            match taken {
+                .Some(rx) => pump_main(move rx, cancel_slot, false)
+                .None => 0
+            }
+        }
+        outcome = pythonplon.app.run_program_with_limits_stream(prog, filename, argv, max_steps, timeout_ms, move vm_client)
+        let stop_ch = std.sync.Channel.new<pythonplon.domain.IoReply>(4)
+        let stop_tx = std.sync.Sink.share(control_tx)
+        let stop_reply = std.sync.Channel.sink(stop_ch)
+        let _ = pythonplon.domain.io_send_request(move stop_tx, pythonplon.domain.IoRequest { op: .Shutdown, data: "", reply: stop_reply })
+        let _ = task.join_ok()
+        std.sync.Channel.release(move stop_ch)
+        std.sync.Sink.release(move control_tx)
+    }
+    std.sync.Shared.release_mutex_with(move pump_slot, drop_pump_channel)
+    std.sync.Shared.release_mutex(move cancel_slot)
+    outcome
 }
 
 fn submit_snippet(mut session: pythonplon.app.ReplSession, source: str, roots: Vec<str>) -> pythonplon.app.ReplResult needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
@@ -204,6 +322,7 @@ fn repl_loop_inner(mut session: pythonplon.app.ReplSession, client: pythonplon.d
     let history = pythonplon.domain.history_new()
     let tty_editor = std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(2) && show_ui
     while running {
+        pythonplon.ports.Interrupts.clear()
         let cont_prompt = pythonplon.domain.sys_prompt(session.prog, mut session.vm, false, "... ")
         let cur_prompt = if continuation || in_compound { cont_prompt.clone() } else { pythonplon.domain.sys_prompt(session.prog, mut session.vm, true, ">>> ") }
         let mut_cancel = false
@@ -237,7 +356,6 @@ fn repl_loop_inner(mut session: pythonplon.app.ReplSession, client: pythonplon.d
         if mut_cancel {
             // Ctrl-C at the raw prompt clears the current entry and reprompts.
         } else {
-        if mut_line is .Some(_) { pythonplon.ports.Interrupts.clear() }
         let line_opt = mut_line
         if line_opt is .None {
             if pending.len() > 0 {
@@ -325,30 +443,56 @@ fn repl_loop_inner(mut session: pythonplon.app.ReplSession, client: pythonplon.d
     exit_code
 }
 
-pub fn repl_loop(move session: pythonplon.app.ReplSession, roots: Vec<str>, show_ui: bool, quiet: bool) -> u8 needs {std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
+pub fn repl_loop(move session: pythonplon.app.ReplSession, roots: Vec<str>, show_ui: bool, quiet: bool) -> u8 needs {std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
+    repl_loop_with_initial(move session, roots, show_ui, quiet, Option<pythonplon.domain.Block>.None)?
+}
+
+pub fn repl_loop_with_initial(move session: pythonplon.app.ReplSession, roots: Vec<str>, show_ui: bool, quiet: bool, initial_block: Option<pythonplon.domain.Block>) -> u8 needs {std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
     let req_ch = std.sync.Channel.new<pythonplon.domain.IoRequest>(64)
     let vm_tx = std.sync.Channel.sink(req_ch)
     let adapter_tx = std.sync.Sink.share(vm_tx)
+    let cancel_slot = pythonplon.domain.io_new_cancel()
     let vm_replies = std.sync.Channel.new<pythonplon.domain.IoReply>(64)
     let vm_reply_tx = std.sync.Channel.sink(vm_replies)
-    let vm_client = pythonplon.domain.IoClient { req: vm_tx, replies: vm_replies, reply_tx: vm_reply_tx }
+    let vm_client = pythonplon.domain.IoClient { req: vm_tx, replies: vm_replies, reply_tx: vm_reply_tx, cancel: std.sync.Shared.share(cancel_slot), cancel_capable: true }
     let ad_replies = std.sync.Channel.new<pythonplon.domain.IoReply>(64)
     let ad_reply_tx = std.sync.Channel.sink(ad_replies)
-    let adapter_client = pythonplon.domain.IoClient { req: adapter_tx, replies: ad_replies, reply_tx: ad_reply_tx }
+    let adapter_client = pythonplon.domain.IoClient { req: adapter_tx, replies: ad_replies, reply_tx: ad_reply_tx, cancel: std.sync.Shared.share(cancel_slot), cancel_capable: false }
     let pump_slot: std.sync.Shared<std.sync.Mutex<Option<std.sync.Channel<pythonplon.domain.IoRequest>>>> = std.sync.Shared.new_mutex(Option<std.sync.Channel<pythonplon.domain.IoRequest>>.Some(req_ch))
     let mut_err: Option<std.sys.IoError> = .None
     let exit_code: u8 = 0
+    let interruptible = stdin_interruptible()
     scope {
         let task = fork {
             let taken = std.sync.Shared.with_mutex(pump_slot, |mut opt| opt.take())
             match taken {
-                .Some(rx) => pump_main(move rx)
+                .Some(rx) => pump_main(move rx, cancel_slot, interruptible)
                 .None => 0
             }
         }
         pythonplon.domain.vm_install_stream(mut session.vm, move vm_client)
         let res: Option<u8> = try {
-            .Some(repl_loop_inner(mut session, adapter_client, roots, show_ui, quiet)?)
+            let mut_code: u8 = 0
+            let mut_run_loop = true
+            match initial_block {
+                .Some(blk) => {
+                    let block_res = pythonplon.app.repl_exec_block_opts(mut session, blk, false, false)
+                    if block_res.stdout.len() > 0 { std.sys.Stdio.write_out(block_res.stdout)? }
+                    if block_res.stderr.len() > 0 { std.sys.Stdio.write_err_bytes(block_res.stderr)? }
+                    if block_res.stop {
+                        mut_code = block_res.exit_code
+                        mut_run_loop = false
+                    } else {
+                        pythonplon.app.repl_set_filename(mut session, "<stdin>")
+                        pythonplon.app.repl_remove_file_global(mut session)
+                    }
+                }
+                .None => {}
+            }
+            if mut_run_loop {
+                mut_code = repl_loop_inner(mut session, adapter_client, roots, show_ui, quiet)?
+            }
+            .Some(mut_code)
         } catch {
             e => {
                 mut_err = .Some(e)
@@ -364,6 +508,7 @@ pub fn repl_loop(move session: pythonplon.app.ReplSession, roots: Vec<str>, show
         pythonplon.app.repl_close(move session)
     }
     std.sync.Shared.release_mutex_with(move pump_slot, drop_pump_channel)
+    std.sync.Shared.release_mutex(move cancel_slot)
     if mut_err is .Some(err) { fail err }
     exit_code
 }

@@ -34,19 +34,56 @@ fn host_arg_str(mut vm: Vm, args: [Value], idx: u64, fname: str) -> str fails { 
     }
 }
 
-pub fn host_fs_read(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_fs_read(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Net, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = prog
     no_kwargs("fs_read", kwargs)?
     need_count("fs_read", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_read")?
     if guard_fs_denial("fs.read", path.clone()) is .Some(e) { fail host_io_error(e) }
-    let data = std.sys.Fs.read(path) catch { e => fail host_io_error(e) }
-    let out: Vec<u8> = Vec.new()
-    for b in data.view_of() { out.push_byte(b) }
-    new_bytes(mut vm, move out)
+    vm_poll_builtin(mut vm)?
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read) catch { e => fail host_io_error(e) }
+    std.sys.Net.set_nonblocking(fd, true) catch { e => { std.sys.Fs.close_quiet(move fd); fail host_io_error(e) } }
+    let buf = std.bytes.Bytes.new()
+    let mut_done = false
+    let mut_err: Option<std.sys.IoError> = .None
+    let mut_pyerr: Option<PyErr> = .None
+    let _run: Option<bool> = try {
+        while !mut_done {
+            vm_poll_builtin(mut vm)?
+            let ok = try {
+                let got = std.sys.Fs.read_some(fd, mut buf)?
+                if got == 0 { mut_done = true }
+                true
+            } catch {
+                e => {
+                    if e.kind is .WouldBlock {
+                        false
+                    } else {
+                        mut_err = .Some(e)
+                        mut_done = true
+                        false
+                    }
+                }
+            }
+            if !ok && mut_err is .None {
+                let t0 = std.perf.now_ns()
+                while std.perf.now_ns().wrapping_sub(t0) < 100_000 {}
+            }
+        }
+        .Some(true)
+    } catch {
+        e => {
+            mut_pyerr = .Some(e)
+            .None
+        }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if mut_pyerr is .Some(e) { fail e }
+    if mut_err is .Some(e) { fail host_io_error(e) }
+    let data = std.bytes.Bytes.into_vec(move buf)
+    new_bytes(mut vm, move data)
 }
-
-pub fn host_fs_write(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_fs_write(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = prog
     no_kwargs("fs_write", kwargs)?
     need_count("fs_write", args, 2, 2)?
@@ -57,7 +94,9 @@ pub fn host_fs_write(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
         .None => fail make_err(CLS_TYPE_ERROR, "fs_write expected bytes-like data, not '${type_name(vm, args[1])}'")
     }
     let data: Vec<u8> = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+    vm_poll_builtin(mut vm)?
     std.sys.Fs.write(path, data) catch { e => fail host_io_error(e) }
+    vm_poll_builtin(mut vm)?
     Value.None
 }
 

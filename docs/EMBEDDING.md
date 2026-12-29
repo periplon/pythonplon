@@ -101,6 +101,11 @@ Then call `pythonplon.app.run_source(...)` (or `run_embedded` / `run_with_bindin
 `urandom` can access the host. In tests, wrap the call in `provide { std.sys.SystemFs,
 std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live }`. Use
 `run_string_with_limits` / `run_source_with_limits` to cap steps and wall-clock time.
+
+Embedded stdin is captured too: `run_source_with_input(source, filename, argv, input_text)`,
+`run_string_with_input(source, input_text)` and `run_embedded_with_input(source, bindings, input_text)`
+preload standard input so `input()`, `sys.stdin.readline()`, `read(size)` and `readlines()` read
+from the supplied text before reporting EOF.
 If the host wants pythonplon to read script files through the `SourceLoader` port, it can use
 `pythonplon.ports.SourceLoader` / the `pythonplon.adapters.loaders.SourceLoader.Live` layer, or read
 the text itself and pass it to `run_source`.

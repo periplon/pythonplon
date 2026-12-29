@@ -513,6 +513,45 @@ def editor_pty_checks(bin_path, timeout=10.0):
         assert expect_prompt(4.0)
         assert b"1\r\n" in buf[mark:]
 
+        # Interrupts during blocking builtins: sleep, large sort/list, input().
+        mark = len(buf)
+        send(b"import time\r")
+        assert expect_prompt()
+        send(b"time.sleep(10)\r")
+        assert wait_for(b"\x1b[?2004l", 5.0)
+        poll_deadline = time.time() + 2.0
+        while time.time() < poll_deadline and not (lflag() & termios.ICANON):
+            time.sleep(0.01)
+        os.kill(proc.pid, signal.SIGINT)
+        assert expect_prompt(5.0), f"no prompt after sleep interrupt: {buf[mark:][-300:]!r}"
+        assert b"KeyboardInterrupt" in buf[mark:]
+        mark = len(buf)
+        send(b"sorted(list(range(5000000)), reverse=True)\r")
+        assert wait_for(b"\x1b[?2004l", 5.0)
+        time.sleep(0.05)
+        os.kill(proc.pid, signal.SIGINT)
+        assert expect_prompt(6.0), f"no prompt after sort interrupt: {buf[mark:][-300:]!r}"
+        assert b"KeyboardInterrupt" in buf[mark:]
+        mark = len(buf)
+        send(b"2 + 2\r")
+        assert expect_prompt()
+        assert b"4\r\n" in buf[mark:]
+
+        mark = len(buf)
+        send(b"input('Wait? ')\r")
+        assert wait_for(b"\x1b[?2004l", 5.0)
+        assert wait_for(b"Wait? ", 5.0)
+        in_wait_deadline = time.time() + 2.0
+        while time.time() < in_wait_deadline and not (lflag() & termios.ICANON):
+            time.sleep(0.01)
+        os.kill(proc.pid, signal.SIGINT)
+        assert expect_prompt(5.0), f"no prompt after input interrupt: {buf[mark:][-300:]!r}"
+        assert b"KeyboardInterrupt" in buf[mark:]
+        mark = len(buf)
+        send(b"2 + 2\r")
+        assert expect_prompt()
+        assert b"4\r\n" in buf[mark:]
+
         # Exit cleanly and ensure cooked mode is restored after raw editing.
         # Keep draining the PTY while the child restores termios: tcsetattr
         # with TCSAFLUSH waits for pending output to drain.

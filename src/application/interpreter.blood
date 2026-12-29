@@ -113,10 +113,23 @@ fn program_only_pass(prog: pythonplon.domain.Program) -> bool {
 }
 
 fn run_parsed_with_bindings_limits(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>, max_steps: u64, timeout_ms: u64) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+    run_parsed_with_bindings_limits_io(prog, filename, argv, bindings, max_steps, timeout_ms, "", .Capture)
+}
+
+fn run_parsed_with_bindings_limits_io(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>, max_steps: u64, timeout_ms: u64, stdin_text: str, move io: pythonplon.domain.VmIo) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     if bindings.len() == 0 && (prog.body.len == 0 || program_only_pass(prog)) {
+        match move io {
+            .Capture => {}
+            .Stream { client } => pythonplon.domain.io_drop_client(move client)
+        }
         return EmbeddedOutcome { outcome: Outcome { stdout: "", stderr: "", exit_code: 0 }, globals: Vec.new() }
     }
     let vm = pythonplon.domain.vm_init(prog)
+    match move io {
+        .Capture => {}
+        .Stream { client } => pythonplon.domain.vm_install_stream(mut vm, move client)
+    }
+    if stdin_text.len() > 0 { pythonplon.domain.vm_set_capture_stdin(mut vm, stdin_text) }
     if max_steps > 0 || timeout_ms > 0 { pythonplon.domain.vm_set_limits(mut vm, max_steps, timeout_ms) }
     vm.argv = argv.clone()
     pythonplon.domain.register_main_module(prog, mut vm, filename)
@@ -165,6 +178,46 @@ pub fn run_program(prog: pythonplon.domain.Program, filename: str, argv: Vec<str
 /// Executes a parsed program with a step budget and wall-clock timeout.
 pub fn run_program_with_limits(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     run_parsed_with_bindings_limits(prog, filename, argv, Vec.new(), max_steps, timeout_ms).outcome
+}
+
+/// Executes a parsed program with captured output streamed to the host I/O client.
+pub fn run_program_with_limits_stream(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64, move client: pythonplon.domain.IoClient) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+    run_parsed_with_bindings_limits_io(prog, filename, argv, Vec.new(), max_steps, timeout_ms, "", .Stream { client }).outcome
+}
+
+/// Executes source with preloaded standard input for embedded hosts.
+pub fn run_source_with_input(source: str, filename: str, argv: Vec<str>, input_text: str) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+    let prog: pythonplon.domain.Program = pythonplon.domain.parse_source(source, filename) catch {
+        e => {
+            let cls = if e.cls == pythonplon.domain.CLS_INDENTATION_ERROR { "IndentationError" }
+                else if e.cls == pythonplon.domain.CLS_TAB_ERROR { "TabError" }
+                else { "SyntaxError" }
+            let text = pythonplon.app.format_syntax_diagnostic(filename, source, e.line, e.offset, cls, e.msg)
+            return Outcome { stdout: "", stderr: text, exit_code: 1 }
+        }
+    }
+    pythonplon.domain.register_shim_modules(mut prog)
+    run_parsed_with_bindings_limits_io(prog, filename, argv, Vec.new(), 0, 0, input_text, .Capture).outcome
+}
+
+/// Convenience embedded input bridge using `<string>` as the filename.
+pub fn run_string_with_input(source: str, input_text: str) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+    run_source_with_input(source, "<string>", ["<string>"], input_text)
+}
+
+/// Embedded execution with host bindings and preloaded standard input.
+pub fn run_embedded_with_input(source: str, bindings: Vec<(str, Binding)>, input_text: str) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+    let prog: pythonplon.domain.Program = pythonplon.domain.parse_source(source, "<embedded>") catch {
+        e => {
+            let cls = if e.cls == pythonplon.domain.CLS_INDENTATION_ERROR { "IndentationError" }
+                else if e.cls == pythonplon.domain.CLS_TAB_ERROR { "TabError" }
+                else { "SyntaxError" }
+            let text = pythonplon.app.format_syntax_diagnostic("<embedded>", source, e.line, e.offset, cls, e.msg)
+            return EmbeddedOutcome { outcome: Outcome { stdout: "", stderr: text, exit_code: 1 }, globals: Vec.new() }
+        }
+    }
+    pythonplon.domain.register_shim_modules(mut prog)
+    run_parsed_with_bindings_limits_io(prog, "<embedded>", ["<embedded>"], bindings, 0, 0, input_text, .Capture)
 }
 
 /// Convenience wrapper for embedded use with no argv beyond the filename.
