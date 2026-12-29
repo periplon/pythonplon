@@ -221,13 +221,13 @@ a { color: var(--accent); }
   <header class="header">
     <p class="eyebrow">Evidence capture · pythonplon 0.1.0 · Blood 0.0.25</p>
     <h1>pythonplon interactive REPL</h1>
-    <p class="lede">A Python 3.9.6-style REPL that keeps one <code>Program</code> arena and one live <code>Vm</code> across entries. The raw PTY transcript behind this page is a real 100×30 terminal session, not a mock-up; the screenshot below is a syntax-coloured rendering of those captured bytes (the raw capture contains no ANSI styles).</p>
+    <p class="lede">A Python 3.9.6-style REPL that keeps one <code>Program</code> arena and one live <code>Vm</code> across entries. The raw PTY transcript behind this page is a real 100×30 terminal session, not a mock-up; the screenshot below is a syntax-coloured rendering of the screen-emulated transcript. The raw capture contains ANSI cursor-control sequences emitted by the raw-mode line editor.</p>
     <div class="chips">
       <span class="chip"><strong>real PTY</strong> 100×30</span>
       <span class="chip"><strong>TERM</strong> xterm-256color</span>
       <span class="chip"><strong>LC_ALL</strong> en_US.UTF-8</span>
       <span class="chip"><strong>exit</strong> 0</span>
-      <span class="chip"><strong>raw capture</strong> 443 bytes</span>
+      <span class="chip"><strong>raw capture</strong> 3545 bytes</span>
     </div>
   </header>
 
@@ -242,9 +242,9 @@ a { color: var(--accent); }
       <section class="card">
         <h2>Verified by</h2>
         <div class="metrics">
-          <div class="metric"><div class="num">70/70</div><div class="label">Blood unit tests</div></div>
-          <div class="metric"><div class="num">34/34</div><div class="label">REPL pipe scenarios</div></div>
-          <div class="metric"><div class="num">3/3</div><div class="label">real PTY checks</div></div>
+          <div class="metric"><div class="num">79/79</div><div class="label">Blood unit tests</div></div>
+          <div class="metric"><div class="num">45/45</div><div class="label">REPL pipe scenarios</div></div>
+          <div class="metric"><div class="num">4/4</div><div class="label">real PTY checks</div></div>
           <div class="metric"><div class="num">39/39</div><div class="label">oracle files · 2575 checks</div></div>
         </div>
       </section>
@@ -318,18 +318,18 @@ ZeroDivisionError: division by zero</span>
       <div class="flow">
         <div class="node">
           <div class="k">adapter</div>
-          <h3>Stdin loop</h3>
-          <p><code>adapters/repl.blood</code> buffers bytes, emits prompts/banner to stderr, classifies multiline input, and flushes outputs.</p>
+          <h3>Raw editor + I/O pump</h3>
+          <p><code>adapters/repl.blood</code> runs a scoped <code>PoolTasks</code> pump for stdin/stdout/stderr; <code>repl_editor.blood</code> handles history, cursor edits, completion and bracketed paste on a TTY, with canonical fallback.</p>
         </div>
         <div class="node">
           <div class="k">application</div>
           <h3>ReplSession</h3>
-          <p><code>application/repl.blood</code> owns the persistent <code>Program</code> + <code>Vm</code>, parses entries, syncs arena tables, displays results and catches errors.</p>
+          <p><code>application/repl.blood</code> owns the persistent <code>Program</code> + <code>Vm</code>, parses entries, syncs arena tables, displays results, formats multi-frame tracebacks and catches errors.</p>
         </div>
         <div class="node">
           <div class="k">domain</div>
           <h3>Core semantics</h3>
-          <p><code>repl_input.blood</code> classifies completeness; <code>vm_align_program</code>/<code>vm_sync_program</code> keep symbols, strings and bytes aligned with the live VM.</p>
+          <p><code>repl_input.blood</code> classifies completeness; <code>repl_complete.blood</code> queries live arenas without descriptors; call frames and statement filenames back tracebacks and dynamic root snapshots.</p>
         </div>
       </div>
     </div>
@@ -339,9 +339,9 @@ ZeroDivisionError: division by zero</span>
         <table>
           <thead><tr><th>Gate</th><th>Result</th><th>Coverage</th></tr></thead>
           <tbody>
-            <tr><td>Blood unit tests</td><td class="result">70 / 70</td><td>13 new REPL tests</td></tr>
-            <tr><td>REPL conformance</td><td class="result">34 / 34</td><td>pipe/script scenarios vs CPython</td></tr>
-            <tr><td>Real PTY harness</td><td class="result">3 / 3</td><td>full PTY + stream split + EOF</td></tr>
+            <tr><td>Blood unit tests</td><td class="result">79 / 79</td><td>editor, completion, traceback, dynamic, REPL tests</td></tr>
+            <tr><td>REPL conformance</td><td class="result">45 / 45</td><td>pipe/script scenarios vs CPython</td></tr>
+            <tr><td>Real PTY harness</td><td class="result">4 / 4</td><td>visual + stream split + EOF + editor/interrupt/input/streaming</td></tr>
             <tr><td>Oracle corpus</td><td class="result">39 / 39</td><td>~2575 checks</td></tr>
             <tr><td>CPython subset</td><td class="result">15 / 15</td><td>88 tests</td></tr>
           </tbody>
@@ -354,12 +354,10 @@ ZeroDivisionError: division by zero</span>
     <h2>Known limits, stated plainly</h2>
     <div class="limits">
       <ul>
-        <li>No readline layer yet: OS canonical line editing works, but arrow-key history, cursor movement and tab completion are not implemented.</li>
-        <li><code>input()</code> and <code>sys.stdin.readline()</code> remain stubs in the core interpreter; the REPL line reader does not feed <code>sys.stdin</code>.</li>
-        <li>Ctrl-C is not intercepted while Python code evaluates; there is no evaluator cancel hook.</li>
-        <li>Output produced during one long-running entry is buffered in <code>vm.out</code> and flushed when the entry finishes.</li>
-        <li>Tracebacks are single-frame summaries (file, line, exception class/message); CPython’s source caret and multi-frame stack are not modeled.</li>
-        <li><code>sys.displayhook</code> overrides are ignored by the display path; <code>help(x)</code> is a minimal type stub; <code>sys.path[0]</code> is <code>.</code> in a bare REPL rather than <code>''</code>.</li>
+        <li>Interrupts are polled at evaluator checkpoints; a single long blocking builtin call (sleep, huge builtin sort/list, file/network I/O, or waiting on <code>input()</code>) does not poll until it returns.</li>
+        <li>Raw-mode editing, history, tab completion and bracketed paste activate only when stdin and stderr are TTYs; piped stdin or redirected stderr deliberately uses canonical OS editing with the shared pump.</li>
+        <li>Interactive stdin (<code>input()</code>, <code>sys.stdin.read*</code>) is served by the REPL pump; non-interactive script/batch and embedded runs keep the in-memory capture stream unless the host supplies an input bridge.</li>
+        <li>Previously listed gaps now implemented: raw readline editing, shared stdin/input, streaming output, SIGINT during evaluation, multi-frame tracebacks with carets and module/dynamic filenames, dynamic <code>exec()</code>/<code>eval()</code> calling later root definitions, <code>sys.displayhook</code> overrides, richer <code>help()</code>, full credits/license, non-<code>str</code> prompts and <code>sys.path[0] == ''</code>.</li>
       </ul>
     </div>
   </section>
@@ -375,7 +373,7 @@ Type &quot;help&quot;, &quot;copyright&quot;, &quot;credits&quot; or &quot;licen
 30
 &gt;&gt;&gt; def square(n):
 ...     return n * n
-... 
+...
 &gt;&gt;&gt; square(12)
 144
 &gt;&gt;&gt; _ + 1

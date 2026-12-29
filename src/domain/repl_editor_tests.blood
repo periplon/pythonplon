@@ -1,0 +1,143 @@
+namespace pythonplon.domain
+
+test "editor insert, grapheme movement and deletion" {
+    let st = editor_new()
+    let _ = editor_apply(mut st, EditorKey.Char("a"))
+    let _ = editor_apply(mut st, EditorKey.Char("é"))
+    let _ = editor_apply(mut st, EditorKey.Char("b"))
+    assert st.buf == "aéb"
+    assert st.cursor == st.buf.len()
+    let _ = editor_apply(mut st, EditorKey.Left)
+    assert st.cursor == 3
+    let _ = editor_apply(mut st, EditorKey.Backspace)
+    assert st.buf == "ab"
+    assert st.cursor == 1
+    let _ = editor_apply(mut st, EditorKey.Delete)
+    assert st.buf == "a"
+    let _ = editor_apply(mut st, EditorKey.Home)
+    assert st.cursor == 0
+    let _ = editor_apply(mut st, EditorKey.End)
+    assert st.cursor == 1
+}
+
+test "editor kill operations and logical lines" {
+    let st = editor_new()
+    let _ = editor_apply(mut st, EditorKey.Paste("one two\nthree four"))
+    assert st.buf == "one two\nthree four"
+    let _ = editor_apply(mut st, EditorKey.Left)
+    let _ = editor_apply(mut st, EditorKey.Left)
+    let _ = editor_apply(mut st, EditorKey.Left)
+    let _ = editor_apply(mut st, EditorKey.Left)
+    let _ = editor_apply(mut st, EditorKey.KillEnd)
+    assert st.buf == "one two\nthree "
+    let _ = editor_apply(mut st, EditorKey.KillWord)
+    assert st.buf == "one two\n"
+    let _ = editor_apply(mut st, EditorKey.Home)
+    assert st.cursor == 8
+    let _ = editor_apply(mut st, EditorKey.KillStart)
+    assert st.cursor == 8
+    let _ = editor_apply(mut st, EditorKey.Left)
+    let _ = editor_apply(mut st, EditorKey.Home)
+    assert st.cursor == 0
+    let _ = editor_apply(mut st, EditorKey.KillEnd)
+    assert st.buf == "\n"
+}
+
+test "editor paste normalization and multiline up down" {
+    let st = editor_new()
+    let _ = editor_apply(mut st, EditorKey.Paste("a\r\nb\rc"))
+    assert st.buf == "a\nb\nc"
+    assert st.cursor == 5
+    let moved = editor_move_up(mut st)
+    assert moved == true
+    assert st.cursor == 3
+    let moved2 = editor_move_up(mut st)
+    assert moved2 == true
+    assert st.cursor == 1
+    let moved3 = editor_move_up(mut st)
+    assert moved3 == false
+    let dn1 = editor_move_down(mut st)
+    assert dn1 == true
+    assert st.cursor == 3
+    let dn2 = editor_move_down(mut st)
+    assert dn2 == true
+    assert st.cursor == 5
+    let dn3 = editor_move_down(mut st)
+    assert dn3 == false
+}
+
+test "editor history navigation and deduplication" {
+    let h = history_new()
+    let st = editor_new()
+    let _ = editor_apply(mut st, EditorKey.Paste("x = 1"))
+    let a = editor_apply(mut st, EditorKey.Enter)
+    match a {
+        .Submit { text } => history_add(mut h, text)
+        _ => assert false
+    }
+    let st_b = editor_new()
+    let _ = editor_apply(mut st_b, EditorKey.Paste("x = 2"))
+    let b = editor_apply(mut st_b, EditorKey.Enter)
+    match b {
+        .Submit { text } => history_add(mut h, text)
+        _ => assert false
+    }
+    let st2 = editor_new()
+    let up1 = history_prev(mut h, mut st2)
+    assert up1 == true
+    assert st2.buf == "x = 2"
+    let up2 = history_prev(mut h, mut st2)
+    assert up2 == true
+    assert st2.buf == "x = 1"
+    let up3 = history_prev(mut h, mut st2)
+    assert up3 == false
+    let dn1 = history_next(mut h, mut st2)
+    assert dn1 == true
+    assert st2.buf == "x = 2"
+    let dn2 = history_next(mut h, mut st2)
+    assert dn2 == true
+    assert st2.buf == ""
+    let dn3 = history_next(mut h, mut st2)
+    assert dn3 == false
+}
+
+test "editor cancel and eof semantics" {
+    let st = editor_new()
+    let _ = editor_apply(mut st, EditorKey.Paste("abc"))
+    let _ = editor_apply(mut st, EditorKey.Left)
+    let e1 = editor_apply(mut st, EditorKey.Eof)
+    match e1 {
+        .Continue => {}
+        _ => assert false
+    }
+    assert st.buf == "ab"
+    let c = editor_apply(mut st, EditorKey.Cancel)
+    match c {
+        .Cancel => {}
+        _ => assert false
+    }
+    assert st.buf == ""
+    let e2 = editor_apply(mut st, EditorKey.Eof)
+    match e2 {
+        .Eof => {}
+        _ => assert false
+    }
+}
+
+test "editor cursor layout accounts for prompt and wraps" {
+    let st = editor_new()
+    let _ = editor_apply(mut st, EditorKey.Paste("abcdef"))
+    let (r, c) = editor_cursor_cell(st, ">>> ", "... ", 10)
+    assert r == 0
+    assert c == 10
+    let st2 = editor_new()
+    let _ = editor_apply(mut st2, EditorKey.Paste("abcdef"))
+    let (r2, c2) = editor_cursor_cell(st2, ">>> ", "... ", 12)
+    assert r2 == 0
+    assert c2 == 10
+    let st3 = editor_new()
+    let _ = editor_apply(mut st3, EditorKey.Paste("ab\ncd"))
+    let (r3, c3) = editor_end_cell(st3, ">>> ", "... ", 20)
+    assert r3 == 1
+    assert c3 == 6
+}

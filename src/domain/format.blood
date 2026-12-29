@@ -140,7 +140,7 @@ pub fn utf8_decode_at(s: str, off: u64) -> Option<u32> {
 
 // ---- repr / str ----------------------------------------------------------
 
-pub fn py_repr(prog: Program, mut vm: Vm, v: Value) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn py_repr(prog: Program, mut vm: Vm, v: Value) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     match v {
         .None => "None",
         .Bool(b) => if b { "True" } else { "False" },
@@ -162,9 +162,9 @@ pub fn py_repr(prog: Program, mut vm: Vm, v: Value) -> str needs {std.sys.Fs, st
             if b == .ReplCopyright {
                 "Copyright (c) 2001-2021 Python Software Foundation.\nAll Rights Reserved.\n\nCopyright (c) 2000 BeOpen.com.\nAll Rights Reserved.\n\nCopyright (c) 1995-2001 Corporation for National Research Initiatives.\nAll Rights Reserved.\n\nCopyright (c) 1991-1995 Stichting Mathematisch Centrum, Amsterdam.\nAll Rights Reserved."
             } else if b == .ReplCredits {
-                "Python was created by Guido van Rossum, and is maintained by the Python core team.\nThis build is pythonplon, a Python 3.9.6 interpreter written in Blood."
+                credits_text()
             } else if b == .ReplLicense {
-                "Python is distributed under the Python Software Foundation License Version 2.\nSee https://docs.python.org/3/license.html for details."
+                "Type license() to see the full license text"
             } else if b == .ReplHelp {
                 "Type help() for interactive help, or help(object) for help about object."
             } else {
@@ -201,7 +201,7 @@ pub fn py_repr(prog: Program, mut vm: Vm, v: Value) -> str needs {std.sys.Fs, st
     }
 }
 
-fn slice_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn slice_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let sl = vm.slices[id.to_u64()]
     let a = py_repr(prog, mut vm, sl.lower)?
     let b = py_repr(prog, mut vm, sl.upper)?
@@ -223,7 +223,7 @@ fn builtin_name(b: BuiltinId) -> str {
     "$b"
 }
 
-fn list_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn list_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     vm.repr_depth += 1
     if vm.repr_depth > 100 { vm.repr_depth -= 1; fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded") }
     let r = list_repr_inner(prog, mut vm, id) catch { e => { vm.repr_depth -= 1; fail e } }
@@ -231,7 +231,7 @@ fn list_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.s
     r
 }
 
-fn list_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn list_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let out: str = "["
     let items = vm.lists.get_cloned(id.to_u64()) ?? Vec.new()
     for i in 0..items.len() {
@@ -242,7 +242,7 @@ fn list_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs,
     out
 }
 
-fn tuple_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn tuple_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     vm.repr_depth += 1
     if vm.repr_depth > 100 { vm.repr_depth -= 1; fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded") }
     let r = tuple_repr_inner(prog, mut vm, id) catch { e => { vm.repr_depth -= 1; fail e } }
@@ -250,7 +250,7 @@ fn tuple_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.
     r
 }
 
-fn tuple_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn tuple_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let out: str = "("
     let items = vm.tuples.get_cloned(id.to_u64()) ?? Vec.new()
     for i in 0..items.len() {
@@ -262,7 +262,7 @@ fn tuple_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs
     out
 }
 
-fn dict_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn dict_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     vm.repr_depth += 1
     if vm.repr_depth > 100 { vm.repr_depth -= 1; fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded") }
     let r = dict_repr_inner(prog, mut vm, id) catch { e => { vm.repr_depth -= 1; fail e } }
@@ -270,7 +270,7 @@ fn dict_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.s
     r
 }
 
-fn dict_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn dict_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let out: str = "{"
     let entries = vm.dicts.get_cloned(id.to_u64()) ?? Vec.new()
     for i in 0..entries.len() {
@@ -283,7 +283,7 @@ fn dict_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs,
     out
 }
 
-fn set_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn set_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     vm.repr_depth += 1
     if vm.repr_depth > 100 { vm.repr_depth -= 1; fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded") }
     let r = set_repr_inner(prog, mut vm, id) catch { e => { vm.repr_depth -= 1; fail e } }
@@ -291,7 +291,7 @@ fn set_repr(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sy
     r
 }
 
-fn set_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn set_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let items = vm.sets.get_cloned(id.to_u64()) ?? Vec.new()
     if items.len() == 0 { return "set()" }
     let out: str = "{"
@@ -303,7 +303,7 @@ fn set_repr_inner(prog: Program, mut vm: Vm, id: u32) -> str needs {std.sys.Fs, 
     out
 }
 
-fn instance_repr(prog: Program, mut vm: Vm, v: Value) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn instance_repr(prog: Program, mut vm: Vm, v: Value) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     if bytearray_id(vm, v) is .Some(bid) {
         let inner = bytes_repr(vm, bid)
         return "bytearray(${inner})"
@@ -368,7 +368,7 @@ for pair in _iattrs_1 {
     Vec.new()
 }
 
-pub fn py_str(prog: Program, mut vm: Vm, v: Value) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn py_str(prog: Program, mut vm: Vm, v: Value) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     match v {
         .Str(id) => str_content(vm, id),
         .Instance(_) => {
@@ -465,7 +465,7 @@ fn int_to_base(n: i64, radix: u64, upper: bool) -> (str, bool) {
 }
 
 /// Formats a value according to a Python format-spec mini-language string.
-pub fn format_value(prog: Program, mut vm: Vm, v: Value, spec: str) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn format_value(prog: Program, mut vm: Vm, v: Value, spec: str) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     if spec.len() == 0 { return py_str(prog, mut vm, v)? }
     // Parse: [[fill]align][sign][z][#][0][width][grouping][.precision][type]
     let i: u64 = 0
@@ -768,7 +768,7 @@ fn format_g(x: f64, p: u64, upper: bool) -> str {
 
 // ---- str.format ----------------------------------------------------------
 
-pub fn format_str_method(prog: Program, mut vm: Vm, template: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn format_str_method(prog: Program, mut vm: Vm, template: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let out: str = ""
     let auto_idx: u64 = 0
     let i: u64 = 0
@@ -834,7 +834,7 @@ pub fn format_str_method(prog: Program, mut vm: Vm, template: str, args: Vec<Val
     out
 }
 
-fn resolve_nested_spec(prog: Program, mut vm: Vm, spec: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>, mut auto_idx: u64) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn resolve_nested_spec(prog: Program, mut vm: Vm, spec: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>, mut auto_idx: u64) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let out: str = ""
     let i: u64 = 0
     while i < spec.len() {
@@ -886,7 +886,7 @@ fn find_char(s: str, ch: u8) -> u64 {
     s.len()
 }
 
-fn resolve_format_field(prog: Program, mut vm: Vm, field: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>, mut auto_idx: u64) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn resolve_format_field(prog: Program, mut vm: Vm, field: str, args: Vec<Value>, kwargs: Vec<(u32, Value)>, mut auto_idx: u64) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     // Separate base name from .attr / [idx] accessors.
     let base_end = field.len()
     for i in 0..field.len() {
@@ -921,7 +921,7 @@ fn resolve_format_field(prog: Program, mut vm: Vm, field: str, args: Vec<Value>,
     fail key_error(mut vm, key)
 }
 
-fn resolve_format_accessor(prog: Program, mut vm: Vm, field: str, first_at: u64, args: Vec<Value>, kwargs: Vec<(u32, Value)>, mut auto_idx: u64) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn resolve_format_accessor(prog: Program, mut vm: Vm, field: str, first_at: u64, args: Vec<Value>, kwargs: Vec<(u32, Value)>, mut auto_idx: u64) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let base = slice_chars(field, 0, first_at)
     let mut_val = resolve_format_field(prog, mut vm, base, args, kwargs, mut auto_idx)?
     let mut_i = first_at
@@ -1022,7 +1022,7 @@ fn percent_fast_simple(mut vm: Vm, fid: u32, tid: u32) -> Option<Value> {
     .Some(new_str_owned(mut vm, out))
 }
 
-pub fn str_percent_format(prog: Program, mut vm: Vm, fmt_val: Value, arg: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn str_percent_format(prog: Program, mut vm: Vm, fmt_val: Value, arg: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     if fmt_val is .Str(fid) && arg is .Tuple(tid) {
         if percent_fast_simple(mut vm, fid, tid) is .Some(fast_v) { return fast_v }
     }
@@ -1116,7 +1116,7 @@ fn push_utf8_bytes(mut out: Vec<u8>, s: str) {
     for i in 0..s.len() { out.push_byte(s.byte(i)) }
 }
 
-fn format_bytes_percent_one(prog: Program, mut vm: Vm, v: Value, spec_ch: u8, width: u64, prec: i64, left_align: bool, plus: bool, space: bool, alt: bool, zero: bool) -> Vec<u8> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn format_bytes_percent_one(prog: Program, mut vm: Vm, v: Value, spec_ch: u8, width: u64, prec: i64, left_align: bool, plus: bool, space: bool, alt: bool, zero: bool) -> Vec<u8> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let out: Vec<u8> = Vec.new()
     if spec_ch == 's' || spec_ch == 'r' || spec_ch == 'a' || spec_ch == 'b' {
         let raw: Vec<u8> = if spec_ch == 's' {
@@ -1175,7 +1175,7 @@ fn format_bytes_percent_one(prog: Program, mut vm: Vm, v: Value, spec_ch: u8, wi
     out
 }
 
-pub fn bytes_percent_format(prog: Program, mut vm: Vm, fmt_val: Value, arg: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn bytes_percent_format(prog: Program, mut vm: Vm, fmt_val: Value, arg: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let fid = match byteslike_id(vm, fmt_val) { .Some(id) => id, .None => fail make_err(CLS_TYPE_ERROR, "%b requires a bytes-like object") }
     let fmt = vm.bytes_objs.get_cloned(fid.to_u64()) ?? Vec.new()
     let args: Vec<Value> = if arg is .Tuple(tid) {
@@ -1243,7 +1243,7 @@ pub fn bytes_percent_format(prog: Program, mut vm: Vm, fmt_val: Value, arg: Valu
     new_bytes(mut vm, move out)
 }
 
-fn format_percent_one(prog: Program, mut vm: Vm, v: Value, spec_ch: u8, width: u64, prec: i64, left_align: bool, plus: bool, space: bool, alt: bool, zero: bool) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn format_percent_one(prog: Program, mut vm: Vm, v: Value, spec_ch: u8, width: u64, prec: i64, left_align: bool, plus: bool, space: bool, alt: bool, zero: bool) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let align: u8 = if left_align { '<' } else if zero { '=' } else { '>' }
     let fill: u8 = if zero && !left_align { '0' } else { ' ' }
     let sign: u8 = if plus { '+' } else if space { ' ' } else { 0 }

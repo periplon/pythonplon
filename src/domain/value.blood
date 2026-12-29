@@ -405,7 +405,11 @@ pub enum BuiltinId {
     ReplCredits
     ReplLicense
     ReplExit
+    DisplayHook
     SysExit
+    StdinReadSize
+    StdinReadlines
+    StderrWritelines
 }
 
 @derive(Copy, std.Show)

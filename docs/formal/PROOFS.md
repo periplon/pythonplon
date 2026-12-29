@@ -640,5 +640,57 @@ remains future work.
   host bridge builtins; static imports in each entry run `load_module_tree_for_block` before
   execution; `HostGuard` remains in every app/domain execution signature; `sys.ps1`/`sys.ps2` are
   read from the live `sys` module each prompt; `-i`/`-q`/`-`/no-arg tty vs pipe routing is in the
-  CLI adapter only. Verified by 13 Blood tests, 24 differential REPL scenarios, 3 real-PTY checks,
-  the `docs/repl/` visual capture, and the full oracle/CPython gates.
+  CLI adapter only. Verified by the Blood REPL/editor/completion tests, 45 differential REPL
+  scenarios, 4 real-PTY checks (including the editor/interrupt/input/streaming session), the
+  `docs/repl/` visual capture, and the full oracle/CPython gates.
+
+## Addendum: REPL terminal layer, streaming I/O and interrupts (I27)
+
+- **I27 — Interactive layer invariants.**
+  (a) **Pure line editor**: `EditorState.cursor` is always a grapheme boundary in `buf`; all
+  cursor moves/deletes use `std.text.{prev_grapheme,next_grapheme}`, insertion/deletion rebuilds
+  the string only at checked byte offsets, and `editor_cell_at` computes rows/columns from
+  `str_width_range` with explicit prompt/continuation columns and soft wraps. History navigation
+  saves/restores a draft at the live end, deduplicates consecutive identical entries, drops blank
+  entries, and bounds length to the configured limit. Bracketed paste normalizes CR/CRLF to LF
+  before insertion; Enter submits the whole buffer; Ctrl-C clears the buffer and returns Cancel;
+  Ctrl-D deletes at a nonempty cursor and returns Eof only on an empty buffer.
+  (b) **Completion is side-effect free**: `repl_completion_candidates` reads only stored
+  environment pairs, builtin vars, module attrs/env, class MRO attrs and instance attrs plus a
+  curated builtin-type method table; it never calls `get_attr`, descriptors, properties or
+  `__getattr__`. Token start is the byte offset of the identifier being completed; candidates are
+  sorted and deduplicated; leading-underscore names are hidden unless the token starts with `_`.
+  (c) **Raw-mode lifetime**: raw mode is requested only when stdin and stderr are TTYs and only
+  for one `read_line_editor` call; bracketed paste is enabled/disabled around the line; the
+  linear `std.os.Fd` from `from_raw(0)` is always consumed by `into_raw` after `Tty.restore`; all
+  structured exits restore the saved `TtyMode`; evaluation and Python `input()` always run with
+  canonical terminal flags. Fallback on raw-mode failure or non-TTY streams uses canonical OS
+  editing without emitting ANSI sequences.
+  (d) **Streaming pump**: `Vm.io` is `.Capture` for embedded/cloned/placeholder VMs and `.Stream`
+  only after `vm_install_stream`; `IoClient` keeps a persistent reply sink so reply channels stay
+  open across requests; request/reply sends share and release sink references, and closed/full
+  sends drop linear request sinks via `io_drop_request`; the pump is a scoped `PoolTasks` fork
+  joined after sending `Shutdown`; `vm_dispose`/`drop_vm` drop the VM I/O client exactly once.
+  Every `vm.out`/`vm.err_out` write goes through `vm_write_out`/`vm_write_err`, so stream mode
+  preserves per-write ordering and Capture mode preserves `Outcome`/`ReplResult` buffers.
+  (e) **Shared stdin**: the pump owns the only stdin read-ahead buffer; `ReadLine` consumes one
+  newline-terminated line (or EOF remainder), `ReadSome` returns raw bytes up to the requested
+  count (one byte for editor keys, preserving UTF-8 across requests), and `ReadAll` drains to EOF.
+  REPL code lines and Python `input()`/`sys.stdin.*` use the same buffer, so each consumes what
+  the other leaves; `input()` writes its prompt and awaits the pump write acknowledgement before
+  issuing the blocking read.
+  (f) **Tracebacks and dynamic programs**: `Program.stmt_files`/`Program.files` map each statement
+  to its parse file; `Vm.frames` is pushed/popped in fast/generic calls, generators and dynamic
+  module frames, and the innermost `exec_block`/`gen_resume` captures the frame snapshot into
+  `PyErr.trace` once (outer catches preserve it). Formatters render every frame in stack order and
+  syntax diagnostics render the source line with a caret at the 1-based token column (end of line
+  for EOF-style errors). Dynamic `eval`/`exec` clones an aligned program, maintains an incremental
+  root snapshot for cross-entry calls, and uses a child function frame with the caller chain for
+  no-dict evaluation/execution inside functions (assignments stay local), env 0 for module-level
+  `exec`, and copy-in/copy-out only for explicit dicts.
+  (g) **Interrupts**: `Interrupts.take`/`clear` default to `Off`; the interactive `Watch` layer
+  owns a linear `SignalWatcher` closed exactly once on the REPL thread; `vm_tick` polls only when
+  `interrupts_armed`, on the main thread id, every 256 steps/first step, raising an ordinary
+  `KeyboardInterrupt` `PyErr`; arm/disarm brackets each entry execution and stale interrupts are
+  cleared on session start and entry acceptance. Verified by 79 Blood tests, 45 pipe scenarios,
+  4 PTY checks, and the oracle/CPython suites.

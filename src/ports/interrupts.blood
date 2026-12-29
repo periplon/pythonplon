@@ -1,0 +1,16 @@
+/// Port for host interrupt delivery (SIGINT -> KeyboardInterrupt). The default
+/// `Off` layer never signals; interactive adapters replace it with the signal
+/// layer for the lifetime of the REPL session.
+namespace pythonplon.ports
+
+pub service Interrupts default Interrupts.Off {
+    /// Consume one pending interrupt without blocking.
+    fn take() -> bool;
+    /// Discard any pending interrupts (for example a stale SIGINT).
+    fn clear();
+}
+
+pub layer Interrupts.Off: Interrupts {
+    fn take() -> bool { false }
+    fn clear() {}
+}

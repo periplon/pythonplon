@@ -47,7 +47,12 @@ Type "help", "copyright", "credits" or "license" for more information.
   `sys.ps1`/`sys.ps2`) and the banner go to stderr; expression statements display `repr` (including
   `1; 2` and top-level expressions inside `if`/`for`) and update `_`; multiline compound blocks wait
   for a blank line, brackets/triple strings/backslashes continue, errors recover without losing
-  state, and imports/modules persist across entries. `help()`, `copyright`, `credits`, `license`,
+  state, and imports/modules persist across entries. On a real TTY the prompt provides raw-mode
+  history/cursor/grapheme editing, tab completion, bracketed multi-line paste and Ctrl-C prompt
+  cancel; a scoped I/O pump streams output live and backs `input()`/`sys.stdin.read*`; SIGINT at
+  VM checkpoints raises catchable `KeyboardInterrupt`; tracebacks carry the full call stack with
+  file/line frames; syntax errors show source carets; `sys.displayhook` overrides, non-str
+  prompts, `sys.path[0] == ''`, fuller `help()` and full `credits`/`license` texts work;
   `exit()`/`quit()`/`sys.exit` status handling, `-q` quiet banner, and per-entry
   `--max-steps`/`--timeout-ms` are supported. See [docs/REPL.md](docs/REPL.md).
 - **Generators and context managers**: true resumable generators compiled to an internal stack-machine
@@ -149,7 +154,7 @@ examples/
 tests/
   tools/oracle.py             Differential conformance runner (CPython vs pythonplon)
   tools/cpython_tests.py      Runs the vendored CPython v3.9.6 test subset
-  tools/repl_conformance.py   Differential pipe/script REPL scenarios (34 scenarios)
+  tools/repl_conformance.py   Differential pipe/script REPL scenarios (45 scenarios)
   tools/repl_pty.py           Real PTY REPL harness and visual transcript capture
   conformance/                39-file corpus (~2575 checks) with expected transcripts
   cpython/                    15 CPython v3.9.6 unittest files (88 tests)
@@ -175,7 +180,7 @@ rules and key decisions.
 Requires Blood 0.0.25 (or compatible) and Clang 16+.
 
 ```sh
-blood test                      # Blood unit tests (70 tests across lexer/parser/embedding/REPL/language)
+blood test                      # Blood unit tests (79 tests across lexer/parser/embedding/REPL/editor/language)
 blood check                     # type/ownership/failure checking
 blood lint                      # 0 errors (pre-existing repository warnings/advice remain; REPL files add no warnings)
 blood build pythonplon.cli.main -o ./pythonplon
@@ -200,8 +205,9 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   `asyncio` event loop), `t3_stdlib_and_language_gaps.py` (76 checks covering the stdlib,
   language and real OS-thread completion work), and `t3_stdlib_os_io_re.py` (118 checks covering
   os/io/re plus csv/StringIO fast-path edge cases and `%` formatting). The REPL additionally has
-  **34 / 34** differential pipe scenarios (`tests/tools/repl_conformance.py`) and **3 / 3** real-PTY
-  checks (`tests/tools/repl_pty.py`, including a full captured visual transcript).
+  **45 / 45** differential pipe scenarios (`tests/tools/repl_conformance.py`) and **4 / 4** real-PTY
+  checks (`tests/tools/repl_pty.py`, including a full captured visual transcript and an
+  editor/completion/paste/interrupt/input/streaming session).
 - Standard library: the CLI discovers the host Python 3.9 `Lib/` tree (or `PYTHONPLON_PATH` /
   `PYTHONPLON_STDLIB`), recursively parses imported `.py` files into the shared arena, and runs
   real stdlib modules such as `functools`, `copy`, `types`, `abc`, `weakref`, `reprlib`, `heapq`,

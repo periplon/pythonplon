@@ -142,6 +142,14 @@ pub struct IterObj {
     c: i64
 }
 
+@derive(Copy)
+pub struct CallFrame {
+    kind: u8
+    id: u32
+    file: u32
+    line: u32
+}
+
 pub struct Vm {
     strings: Vec<str>
     str_charlens: Vec<u64>
@@ -192,12 +200,13 @@ pub struct Vm {
     eq_depth: u32
     codes: Vec<GenCode>
     gens: Vec<GenObj>
-    genexp_codes: Map<u32, u32>
+    genexp_codes: Map<u64, u32>
     last_stop_value: Value
     module_paths: Vec<str>
     sys_modules: Value
     dyn_progs: Vec<Program>
     cur_dyn_prog: i64
+    root_prog: Option<Program>
     wall_epoch_ns: i64
     wall_perf_ns: u64
     steps: u64
@@ -211,6 +220,11 @@ pub struct Vm {
     thread_quantum: u64
     repl_echo: bool
     repl_mode: bool
+    frames: Vec<CallFrame>
+    trace_files: Vec<str>
+    io: VmIo
+    interrupts_armed: bool
+    main_thread_id: u64
 }
 
 // ---- construction --------------------------------------------------------
@@ -280,6 +294,7 @@ pub fn vm_init(prog: Program) -> Vm {
         sys_modules: .None,
         dyn_progs: Vec.new(),
         cur_dyn_prog: -1,
+        root_prog: Option.None,
         wall_epoch_ns: prog.wall_epoch_ns,
         wall_perf_ns: prog.wall_perf_ns,
         steps: 0,
@@ -293,6 +308,11 @@ pub fn vm_init(prog: Program) -> Vm {
         thread_quantum: 0,
         repl_echo: false,
         repl_mode: false,
+        frames: Vec.new(),
+        trace_files: Vec.new(),
+        io: .Capture,
+        interrupts_armed: false,
+        main_thread_id: std.perf.thread_id(),
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -341,6 +361,7 @@ fn drop_vm_opt(move opt: Option<Vm>) {
 }
 
 fn drop_vm(move vm: Vm) {
+    io_drop_vm_io(vm.io)
     std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
 }
@@ -414,6 +435,7 @@ pub fn vm_clone(vm: Vm) -> Vm {
         sys_modules: vm.sys_modules,
         dyn_progs: vm.dyn_progs.clone(),
         cur_dyn_prog: vm.cur_dyn_prog,
+        root_prog: vm.root_prog.clone(),
         wall_epoch_ns: vm.wall_epoch_ns,
         wall_perf_ns: vm.wall_perf_ns,
         steps: 0,
@@ -423,10 +445,15 @@ pub fn vm_clone(vm: Vm) -> Vm {
         thread_registry: registry_vm,
         env_vars: vm.env_vars.clone(),
         has_threads: false,
-        checks_on: vm.max_steps != 0 || vm.deadline_ns != 0,
+        checks_on: vm.max_steps != 0 || vm.deadline_ns != 0 || vm.interrupts_armed,
         thread_quantum: 0,
         repl_echo: false,
         repl_mode: false,
+        frames: Vec.new(),
+        trace_files: Vec.new(),
+        io: .Capture,
+        interrupts_armed: false,
+        main_thread_id: vm.main_thread_id,
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -492,6 +519,7 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         sys_modules: .None,
         dyn_progs: Vec.new(),
         cur_dyn_prog: -1,
+        root_prog: Option.None,
         wall_epoch_ns: 0,
         wall_perf_ns: 0,
         steps: 0,
@@ -505,10 +533,16 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         thread_quantum: 0,
         repl_echo: false,
         repl_mode: false,
+        frames: Vec.new(),
+        trace_files: Vec.new(),
+        io: .Capture,
+        interrupts_armed: false,
+        main_thread_id: vm.main_thread_id,
     }
 }
 
 pub fn vm_dispose_placeholder(move vm: Vm) {
+    io_drop_vm_io(vm.io)
     std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
 }
@@ -527,6 +561,7 @@ pub fn vm_take_blocking(holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>) -> 
 
 pub fn vm_dispose(move vm: Vm) {
     if !vm.has_threads {
+        io_drop_vm_io(vm.io)
         std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
         std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
         return ()
@@ -551,6 +586,7 @@ pub fn vm_dispose(move vm: Vm) {
     let back = vm_take_blocking(vm.thread_holder)
     let old = std.mem.replace(mut vm, move back)
     vm_dispose_placeholder(move old)
+    io_drop_vm_io(vm.io)
     std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
 }
@@ -905,7 +941,7 @@ pub fn vm_set_limits(mut vm: Vm, max_steps: u64, timeout_ms: u64) {
     } else {
         vm.deadline_ns = 0
     }
-    vm.checks_on = vm.max_steps != 0 || vm.deadline_ns != 0 || vm.has_threads
+    vm.checks_on = vm.max_steps != 0 || vm.deadline_ns != 0 || vm.has_threads || vm.interrupts_armed
 }
 
 pub fn vm_set_repl_echo(mut vm: Vm, on: bool) {
@@ -914,6 +950,11 @@ pub fn vm_set_repl_echo(mut vm: Vm, on: bool) {
 
 pub fn vm_set_repl_mode(mut vm: Vm, on: bool) {
     vm.repl_mode = on
+}
+
+pub fn vm_set_interrupts_armed(mut vm: Vm, on: bool) {
+    vm.interrupts_armed = on
+    vm.checks_on = vm.max_steps != 0 || vm.deadline_ns != 0 || vm.has_threads || vm.interrupts_armed
 }
 
 pub fn vm_reset_limits(mut vm: Vm, max_steps: u64, timeout_ms: u64) {
@@ -970,6 +1011,76 @@ pub fn vm_sync_program(mut vm: Vm, prog: Program) {
     }
 }
 
+fn sync_program_suffix(mut dst: Program, src: Program) {
+    let mut_i = dst.exprs.len()
+    while mut_i < src.exprs.len() { dst.exprs.push(src.exprs[mut_i].clone()); mut_i += 1 }
+    mut_i = dst.stmts.len()
+    while mut_i < src.stmts.len() { dst.stmts.push(src.stmts[mut_i].clone()); mut_i += 1 }
+    mut_i = dst.blocks.len()
+    while mut_i < src.blocks.len() { dst.blocks.push(src.blocks[mut_i]); mut_i += 1 }
+    mut_i = dst.consts.len()
+    while mut_i < src.consts.len() { dst.consts.push(src.consts[mut_i]); mut_i += 1 }
+    mut_i = dst.str_pool.len()
+    while mut_i < src.str_pool.len() {
+        let sv = src.str_pool[mut_i].clone()
+        dst.str_pool.push(sv.clone())
+        if dst.str_map.lookup_str(sv) is .None { dst.str_map.insert(sv, mut_i.to_u32()) }
+        mut_i += 1
+    }
+    mut_i = dst.bytes_pool.len()
+    while mut_i < src.bytes_pool.len() { dst.bytes_pool.push(src.bytes_pool[mut_i].clone()); mut_i += 1 }
+    mut_i = dst.symbols.len()
+    while mut_i < src.symbols.len() {
+        let sv = src.symbols[mut_i].clone()
+        dst.symbols.push(sv.clone())
+        dst.sym_map.insert(sv, mut_i.to_u32())
+        mut_i += 1
+    }
+    let nmods = dst.mod_infos.len()
+    if nmods < src.mod_infos.len() {
+        let mut_m = nmods
+        while mut_m < src.mod_infos.len() {
+            let mi = src.mod_infos[mut_m]
+            dst.mod_infos.push(ModuleInfo { name: mi.name.clone(), path: mi.path.clone(), is_pkg: mi.is_pkg, body: mi.body })
+            mut_m += 1
+        }
+    }
+    let npaths = dst.module_paths.len()
+    if npaths < src.module_paths.len() {
+        let mut_p = npaths
+        while mut_p < src.module_paths.len() { dst.module_paths.push(src.module_paths[mut_p].clone()); mut_p += 1 }
+    }
+    let nenvs = dst.env_vars.len()
+    if nenvs < src.env_vars.len() {
+        let mut_e = nenvs
+        while mut_e < src.env_vars.len() { dst.env_vars.push((src.env_vars[mut_e].0.clone(), src.env_vars[mut_e].1.clone())); mut_e += 1 }
+    }
+    mut_i = dst.files.len()
+    while mut_i < src.files.len() { dst.files.push(src.files[mut_i].clone()); mut_i += 1 }
+    mut_i = dst.stmt_files.len()
+    while mut_i < src.stmt_files.len() { dst.stmt_files.push(src.stmt_files[mut_i]); mut_i += 1 }
+    dst.cur_file = src.cur_file
+    dst.body = src.body
+}
+
+pub fn vm_ensure_root_prog(mut vm: Vm, prog: Program) {
+    if vm.root_prog is .None {
+        vm.root_prog = Option.Some(prog.clone())
+    }
+}
+
+pub fn vm_sync_root_prog(mut vm: Vm, prog: Program) {
+    let old = std.mem.replace(mut vm.root_prog, Option<Program>.None)
+    match old {
+        .Some(dp) => {
+            let mut_dp = dp
+            sync_program_suffix(mut mut_dp, prog)
+            vm.root_prog = Option.Some(mut_dp)
+        }
+        .None => {}
+    }
+}
+
 pub fn repl_reset_state(mut vm: Vm) {
     vm.cur_env = 0
     vm.cur_func = std.u32.MAX
@@ -982,7 +1093,7 @@ pub fn repl_reset_state(mut vm: Vm) {
     vm.exc_stack.clear()
 }
 
-pub fn vm_tick(mut vm: Vm) fails { PyErr } {
+pub fn vm_tick(mut vm: Vm) needs { pythonplon.ports.Interrupts } fails { PyErr } {
     vm.steps += 1
     if vm.max_steps > 0 && vm.steps > vm.max_steps {
         fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
@@ -991,6 +1102,11 @@ pub fn vm_tick(mut vm: Vm) fails { PyErr } {
         let now = std.perf.now_ns().to_i64()
         if now > vm.deadline_ns {
             fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
+        }
+    }
+    if vm.interrupts_armed && vm.main_thread_id == std.perf.thread_id() && (vm.steps == 1 || (vm.steps & 255) == 0) {
+        if pythonplon.ports.Interrupts.take() {
+            fail make_err(CLS_KEYBOARD_INTERRUPT, "")
         }
     }
 }
@@ -1929,6 +2045,79 @@ pub fn is_subclass(vm: Vm, sub: u32, sup: u32) -> bool fails { PyErr } {
 
 pub fn make_err(cls: u32, msg: str) -> PyErr {
     PyErr { cls, msg: msg.clone(), line: 0, has_obj: false, obj: .None }
+}
+
+fn trace_file_id(mut vm: Vm, filename: str) -> u32 {
+    let n = vm.trace_files.len()
+    for i in 0..n {
+        if vm.trace_files[i] == filename { return i.to_u32() }
+    }
+    vm.trace_files.push(filename.clone())
+    (vm.trace_files.len() - 1).to_u32()
+}
+
+pub fn vm_frame_push_module_named(mut vm: Vm, filename: str) {
+    let file = trace_file_id(mut vm, filename)
+    vm.frames.push(CallFrame { kind: 0, id: 0, file, line: 0 })
+}
+
+pub fn vm_frame_push_module(mut vm: Vm) {
+    let fname = vm.filename.clone()
+    vm_frame_push_module_named(mut vm, fname)
+}
+
+pub fn vm_frame_push_func(mut vm: Vm, fid: u32) {
+    let fname = vm.filename.clone()
+    let line = 0
+    if fid.to_u64() < vm.funcs.len() {
+        fname = vm.funcs[fid.to_u64()].filename.clone()
+        line = vm.funcs[fid.to_u64()].first_line
+    }
+    let file = trace_file_id(mut vm, fname)
+    vm.frames.push(CallFrame { kind: 1, id: fid, file, line })
+}
+
+pub fn vm_frame_push_gen(mut vm: Vm, gid: u32) {
+    let fname = vm.filename.clone()
+    let line = 0
+    if gid.to_u64() < vm.gens.len() {
+        fname = vm.gens[gid.to_u64()].filename.clone()
+        line = vm.gens[gid.to_u64()].first_line
+    }
+    let file = trace_file_id(mut vm, fname)
+    vm.frames.push(CallFrame { kind: 2, id: gid, file, line })
+}
+
+pub fn vm_frame_pop(mut vm: Vm) {
+    if vm.frames.len() > 0 {
+        let _lost: CallFrame = vm.frames.pop() catch { std.NotFound { .. } => CallFrame { kind: 0, id: 0, file: 0, line: 0 } }
+    }
+}
+
+pub fn vm_frame_set_line(mut vm: Vm, line: u32) {
+    let n = vm.frames.len()
+    if n > 0 && line > 0 { vm.frames[n - 1].line = line }
+}
+
+pub fn vm_capture_trace(mut vm: Vm, move e: PyErr, fallback_line: u32) -> PyErr {
+    if e.trace.is_some() { return e }
+    let frames: Vec<TraceFrame> = Vec.new()
+    let n = vm.frames.len()
+    for i in 0..n {
+        let fr = vm.frames[i]
+        let fname = vm.filename.clone()
+        if fr.file.to_u64() < vm.trace_files.len() { fname = vm.trace_files[fr.file.to_u64()].clone() }
+        let nm = "<module>"
+        if fr.kind == 1 && fr.id.to_u64() < vm.funcs.len() {
+            nm = vm.funcs[fr.id.to_u64()].name.clone()
+        } else if fr.kind == 2 && fr.id.to_u64() < vm.gens.len() {
+            nm = vm.gens[fr.id.to_u64()].func_name.clone()
+        }
+        let ln = fr.line
+        if i + 1 == n && fallback_line > 0 { ln = fallback_line }
+        frames.push(TraceFrame { filename: fname, name: nm, line: ln })
+    }
+    PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone(), offset: e.offset, trace: .Some(Trace { frames }) }
 }
 
 /// Builds a KeyError carrying the missing key as its argument.

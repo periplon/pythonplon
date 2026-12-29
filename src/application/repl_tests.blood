@@ -1,6 +1,6 @@
 namespace pythonplon.app
 
-fn parse_and_run(mut s: ReplSession, source: str, display: bool) -> ReplResult needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+fn parse_and_run(mut s: ReplSession, source: str, display: bool) -> ReplResult needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     let p = repl_parse(mut s, source)
     if !p.ok {
         return ReplResult { stdout: "", stderr: p.stderr, exit_code: 0, stop: false }
@@ -8,14 +8,14 @@ fn parse_and_run(mut s: ReplSession, source: str, display: bool) -> ReplResult n
     repl_exec_block(mut s, p.block, display)
 }
 
-fn open_session() -> ReplSession needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+fn open_session() -> ReplSession needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     let prog = pythonplon.domain.new_program("<stdin>")
     let argv: Vec<str> = [""]
     repl_open(move prog, "<stdin>", argv, 0, 0)
 }
 
 test "repl persistent globals functions closures and classes" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let a = parse_and_run(mut s, "x = 10\n", true)
         assert a.stdout == ""
@@ -36,7 +36,7 @@ test "repl persistent globals functions closures and classes" {
 }
 
 test "repl expression display underscores and semicolons" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let a = parse_and_run(mut s, "1; 2\n", true)
         assert a.stdout == "1\n2\n"
@@ -61,7 +61,7 @@ test "repl expression display underscores and semicolons" {
 }
 
 test "repl syntax and runtime error recovery" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let bad = parse_and_run(mut s, "1 +\n", true)
         assert bad.stderr.contains("SyntaxError")
@@ -80,7 +80,7 @@ test "repl syntax and runtime error recovery" {
 }
 
 test "repl system exit and caught system exit" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let caught = parse_and_run(mut s, "try:\n    exit(4)\nexcept SystemExit:\n    print('caught')\n", true)
         assert caught.stdout == "caught\n"
@@ -94,7 +94,7 @@ test "repl system exit and caught system exit" {
 }
 
 test "repl imports and eval string constant synchronization" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let a = parse_and_run(mut s, "import math\nmath.sqrt(16)\n", true)
         assert a.stdout == "4.0\n"
@@ -111,7 +111,7 @@ test "repl imports and eval string constant synchronization" {
 }
 
 test "repl interactive metadata and prompts" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let s = open_session()
         let a = parse_and_run(mut s, "print(__name__, '__file__' in globals())\n", true)
         assert a.stdout == "__main__ False\n"
@@ -119,8 +119,63 @@ test "repl interactive metadata and prompts" {
         assert b.stdout == "('', '>>> ', '... ')\n"
         let c = parse_and_run(mut s, "sys.ps1 = '>> '\nsys.ps2 = '.. '\n", true)
         assert c.stdout == ""
-        assert pythonplon.domain.sys_prompt(s.vm, true, ">>> ") == ">> "
-        assert pythonplon.domain.sys_prompt(s.vm, false, "... ") == ".. "
+        assert pythonplon.domain.sys_prompt(s.prog, mut s.vm, true, ">>> ") == ">> "
+        assert pythonplon.domain.sys_prompt(s.prog, mut s.vm, false, "... ") == ".. "
+        repl_close(move s)
+    }
+}
+
+test "repl completions are side-effect free and resolve attributes" {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let s = open_session()
+        let prep = parse_and_run(mut s, "import math\nimport sys\nclass Box:\n    @property\n    def boom(self):\n        raise RuntimeError('descriptor ran')\n    def twice(self):\n        return 2\nbox = Box()\n", true)
+        assert prep.stderr == ""
+        let (start_a, items_a) = repl_completions(s, "mat", 3)
+        assert start_a == 0
+        assert items_a.contains("math")
+        let (start_b, items_b) = repl_completions(s, "sys.pa", 6)
+        assert start_b == 4
+        assert items_b.contains("path")
+        let (start_c, items_c) = repl_completions(s, "box.", 4)
+        assert start_c == 4
+        assert items_c.contains("boom")
+        assert items_c.contains("twice")
+        let (start_d, items_d) = repl_completions(s, "bo", 2)
+        assert start_d == 0
+        assert items_d.contains("box")
+        repl_close(move s)
+    }
+}
+
+test "repl traceback includes every frame and syntax carets" {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let s = open_session()
+        let bad = parse_and_run(mut s, "1 +\n", true)
+        assert bad.stderr.contains("^")
+        let tb = parse_and_run(mut s, "def f():\n    return g()\n\ndef g():\n    return 1/0\n\nf()\n", true)
+        assert tb.stderr.contains("Traceback (most recent call last):")
+        assert tb.stderr.contains("in f")
+        assert tb.stderr.contains("in g")
+        assert tb.stderr.contains("ZeroDivisionError: division by zero")
+        repl_close(move s)
+    }
+}
+
+test "repl dynamic exec sees later root definitions and displayhook override" {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let s = open_session()
+        let a = parse_and_run(mut s, "exec('def dyn():\\n    return later()')\n", true)
+        assert a.stderr == ""
+        let b = parse_and_run(mut s, "def later():\n    return 41\n", true)
+        assert b.stderr == ""
+        let c = parse_and_run(mut s, "dyn() + 1\n", true)
+        assert c.stdout == "42\n"
+        let d = parse_and_run(mut s, "eval('1 + later()')\n", true)
+        assert d.stdout == "42\n"
+        let e = parse_and_run(mut s, "import sys\nsys.displayhook = lambda v: print('HK', repr(v))\n", true)
+        assert e.stderr == ""
+        let f = parse_and_run(mut s, "7; None\n", true)
+        assert f.stdout == "HK 7\nHK None\n"
         repl_close(move s)
     }
 }

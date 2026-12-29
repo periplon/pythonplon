@@ -691,23 +691,32 @@ Verification:
 
 ```sh
 python3 tests/tools/repl_conformance.py --bin ./pythonplon
-# SUMMARY passed=20 failed=0 total=20
+# SUMMARY passed=45 failed=0 total=45
 python3 tests/tools/repl_pty.py --bin ./pythonplon --visual-out docs/repl --png docs/repl/repl-session.png
 # PASS full_pty_visual session
 # PASS stream_tty_prompt_split
 # PASS eof_pty_exit
+# PASS editor_completion_paste_interrupt_input_streaming
 ```
 
-The PTY harness drives a real 100×30 PTY (waiting for each prompt and asserting the exact
-normalized transcript), verifies stdout/stderr split with a TTY stdin, checks Ctrl-D EOF exit 0,
-and captures `docs/repl/repl-session.{raw,txt,html,png}`. The raw PTY bytes carry no ANSI styles;
-the screenshot is a syntax-coloured rendering of the captured transcript. The visual session
-shows persistence, multiline `def`, expression display, `_`, custom `sys.ps1`, traceback
-recovery, and SystemExit. The pipe conformance suite now covers 34 scenarios including `-i` after
-script/`-c`, cwd imports, script-level `__file__` removal, exit keywords/arity, whitespace-only
-blank lines, dedent errors, and the original 20 core cases. Final gates: Blood tests **70 / 70**, oracle **39 / 39 files (~2575
-checks)**, CPython subset **15 / 15 files, 88 tests**, REPL conformance **34 / 34**, real-PTY
-checks **3 / 3**, `blood check`/`blood build` clean. Known limitations are documented in
-`docs/REPL.md` (no readline history/tab completion, `input()`/`sys.stdin.readline()` stub,
-no evaluation-time Ctrl-C hook, per-entry buffered output, single-frame tracebacks, stale
-Program snapshots for functions created by dynamic `exec()`/`eval()`).
+The PTY harness drives a real 100×30 PTY (waiting for each prompt and asserting the
+screen-emulated final transcript), verifies stdout/stderr split with a TTY stdin, checks Ctrl-D
+EOF exit 0, and captures `docs/repl/repl-session.{raw,txt,html,png}`. The raw PTY bytes include
+ANSI cursor-control sequences from the raw line editor; the transcript is produced by a small
+VT100 screen emulator and the screenshot is a syntax-coloured rendering of that final screen. The
+visual session shows persistence, multiline `def`, expression display, `_`, custom `sys.ps1`,
+traceback recovery, and SystemExit. The editor PTY check additionally exercises Ctrl-A insertion,
+grapheme-aware UTF-8 Delete, Ctrl-U kill, Up history recall, tab completion (bare names and
+`sys.path`), bracketed multi-line paste, Ctrl-C prompt cancellation, SIGINT during evaluation with
+termios canonical/echo/ISIG restoration assertions, interactive `input()`, and streaming output
+arrival before entry completion. The pipe conformance suite now covers 45 scenarios, including
+`input()` prompt/EOF, shared stdin buffer for `sys.stdin.readline()`/`read()`, `sys.displayhook`
+overrides, non-str `sys.ps1`, builtin help format, full credits/license repr, `sys.path[0] == ''`,
+dynamic `exec()` functions calling later root definitions, multi-frame tracebacks, syntax carets,
+`-i` after script/`-c`, cwd imports, script-level `__file__` removal, exit keywords/arity,
+whitespace-only blank lines, dedent errors, and the original 20 core cases. Final gates: Blood
+tests **79 / 79**, oracle **39 / 39 files (~2575 checks)**, CPython subset **15 / 15 files, 88
+tests**, REPL conformance **45 / 45**, real-PTY checks **4 / 4**, `blood check`/`blood build`
+clean. Remaining limitations are documented in `docs/REPL.md` (checkpoint-based interrupt polling
+during blocking builtins, raw editor only when stdin and stderr are TTYs, and interactive-only
+stdin pump).

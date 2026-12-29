@@ -89,6 +89,7 @@ pub struct TryInfo {
 
 pub struct GenCode {
     ops: Vec<Op>
+    lines: Vec<u32>
     tries: Vec<TryInfo>
     owner_class: u32
     name: str
@@ -137,6 +138,9 @@ pub struct GenObj {
     async_value: Value
     async_started: bool
     saved_envs: Vec<u32>
+    dyn_prog: i64
+    first_line: u32
+    filename: str
 }
 
 @derive(Copy, std.Eq)
@@ -433,6 +437,7 @@ pub struct LoopCtx {
 
 pub struct Compiler {
     ops: Vec<Op>
+    lines: Vec<u32>
     tries: Vec<TryInfo>
     labels: Vec<i64>
     fixups: Vec<Fixup>
@@ -444,11 +449,13 @@ pub struct Compiler {
     name: str
     is_async: bool
     comp_depth: u32
+    cur_line: u32
 }
 
 fn new_compiler(owner_class: u32, name: str, is_async: bool) -> Compiler {
     Compiler {
         ops: Vec.new(),
+        lines: Vec.new(),
         tries: Vec.new(),
         labels: Vec.new(),
         fixups: Vec.new(),
@@ -460,11 +467,13 @@ fn new_compiler(owner_class: u32, name: str, is_async: bool) -> Compiler {
         name: name.clone(),
         is_async,
         comp_depth: 0,
+        cur_line: 0,
     }
 }
 
 fn emit(mut c: Compiler, op: Op) {
     c.ops.push(op)
+    c.lines.push(c.cur_line)
 }
 
 fn new_label(mut c: Compiler) -> u32 {
@@ -479,6 +488,7 @@ fn place_label(mut c: Compiler, label: u32) {
 fn emit_jump(mut c: Compiler, op: Op, label: u32) {
     let idx = c.ops.len().to_u32()
     c.ops.push(op)
+    c.lines.push(c.cur_line)
     c.fixups.push(Fixup { op_idx: idx, label })
 }
 
@@ -510,7 +520,7 @@ fn finalize_code(move c: Compiler) -> GenCode {
             patch_label(mut c.ops, f.op_idx, pos.to_u32())
         }
     }
-    GenCode { ops: c.ops, tries: c.tries, owner_class: c.owner_class, name: c.name }
+    GenCode { ops: c.ops, lines: c.lines, tries: c.tries, owner_class: c.owner_class, name: c.name }
 }
 
 pub fn ensure_func_code(prog: Program, mut vm: Vm, fid: u32) -> u32 fails { PyErr } {
@@ -530,8 +540,14 @@ pub fn ensure_func_code(prog: Program, mut vm: Vm, fid: u32) -> u32 fails { PyEr
     cid
 }
 
+fn genexp_cache_key(vm: Vm, eid: u32) -> u64 {
+    if vm.cur_dyn_prog < 0 { eid.to_u64() }
+    else { ((vm.cur_dyn_prog.to_u64() + 1) << 32) | eid.to_u64() }
+}
+
 pub fn ensure_genexp_code(prog: Program, mut vm: Vm, eid: u32) -> u32 fails { PyErr } {
-    if vm.genexp_codes.get_cloned(eid) is .Some(cid) { return cid }
+    let cache_key = genexp_cache_key(vm, eid)
+    if vm.genexp_codes.get_cloned(cache_key) is .Some(cid) { return cid }
     let elt: u32 = 0
     let mut_elt = elt
     let mut_gens: Option<Vec<CompFor>> = .None
@@ -564,7 +580,7 @@ pub fn ensure_genexp_code(prog: Program, mut vm: Vm, eid: u32) -> u32 fails { Py
     let code = finalize_code(move c)
     let cid = vm.codes.len().to_u32()
     vm.codes.push(code)
-    vm.genexp_codes.insert(eid, cid)
+    vm.genexp_codes.insert(cache_key, cid)
     cid
 }
 
@@ -652,6 +668,7 @@ fn compile_block(prog: Program, mut vm: Vm, mut c: Compiler, block: Block) -> ()
 }
 
 fn compile_stmt(prog: Program, mut vm: Vm, mut c: Compiler, sid: u32) -> () fails { PyErr } {
+    c.cur_line = prog.stmts[sid.to_u64()].line
     match prog.stmts[sid.to_u64()].kind {
         .Expr(e) => {
             compile_expr(prog, mut vm, mut c, e)?
@@ -1020,6 +1037,7 @@ fn compile_try(prog: Program, mut vm: Vm, mut c: Compiler, body: Block, handlers
 }
 
 fn compile_expr(prog: Program, mut vm: Vm, mut c: Compiler, eid: u32) -> () fails { PyErr } {
+    if prog.exprs[eid.to_u64()].line > 0 { c.cur_line = prog.exprs[eid.to_u64()].line }
     match prog.exprs[eid.to_u64()].kind {
         .Const(cid) => emit(mut c, .PushConst(cid)),
         .Name(sym) => emit(mut c, .LoadName(sym)),
@@ -1366,7 +1384,7 @@ fn gen_route_exception(prog: Program, mut vm: Vm, gid: u32, ip_for_lookup: u32, 
     }
     if mut_best < 0 {
         vm.gens[gid.to_u64()].state = .Finished
-        let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
+        let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone(), offset: e.offset, trace: e.trace.clone() }
         fail owned
     }
     let t = tries[mut_best.to_u64()]
@@ -1391,7 +1409,7 @@ fn gen_route_exception(prog: Program, mut vm: Vm, gid: u32, ip_for_lookup: u32, 
     vm.gens[gid.to_u64()].ip = t.handler_ip.to_u64()
 }
 
-fn gen_raise_value(prog: Program, mut vm: Vm, gid: u32, v: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn gen_raise_value(prog: Program, mut vm: Vm, gid: u32, v: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = gid
     if v is .Class(cid) {
         if !is_subclass(vm, cid, CLS_BASE_EXCEPTION)? {
@@ -1410,7 +1428,7 @@ fn gen_raise_value(prog: Program, mut vm: Vm, gid: u32, v: Value) -> () needs {s
     fail make_err(CLS_TYPE_ERROR, "exceptions must derive from BaseException")
 }
 
-fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepOut needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepOut needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let env = vm.gens[gid.to_u64()].env
     match op {
         .PushConst(cid) => {
@@ -2016,7 +2034,7 @@ fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepO
     }
 }
 
-fn gen_resume_async_wrap(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn gen_resume_async_wrap(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     if vm.gens[gid.to_u64()].state is .Finished {
         if act is .Throw { fail err }
         return .Returned(.None)
@@ -2081,7 +2099,39 @@ fn gen_resume_async_wrap(prog: Program, mut vm: Vm, gid: u32, act: GenAction, se
     }
 }
 
-pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+    let gdyn = vm.gens[gid.to_u64()].dyn_prog
+    if gdyn >= 0 {
+        if gdyn == vm.cur_dyn_prog {
+            return gen_resume_in_prog(prog, mut vm, gid, act, send_val, move err)?
+        }
+        let dp = vm.dyn_progs[gdyn.to_u64()].clone()
+        let prev_dp = vm.cur_dyn_prog
+        vm.cur_dyn_prog = gdyn
+        let res = gen_resume_in_prog(dp, mut vm, gid, act, send_val, move err) catch { e => {
+            vm.cur_dyn_prog = prev_dp
+            fail e
+        }}
+        vm.cur_dyn_prog = prev_dp
+        return res
+    }
+    if vm.cur_dyn_prog >= 0 {
+        let rp_opt = vm.root_prog.clone()
+        if rp_opt is .Some(rp) {
+            let prev_dp = vm.cur_dyn_prog
+            vm.cur_dyn_prog = -1
+            let res = gen_resume_in_prog(rp, mut vm, gid, act, send_val, move err) catch { e => {
+                vm.cur_dyn_prog = prev_dp
+                fail e
+            }}
+            vm.cur_dyn_prog = prev_dp
+            return res
+        }
+    }
+    gen_resume_in_prog(prog, mut vm, gid, act, send_val, move err)?
+}
+
+fn gen_resume_in_prog(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     if vm.gens[gid.to_u64()].async_wrap_target != NO_ID {
         return gen_resume_async_wrap(prog, mut vm, gid, act, send_val, move err)?
     }
@@ -2093,20 +2143,38 @@ pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val:
     let prev_env = vm.cur_env
     let prev_func = vm.cur_func
     let prev_owner = vm.cur_owner
+    let prev_fname = vm.filename.clone()
     vm.cur_env = vm.gens[gid.to_u64()].env
     vm.cur_func = std.u32.MAX
     vm.cur_owner = vm.gens[gid.to_u64()].owner_class
+    vm.filename = vm.gens[gid.to_u64()].filename.clone()
+    vm_frame_push_gen(mut vm, gid)
     let outcome = gen_run(prog, mut vm, gid, act, send_val, move err) catch {
         e => {
             vm.gens[gid.to_u64()].state = .Finished
+            if act is .Close {
+                let is_ge: bool = try { is_subclass(vm, e.cls, CLS_GENERATOR_EXIT)? } catch { PyErr { .. } => false }
+                if is_ge {
+                    vm.filename = prev_fname
+                    vm_frame_pop(mut vm)
+                    vm.cur_env = prev_env
+                    vm.cur_func = prev_func
+                    vm.cur_owner = prev_owner
+                    return .Returned(.None)
+                }
+            }
+            let final_err: PyErr = if e.trace.is_none() {
+                let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone(), offset: e.offset, trace: e.trace.clone() }
+                vm_capture_trace(mut vm, move owned, e.line)
+            } else {
+                e
+            }
+            vm.filename = prev_fname
+            vm_frame_pop(mut vm)
             vm.cur_env = prev_env
             vm.cur_func = prev_func
             vm.cur_owner = prev_owner
-            if act is .Close {
-                let is_ge: bool = try { is_subclass(vm, e.cls, CLS_GENERATOR_EXIT)? } catch { PyErr { .. } => false }
-                if is_ge { return .Returned(.None) }
-            }
-            let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
+            let owned = final_err
             let is_stop: bool = try { is_subclass(vm, owned.cls, CLS_STOP_ITERATION)? } catch { PyErr { .. } => false }
             if is_stop {
                 let stop_inst = materialize_err(mut vm, owned.clone())
@@ -2126,6 +2194,8 @@ pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val:
             fail owned
         }
     }
+    vm.filename = prev_fname
+    vm_frame_pop(mut vm)
     vm.cur_env = prev_env
     vm.cur_func = prev_func
     vm.cur_owner = prev_owner
@@ -2136,7 +2206,7 @@ pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val:
     outcome
 }
 
-fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value, move err: PyErr) -> GenOutcome needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let mut_send = send_val
     let state = vm.gens[gid.to_u64()].state
     if state is .New {
@@ -2278,8 +2348,10 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
             return .Returned(.None)
         }
         if vm.has_threads { vm_thread_checkpoint(prog, mut vm)? }
-        if vm.max_steps != 0 || vm.deadline_ns != 0 { vm_tick(mut vm)? }
+        if vm.max_steps != 0 || vm.deadline_ns != 0 || vm.interrupts_armed { vm_tick(mut vm)? }
         let op = vm.codes[code_id.to_u64()].ops[ip.to_u64()]
+        let op_line = vm.codes[code_id.to_u64()].lines[ip.to_u64()]
+        if op_line > 0 { vm_frame_set_line(mut vm, op_line) }
         vm.gens[gid.to_u64()].ip = ip.to_u64() + 1
         let step: StepOut = gen_exec_op(prog, mut vm, gid, op, ip) catch {
             e => {
@@ -2304,7 +2376,7 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
     .Returned(.None)
 }
 
-pub fn gen_method(prog: Program, mut vm: Vm, b: BuiltinId, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn gen_method(prog: Program, mut vm: Vm, b: BuiltinId, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     if args.len() == 0 || !(args[0] is .Gen(_)) {
         fail make_err(CLS_TYPE_ERROR, "descriptor requires a generator")

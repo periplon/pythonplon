@@ -211,6 +211,9 @@ pub struct Program {
     wall_epoch_ns: i64
     wall_perf_ns: u64
     env_vars: Vec<(str, str)>
+    files: Vec<str>
+    stmt_files: Vec<u32>
+    cur_file: u32
 }
 
 pub fn program_find_module(prog: Program, name: str) -> Option<u32> {
@@ -286,6 +289,7 @@ pub fn add_expr(mut p: Program, move kind: ExprKind, line: u32) -> u32 {
 pub fn add_stmt(mut p: Program, move kind: StmtKind, line: u32) -> u32 {
     let id = p.stmts.len().to_u32()
     p.stmts.push(Stmt { kind, line })
+    p.stmt_files.push(p.cur_file)
     id
 }
 

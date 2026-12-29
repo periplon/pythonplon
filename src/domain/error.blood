@@ -128,6 +128,16 @@ pub const CLS_COUNT: u32 = 116
 /// A raised Python error. Constructed by the lexer/parser (with a built-in
 /// `cls` and message) and by the evaluator (with `obj` set to the exception
 /// instance when one exists).
+pub struct TraceFrame {
+    filename: str = "<stdin>"
+    name: str = "<module>"
+    line: u32 = 0
+}
+
+pub struct Trace {
+    frames: Vec<TraceFrame>
+}
+
 pub struct PyErr {
     cls: u32 = CLS_RUNTIME_ERROR
     msg: str = ""
@@ -136,16 +146,51 @@ pub struct PyErr {
     obj: Value = .None
     err_no: i64 = 0
     err_filename: str = ""
+    offset: u32 = 0
+    trace: Option<Trace> = .None
 }
 
 pub fn syntax(msg: str, line: u32) -> PyErr {
     PyErr { cls: CLS_SYNTAX_ERROR, msg: msg.clone(), line }
 }
 
+pub fn syntax_at(msg: str, line: u32, offset: u32) -> PyErr {
+    PyErr { cls: CLS_SYNTAX_ERROR, msg: msg.clone(), line, offset }
+}
+
 pub fn indentation(msg: str, line: u32) -> PyErr {
     PyErr { cls: CLS_INDENTATION_ERROR, msg: msg.clone(), line }
 }
 
+pub fn indentation_at(msg: str, line: u32, offset: u32) -> PyErr {
+    PyErr { cls: CLS_INDENTATION_ERROR, msg: msg.clone(), line, offset }
+}
+
 pub fn raise(cls: u32, msg: str, line: u32) -> PyErr {
     PyErr { cls, msg: msg.clone(), line }
+}
+
+/// Renders a CPython-style traceback followed by the exception summary.
+pub fn traceback_text(vm: Vm, e: PyErr, fallback_filename: str) -> str {
+    let out: str = "Traceback (most recent call last):\n"
+    let tr_opt = e.trace.clone()
+    match tr_opt {
+        .Some(tr) => {
+            for fr in tr.frames {
+                out.push("  File \"${fr.filename}\", line ${fr.line}, in ${fr.name}\n")
+            }
+        }
+        .None => {
+            if e.line > 0 {
+                out.push("  File \"${fallback_filename}\", line ${e.line}, in <module>\n")
+            }
+        }
+    }
+    out.push(class_name(vm, e.cls))
+    if e.msg.len() > 0 {
+        out.push(": ")
+        out.push(e.msg)
+    }
+    out.push("\n")
+    out
 }

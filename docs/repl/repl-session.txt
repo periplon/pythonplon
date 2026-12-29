@@ -7,7 +7,7 @@ Type "help", "copyright", "credits" or "license" for more information.
 30
 >>> def square(n):
 ...     return n * n
-... 
+...
 >>> square(12)
 144
 >>> _ + 1

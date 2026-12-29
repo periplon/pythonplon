@@ -8,6 +8,7 @@ import os
 import pty
 import re
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -169,11 +170,101 @@ def stream_tty_session(bin_path, timeout=10.0):
     return rc, out_buf, err_buf
 
 
-def normalize(raw):
-    text = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
-    text = ANSI_RE.sub("", text)
-    text = text.replace("\x08", "")
-    return text
+def normalize(raw, cols=100, rows=30):
+    """Apply the raw byte stream to a small VT100 screen and return its text."""
+    text = raw.decode("utf-8", "replace")
+    grid = [[" "] * cols for _ in range(rows)]
+    r = 0
+    c = 0
+    i = 0
+    n = len(text)
+
+    def ensure(row):
+        nonlocal grid
+        while row >= len(grid):
+            grid.append([" "] * cols)
+
+    while i < n:
+        ch = text[i]
+        if ch == "\x1b":
+            if i + 1 < n and text[i + 1] == "[":
+                j = i + 2
+                while j < n and not ("@" <= text[j] <= "~"):
+                    j += 1
+                if j >= n:
+                    break
+                params = text[i + 2 : j]
+                final = text[j]
+                nums = []
+                for part in params.lstrip("?").split(";"):
+                    if part.isdigit():
+                        nums.append(int(part))
+                    else:
+                        nums.append(0)
+                a = nums[0] if nums and nums[0] > 0 else 1
+                if final == "A":
+                    r = max(0, r - a)
+                elif final == "B":
+                    r = min(rows - 1, r + a)
+                elif final == "C":
+                    c = min(cols - 1, c + a)
+                elif final == "D":
+                    c = max(0, c - a)
+                elif final == "G":
+                    c = min(cols - 1, max(0, a - 1))
+                elif final == "H":
+                    rr = nums[0] if len(nums) > 0 and nums[0] > 0 else 1
+                    cc = nums[1] if len(nums) > 1 and nums[1] > 0 else 1
+                    r = min(rows - 1, rr - 1)
+                    c = min(cols - 1, cc - 1)
+                elif final == "J":
+                    mode = nums[0] if nums else 0
+                    if mode == 2:
+                        grid = [[" "] * cols for _ in range(rows)]
+                        r = 0
+                        c = 0
+                    else:
+                        ensure(r)
+                        for cc in range(c, cols):
+                            grid[r][cc] = " "
+                        for rr in range(r + 1, len(grid)):
+                            grid[rr] = [" "] * cols
+                elif final == "K":
+                    mode = nums[0] if nums else 0
+                    ensure(r)
+                    if mode == 2:
+                        grid[r] = [" "] * cols
+                    else:
+                        for cc in range(c, cols):
+                            grid[r][cc] = " "
+                i = j + 1
+                continue
+            i += 1
+            continue
+        if ch == "\r":
+            c = 0
+        elif ch == "\n":
+            r = min(len(grid) - 1 if len(grid) >= rows else r + 1, r + 1)
+            ensure(r)
+            c = 0
+        elif ch == "\x08":
+            c = max(0, c - 1)
+        elif ch == "\t":
+            c = min(cols - 1, (c // 8 + 1) * 8)
+        elif ch >= " ":
+            ensure(r)
+            grid[r][c] = ch
+            if c + 1 >= cols:
+                c = 0
+                r += 1
+                ensure(r)
+            else:
+                c += 1
+        i += 1
+    lines = ["".join(row).rstrip() for row in grid]
+    while lines and lines[-1] == "":
+        lines.pop()
+    return "\n".join(lines) + ("\n" if lines else "")
 
 
 def render_html(raw, title="pythonplon REPL", meta=""):
@@ -226,7 +317,7 @@ Type "help", "copyright", "credits" or "license" for more information.
 30
 >>> def square(n):
 ...     return n * n
-... 
+...
 >>> square(12)
 144
 >>> _ + 1
@@ -242,19 +333,219 @@ py> exit()
 """
 
 VISUAL_STEPS = [
-    (b"1 + 2\n", b">>> "),
-    (b"x = 10\n", b">>> "),
-    (b"x * 3\n", b">>> "),
-    (b"def square(n):\n", b"... "),
-    (b"    return n * n\n", b"... "),
-    (b"\n", b">>> "),
-    (b"square(12)\n", b">>> "),
-    (b'_ + 1\n', b">>> "),
-    (b"import sys; sys.ps1 = 'py> '\n", b"\r\npy> "),
-    (b"1 / 0\n", b"py> "),
-    (b"print('still alive', 6 * 7)\n", b"py> "),
+    (b"1 + 2\n", b"\x1b[?2004h>>> "),
+    (b"x = 10\n", b"\x1b[?2004h>>> "),
+    (b"x * 3\n", b"\x1b[?2004h>>> "),
+    (b"def square(n):\n", b"\x1b[?2004h... "),
+    (b"    return n * n\n", b"\x1b[?2004h... "),
+    (b"\n", b"\x1b[?2004h>>> "),
+    (b"square(12)\n", b"\x1b[?2004h>>> "),
+    (b'_ + 1\n', b"\x1b[?2004h>>> "),
+    (b"import sys; sys.ps1 = 'py> '\n", b"\x1b[?2004hpy> "),
+    (b"1 / 0\n", b"\x1b[?2004hpy> "),
+    (b"print('still alive', 6 * 7)\n", b"\x1b[?2004hpy> "),
     (b"exit()\n", None),
 ]
+
+
+def editor_pty_checks(bin_path, timeout=10.0):
+    """Drive real raw-mode editing, completion, paste, input and Ctrl-C."""
+    master, slave = pty.openpty()
+    set_winsize(slave, rows=30, cols=100)
+    env = dict(os.environ, TERM="xterm-256color", LC_ALL="en_US.UTF-8", PYTHONSTARTUP="")
+    proc = subprocess.Popen(
+        [bin_path, "-q"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        close_fds=True,
+        start_new_session=True,
+        env=env,
+    )
+    os.set_blocking(master, False)
+    buf = b""
+    cursor = 0
+
+    def wait_for(pattern, limit=timeout):
+        nonlocal buf, cursor
+        end = time.time() + limit
+        while time.time() < end:
+            idx = buf.find(pattern, cursor)
+            if idx >= 0:
+                cursor = idx + len(pattern)
+                return True
+            r, _, _ = select.select([master], [], [], 0.05)
+            if r:
+                try:
+                    data = os.read(master, 65536)
+                except OSError as exc:
+                    if exc.errno == errno.EIO:
+                        break
+                    raise
+                if not data:
+                    break
+                buf += data
+            elif proc.poll() is not None:
+                break
+        return False
+
+    def send(data):
+        os.write(master, data)
+
+    def expect_prompt(limit=timeout):
+        return wait_for(b"\x1b[?2004h>>> ", limit)
+
+    def expect_cont(limit=timeout):
+        return wait_for(b"\x1b[?2004h... ", limit)
+
+    def lflag():
+        return termios.tcgetattr(slave)[3]
+
+    try:
+        assert expect_prompt(), f"initial raw prompt missing: {buf[-300:]!r}"
+        assert not (lflag() & termios.ICANON), "prompt should be in raw mode"
+        assert not (lflag() & termios.ECHO), "raw prompt should not echo"
+        assert not (lflag() & termios.ISIG), "raw prompt should not raise SIGINT"
+
+        # Editing: Ctrl-A insert, backspace, UTF-8 grapheme Delete, kill line.
+        send(b"1 + 2\x01")
+        send(b"0 + ")
+        send(b"\r")
+        assert expect_prompt()
+        assert b"3\r\n" in buf
+
+        send(b"'\xc3\xa9x'\x1b[D\x1b[D\x1b[3~\r")
+        assert expect_prompt()
+        assert "'é'".encode("utf-8") in buf
+
+        send(b"garbage\x15print('ok')\r")
+        assert expect_prompt()
+        assert b"ok\r\n" in buf
+
+        # History: up recalls the previous entry and executes it again.
+        send(b"x = 10\r")
+        assert expect_prompt()
+        send(b"x = 20\r")
+        assert expect_prompt()
+        send(b"\x1b[A")
+        send(b"\x15")
+        send(b"x * 2\r")
+        assert expect_prompt()
+        before_history = len(buf)
+        send(b"\x1b[A\r")
+        assert expect_prompt()
+        assert b"40\r\n" in buf[before_history:], "history recall did not execute x * 2"
+
+        # Tab completion: unique prefix and attribute completion.
+        send(b"alpha = 123\r")
+        assert expect_prompt()
+        send(b"alph\t\r")
+        assert expect_prompt()
+        assert b"123\r\n" in buf
+        send(b"import sys\r")
+        assert expect_prompt()
+        mark = len(buf)
+        send(b"sys.pa\t")
+        # Tab completes to the unique sys.path attribute.
+        send(b"\r")
+        assert expect_prompt()
+        assert b"sys.path" in buf[mark:]
+        assert b"['" in buf[mark:]
+
+        # Bracketed paste inserts multiple lines without submitting early.
+        send(b"\x1b[200~print('p1')\nprint('p2')\x1b[201~")
+        assert expect_prompt(0.2) is False
+        send(b"\r")
+        assert expect_prompt()
+        assert b"p1\r\n" in buf and b"p2\r\n" in buf
+
+        # Ctrl-C at the raw prompt cancels the line and reprompts.
+        send(b"incomplete\x03")
+        assert expect_prompt()
+        mark = len(buf)
+        send(b"2 + 2\r")
+        assert expect_prompt()
+        assert b"4\r\n" in buf[mark:]
+        assert b"NameError" not in buf[mark:]
+
+        # Ctrl-C during evaluation: terminal is cooked while Python runs.
+        send(b"exec('while True: pass')\r")
+        assert wait_for(b"\x1b[?2004l", 5.0), "evaluation never left raw mode"
+        cooked_deadline = time.time() + 2.0
+        while time.time() < cooked_deadline and not (lflag() & termios.ICANON):
+            time.sleep(0.01)
+        assert (lflag() & termios.ICANON), "terminal not restored during evaluation"
+        assert (lflag() & termios.ECHO), "echo not restored during evaluation"
+        assert (lflag() & termios.ISIG), "ISIG not restored during evaluation"
+        os.kill(proc.pid, signal.SIGINT)
+        assert expect_prompt(5.0), f"no prompt after SIGINT: {buf[-400:]!r}"
+        assert b"KeyboardInterrupt" in buf
+        mark = len(buf)
+        send(b"2 + 2\r")
+        assert expect_prompt()
+        assert b"4\r\n" in buf[mark:]
+
+        # Interactive input(): prompt appears, canonical editing reads a line.
+        mark = len(buf)
+        send(b"name = input('Name? ')\r")
+        assert wait_for(b"\x1b[?2004l", 5.0), "did not leave raw mode for input"
+        assert wait_for(b"Name? ", 5.0), "input prompt missing"
+        in_deadline = time.time() + 2.0
+        while time.time() < in_deadline and not (lflag() & termios.ICANON):
+            time.sleep(0.01)
+        assert (lflag() & termios.ICANON), "input should run in canonical mode"
+        send(b"Ada\r")
+        assert expect_prompt()
+        send(b"name\r")
+        assert expect_prompt()
+        assert b"'Ada'\r\n" in buf[mark:]
+
+        # Streaming output: first print arrives before the entry completes.
+        send(b"import time\r")
+        assert expect_prompt()
+        mark = len(buf)
+        send(b'exec("import time\\nfor i in range(2):\\n    print(i, flush=True)\\n    time.sleep(0.6)")\r')
+        deadline = time.time() + 4.0
+        while b"0\r\n" not in buf[mark:] and time.time() < deadline:
+            wait_for(b"0\r\n", 0.2)
+        assert b"0\r\n" in buf[mark:], "first streamed line missing"
+        assert b"1\r\n" not in buf[mark:], "output was buffered until entry completion"
+        assert expect_prompt(4.0)
+        assert b"1\r\n" in buf[mark:]
+
+        # Exit cleanly and ensure cooked mode is restored after raw editing.
+        # Keep draining the PTY while the child restores termios: tcsetattr
+        # with TCSAFLUSH waits for pending output to drain.
+        time.sleep(0.1)
+        mark = len(buf)
+        send(b"\x04")
+        end = time.time() + timeout
+        while time.time() < end and proc.poll() is None:
+            r, _, _ = select.select([master], [], [], 0.02)
+            if r:
+                try:
+                    data = os.read(master, 65536)
+                    if data:
+                        buf += data
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+            time.sleep(0.01)
+        assert proc.poll() is not None, "editor REPL did not exit on Ctrl-D"
+        rc = proc.wait(timeout=1.0)
+        assert rc == 0, f"editor PTY exit {rc}"
+        assert b"Traceback" not in buf[mark:]
+        restored = termios.tcgetattr(slave)[3]
+        assert (restored & termios.ICANON) and (restored & termios.ECHO), "terminal not restored after exit"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        try:
+            os.close(slave)
+        except OSError:
+            pass
+        os.close(master)
 
 
 def main():
@@ -273,9 +564,11 @@ def main():
     rc_eof, raw_eof = full_pty_session(args.bin, [(b"\x04", None)], args.timeout, env=env)
     assert rc_eof == 0, f"EOF PTY exit {rc_eof}"
     assert b">>> " in raw_eof and b"Traceback" not in raw_eof
+    editor_pty_checks(args.bin, args.timeout)
     print("PASS full_pty_visual session")
     print("PASS stream_tty_prompt_split")
     print("PASS eof_pty_exit")
+    print("PASS editor_completion_paste_interrupt_input_streaming")
     if args.visual_out:
         out_dir = args.visual_out
         os.makedirs(out_dir, exist_ok=True)
@@ -308,7 +601,7 @@ def main():
                     check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 print(f"WROTE {args.png}")
-    print("SUMMARY passed=3 failed=0")
+    print("SUMMARY passed=4 failed=0")
 
 
 if __name__ == "__main__":

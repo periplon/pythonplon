@@ -88,7 +88,13 @@ Dependencies point **inward** only:
 | `domain/host_thread.blood` | `std.sys.Threads`-backed real OS threads and VM GIL/handoff for `_thread`/`threading` |
 | `domain/shims.blood` | embedded Python sources for C-backed/standard shims (`itertools`, `re`, `io`, `os`/`posixpath`+host-backed `_vfs`, `socket`, `subprocess`, `sqlite3`, `hashlib`, `struct`, `array`, `zlib`, `csv`, `cmath`, `asyncio`, `unittest`, `logging`, `random`, `pathlib` deps, ...) |
 | `adapters/stdlib_loader.blood` | filesystem BFS loader that parses imported stdlib `.py` files into the `Program` arena (including per-REPL-entry blocks) |
-| `adapters/repl.blood` | interactive stdin line reader, prompt/banner loop, per-entry module loading, recovery/exit dispatch |
+| `domain/repl_editor.blood` | pure raw-line editor state machine (grapheme cursor/edit, kill ops, history, multiline layout) |
+| `domain/repl_complete.blood` | pure side-effect-free tab-completion query over VM env/class/module arenas |
+| `domain/io_bridge.blood` | VM I/O bridge protocol (`IoOp`/`IoRequest`/`IoReply`, capture vs streaming `VmIo`) |
+| `ports/interrupts.blood` | `Interrupts` port + default `Off` layer; interactive `Watch` layer in `adapters/repl_signals.blood` |
+| `adapters/repl_editor.blood` | raw-terminal key parser, ANSI redraw, completion list, terminal restore |
+| `adapters/repl_signals.blood` | scoped SIGINT watcher layer feeding VM interrupt checkpoints |
+| `adapters/repl.blood` | scoped I/O pump task, prompt/banner loop, raw/canonical line dispatch, per-entry module loading, recovery/exit dispatch |
 
 ## Key design decisions
 

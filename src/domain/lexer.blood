@@ -158,7 +158,7 @@ fn scan_digit_run(src: str, mut st: LexState, radix: u32) -> u64 fails { PyErr }
             let prev_ok = ndigits > 0
             let nxt = byte_at(src, st.pos + 1)
             if !prev_ok || !is_digit_for(nxt, radix) {
-                fail syntax("invalid numeric literal", st.line)
+                fail syntax_at("invalid numeric literal", st.line, st.col + 1)
             }
             st.pos += 1
             st.col += 1
@@ -201,7 +201,7 @@ fn scan_number(src: str, mut st: LexState) -> Token fails { PyErr } {
     if c0 == '.' {
         adv(mut st, 1)
         let nf = scan_digit_run(src, mut st, 10)?
-        if nf == 0 { fail syntax("invalid numeric literal", st.line) }
+        if nf == 0 { fail syntax_at("invalid numeric literal", st.line, st.col + 1) }
         is_float = true
     } else if c0 == '0' {
         let c1 = byte_at(src, st.pos + 1)
@@ -220,7 +220,7 @@ fn scan_number(src: str, mut st: LexState) -> Token fails { PyErr } {
                 }
             }
             let nd = scan_digit_run(src, mut st, r)?
-            if nd == 0 { fail syntax("invalid numeric literal", st.line) }
+            if nd == 0 { fail syntax_at("invalid numeric literal", st.line, st.col + 1) }
             is_radix = true
             radix = r
         } else {
@@ -247,9 +247,9 @@ fn scan_number(src: str, mut st: LexState) -> Token fails { PyErr } {
                 is_float = true
                 adv(mut st, if has_sign { 2 } else { 1 })
                 let ne = scan_digit_run(src, mut st, 10)?
-                if ne == 0 { fail syntax("invalid numeric literal", st.line) }
+                if ne == 0 { fail syntax_at("invalid numeric literal", st.line, st.col + 1) }
             } else if is_digit(p1) || p1 == '_' {
-                fail syntax("invalid numeric literal", st.line)
+                fail syntax_at("invalid numeric literal", st.line, st.col + 1)
             }
         }
     }
@@ -267,14 +267,14 @@ fn scan_number(src: str, mut st: LexState) -> Token fails { PyErr } {
         let we = scan_word_end(src, ws)
         let word = own_slice(src, ws, we)
         if keyword_kind(word) is .Name {
-            fail syntax("invalid decimal literal", st.line)
+            fail syntax_at("invalid decimal literal", st.line, st.col + 1)
         }
     }
     if c0 == '0' && !is_radix && !is_float {
         let raw0 = own_slice(src, start, st.pos)
         let clean0 = strip_underscores(raw0)
         if clean0.len() > 1 && !all_zeros(clean0) {
-            fail syntax("leading zeros in decimal integer literals are not permitted", st.line)
+            fail syntax_at("leading zeros in decimal integer literals are not permitted", st.line, st.col + 1)
         }
     }
     let raw = own_slice(src, start, st.pos)
@@ -399,7 +399,7 @@ fn scan_escape(src: str, mut st: LexState, mut out: str, mut outb: Vec<u8>, is_b
 fn append_plain(src: str, mut st: LexState, n: u64, mut out: str, mut outb: Vec<u8>, is_bytes: bool, is_fstr: bool) fails { PyErr } {
     if is_fstr {
         if is_bytes {
-            fail syntax("cannot mix bytes and nonbytes literals", st.line)
+            fail syntax_at("cannot mix bytes and nonbytes literals", st.line, st.col + 1)
         }
         adv(mut st, n)
         return
@@ -408,14 +408,14 @@ fn append_plain(src: str, mut st: LexState, n: u64, mut out: str, mut outb: Vec<
     if is_bytes {
         for i in 0..n {
             let c = src.byte(at + i)
-            if c >= 128 { fail syntax("bytes can only contain ASCII literal characters", st.line) }
+            if c >= 128 { fail syntax_at("bytes can only contain ASCII literal characters", st.line, st.col + 1) }
             outb.push_byte(c)
         }
         adv(mut st, n)
         return
     }
     let end = at + n
-    if end > src.len() { fail syntax("unterminated string literal", st.line) }
+    if end > src.len() { fail syntax_at("unterminated string literal", st.line, st.col + 1) }
     let pos = at
     while pos < end {
         let c = src.byte(pos)
@@ -449,7 +449,7 @@ fn scan_string(src: str, mut st: LexState, flags: u32) -> Token fails { PyErr } 
     while !done {
         if st.pos >= src.len() {
             let msg = if triple { "unterminated triple-quoted string literal" } else { "unterminated string literal" }
-            fail syntax(msg, line)
+            fail syntax_at(msg, line, st.col + 1)
         }
         let c = byte_at(src, st.pos)
         if c == quote {
@@ -654,7 +654,7 @@ fn handle_indent(src: str, mut st: LexState) fails { PyErr } {
         }
         let t2 = st.indents[st.indents.len() - 1]
         if t2 != width {
-            fail indentation("unindent does not match any outer indentation level", st.line)
+            fail indentation_at("unindent does not match any outer indentation level", st.line, st.col + 1)
         }
     }
     st.pos = p
@@ -717,7 +717,7 @@ fn run(src: str, mut st: LexState) fails { PyErr } {
                 st.line += 1
                 st.col = 0
             } else {
-                fail syntax("unexpected character after line continuation character", st.line)
+                fail syntax_at("unexpected character after line continuation character", st.line, st.col + 1)
             }
         } else if is_digit(c) || (c == '.' && is_digit(byte_at(src, st.pos + 1))) {
             let tok = scan_number(src, mut st)?
@@ -761,7 +761,7 @@ fn run(src: str, mut st: LexState) fails { PyErr } {
     }
     // End of file: terminate the last logical line, close indentation, emit EOF.
     if st.paren_depth > 0 {
-        fail syntax("unexpected EOF while parsing", st.line)
+        fail syntax_at("unexpected EOF while parsing", st.line, st.col + 1)
     }
     if !st.at_line_start && st.tokens.len() > 0 {
         push_token(mut st, .Newline, 0, st.line, st.col)

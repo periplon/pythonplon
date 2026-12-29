@@ -22,10 +22,16 @@ pub struct ReplParseResult {
     stderr: str
 }
 
-fn format_syntax_parts(source: str, line: u32, cls: str, msg: str) -> str {
+fn syntax_class_name(cls: u32) -> str {
+    if cls == pythonplon.domain.CLS_INDENTATION_ERROR { "IndentationError" }
+    else if cls == pythonplon.domain.CLS_TAB_ERROR { "TabError" }
+    else { "SyntaxError" }
+}
+
+pub fn format_syntax_diagnostic(filename: str, source: str, line: u32, offset: u32, cls: str, msg: str) -> str {
     let out: str = ""
     if line > 0 {
-        out.push("  File \"<stdin>\", line ${line}\n")
+        out.push("  File \"${filename}\", line ${line}\n")
         let lines = source.split("\n")
         let idx = line.to_u64() - 1
         if idx < lines.len() {
@@ -39,6 +45,33 @@ fn format_syntax_parts(source: str, line: u32, cls: str, msg: str) -> str {
             out.push("    ")
             out.push(trimmed)
             out.push("\n")
+            let mut_caret: u64 = 0
+            if offset > 0 {
+                let lim = trimmed.len()
+                let target = if offset > 1 { offset - 1 } else { 0 }
+                let mut_i: u64 = 0
+                while mut_i < lim && mut_i < target {
+                    let b = trimmed.byte(mut_i)
+                    if b == 9 {
+                        mut_caret = ((mut_caret / 8) + 1) * 8
+                    } else if (b & 0xC0) != 0x80 {
+                        mut_caret += 1
+                    }
+                    mut_i += 1
+                }
+            } else {
+                let mut_i: u64 = 0
+                while mut_i < trimmed.len() {
+                    let b = trimmed.byte(mut_i)
+                    if b == 9 { mut_caret = ((mut_caret / 8) + 1) * 8 }
+                    else if (b & 0xC0) != 0x80 { mut_caret += 1 }
+                    mut_i += 1
+                }
+            }
+            out.push("    ")
+            let mut_sp: u64 = 0
+            while mut_sp < mut_caret { out.push(" "); mut_sp += 1 }
+            out.push("^\n")
         }
     }
     out.push(cls)
@@ -51,28 +84,20 @@ fn format_syntax_parts(source: str, line: u32, cls: str, msg: str) -> str {
 }
 
 pub fn repl_syntax_error_text(source: str, line: u32, msg: str) -> str {
-    format_syntax_parts(source, line, "SyntaxError", msg)
+    format_syntax_diagnostic("<stdin>", source, line, 0, "SyntaxError", msg)
 }
 
 fn format_syntax_error(vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr, source: str) -> str {
-    format_syntax_parts(source, e.line, pythonplon.domain.class_name(vm, e.cls), e.msg)
+    let cls = syntax_class_name(e.cls)
+    let _ = vm
+    format_syntax_diagnostic("<stdin>", source, e.line, e.offset, cls, e.msg)
 }
 
 fn format_runtime_error(vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr, filename: str) -> str {
-    let out: str = "Traceback (most recent call last):\n"
-    if e.line > 0 {
-        out.push("  File \"${filename}\", line ${e.line}, in <module>\n")
-    }
-    out.push(pythonplon.domain.class_name(vm, e.cls))
-    if e.msg.len() > 0 {
-        out.push(": ")
-        out.push(e.msg)
-    }
-    out.push("\n")
-    out
+    pythonplon.domain.traceback_text(vm, e, filename)
 }
 
-fn system_exit_info(prog: pythonplon.domain.Program, mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> (u8, str) needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+fn system_exit_info(prog: pythonplon.domain.Program, mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> (u8, str) needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     if pythonplon.domain.is_subclass(vm, e.cls, pythonplon.domain.CLS_SYSTEM_EXIT) catch { pythonplon.domain.PyErr { .. } => false } {
         let inst = pythonplon.domain.materialize_err(mut vm, e)
         let args = pythonplon.domain.get_exc_args(vm, inst)
@@ -94,7 +119,7 @@ fn system_exit_info(prog: pythonplon.domain.Program, mut vm: pythonplon.domain.V
     (0, "")
 }
 
-pub fn repl_open(move prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> ReplSession needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn repl_open(move prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> ReplSession needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     pythonplon.domain.register_shim_modules(mut prog)
     let vm = pythonplon.domain.vm_init(prog)
     vm.argv = argv.clone()
@@ -142,17 +167,19 @@ pub fn repl_parse(mut s: ReplSession, source: str) -> ReplParseResult {
     ReplParseResult { ok: true, block, stderr: "" }
 }
 
-pub fn repl_exec_block(mut s: ReplSession, block: pythonplon.domain.Block, display: bool) -> ReplResult needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn repl_exec_block(mut s: ReplSession, block: pythonplon.domain.Block, display: bool) -> ReplResult needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     repl_exec_block_opts(mut s, block, display, true)
 }
 
-pub fn repl_exec_block_opts(mut s: ReplSession, block: pythonplon.domain.Block, display: bool, stop_on_exit: bool) -> ReplResult needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn repl_exec_block_opts(mut s: ReplSession, block: pythonplon.domain.Block, display: bool, stop_on_exit: bool) -> ReplResult needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     pythonplon.domain.vm_sync_program(mut s.vm, s.prog)
+    pythonplon.domain.vm_sync_root_prog(mut s.vm, s.prog)
     pythonplon.domain.repl_reset_state(mut s.vm)
     pythonplon.domain.vm_reset_limits(mut s.vm, s.max_steps, s.timeout_ms)
     s.vm.out = ""
     s.vm.err_out = ""
     pythonplon.domain.vm_set_repl_echo(mut s.vm, display)
+    pythonplon.domain.vm_set_interrupts_armed(mut s.vm, true)
     let mut_err: Option<pythonplon.domain.PyErr> = .None
     try {
         let _ = pythonplon.domain.exec_program_block(s.prog, mut s.vm, block)?
@@ -161,6 +188,7 @@ pub fn repl_exec_block_opts(mut s: ReplSession, block: pythonplon.domain.Block, 
             mut_err = .Some(e)
         }
     }
+    pythonplon.domain.vm_set_interrupts_armed(mut s.vm, false)
     pythonplon.domain.vm_set_repl_echo(mut s.vm, false)
     let out = s.vm.out.clone()
     let errs = s.vm.err_out.clone()
@@ -182,6 +210,10 @@ pub fn repl_exec_block_opts(mut s: ReplSession, block: pythonplon.domain.Block, 
     }
     pythonplon.domain.repl_reset_state(mut s.vm)
     ReplResult { stdout: out, stderr: errs, exit_code: mut_code, stop: mut_stop }
+}
+
+pub fn repl_completions(s: ReplSession, line: str, cursor: u64) -> (u64, Vec<str>) {
+    pythonplon.domain.repl_completion_candidates(s.prog, s.vm, line, cursor)
 }
 
 pub fn repl_set_filename(mut s: ReplSession, filename: str) {

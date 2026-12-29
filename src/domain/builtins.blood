@@ -24,7 +24,7 @@ fn kw_lookup(vm: Vm, kwargs: [(u32, Value)], name: str) -> Option<Value> {
     .None
 }
 
-pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     match b {
         .Print => builtin_print(prog, mut vm, args, kwargs)?,
         .Input => builtin_input(prog, mut vm, args, kwargs)?,
@@ -69,11 +69,12 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .CsvRow => builtin_csv_row(prog, mut vm, args, kwargs)?,
         .CsvParse => builtin_csv_parse(prog, mut vm, args, kwargs)?,
         .CsvWrite => builtin_csv_write(prog, mut vm, args, kwargs)?,
-        .ReplHelp => builtin_repl_help(mut vm, args, kwargs)?,
+        .ReplHelp => builtin_repl_help(prog, mut vm, args, kwargs)?,
         .ReplCopyright => builtin_repl_info(mut vm, args, kwargs, "Copyright (c) 2001-2021 Python Software Foundation.\nAll Rights Reserved.\n\nCopyright (c) 2000 BeOpen.com.\nAll Rights Reserved.\n\nCopyright (c) 1995-2001 Corporation for National Research Initiatives.\nAll Rights Reserved.\n\nCopyright (c) 1991-1995 Stichting Mathematisch Centrum, Amsterdam.\nAll Rights Reserved.\n")?,
-        .ReplCredits => builtin_repl_info(mut vm, args, kwargs, "Python was created by Guido van Rossum, and is maintained by the Python core team.\nThis build is pythonplon, a Python 3.9.6 interpreter written in Blood.\n")?,
-        .ReplLicense => builtin_repl_info(mut vm, args, kwargs, "Python is distributed under the Python Software Foundation License Version 2.\nSee https://docs.python.org/3/license.html for details.\n")?,
+        .ReplCredits => builtin_repl_info(mut vm, args, kwargs, credits_text())?,
+        .ReplLicense => builtin_repl_info(mut vm, args, kwargs, license_text())?,
         .ReplExit => builtin_repl_exit(mut vm, args, kwargs)?,
+        .DisplayHook => builtin_displayhook(prog, mut vm, args, kwargs)?,
         .Len => {
             no_kwargs("len", kwargs)?
             need_count("len", args, 1, 1)?
@@ -312,8 +313,11 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .StdoutWrite => builtin_stream_write(mut vm, args, kwargs, false)?,
         .StderrWrite => builtin_stream_write(mut vm, args, kwargs, true)?,
         .StdoutFlush => .None,
-        .StdoutWritelines => builtin_stream_writelines(prog, mut vm, args, kwargs)?,
-        .StdinRead => new_str(mut vm, ""),
+        .StdoutWritelines => builtin_stream_writelines(prog, mut vm, args, kwargs, false)?,
+        .StderrWritelines => builtin_stream_writelines(prog, mut vm, args, kwargs, true)?,
+        .StdinRead => builtin_stdin_readline(mut vm, args, kwargs)?,
+        .StdinReadSize => builtin_stdin_read_size(mut vm, args, kwargs)?,
+        .StdinReadlines => builtin_stdin_readlines(mut vm, args, kwargs)?,
         .NoopFalse => .Bool(false),
         .NoopNone => .None,
         .NoopEmptyList => new_list(mut vm, Vec.new()),
@@ -332,14 +336,14 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
 
 // ---- basic builtins ------------------------------------------------------
 
-fn builtin_open(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_open(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let io_mod = import_module_scoped(prog, mut vm, "io", 0, "")?
     let sym = vm_intern(mut vm, "open")
     let f = get_attr(prog, mut vm, io_mod, sym)?
     call_value(prog, mut vm, f, args.clone(), kwargs.clone())?
 }
 
-fn builtin_print(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_print(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let sep_v = kw_lookup(vm, kwargs, "sep")
     let end_v = kw_lookup(vm, kwargs, "end")
     let file_v = kw_lookup(vm, kwargs, "file")
@@ -358,16 +362,16 @@ fn builtin_print(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, 
         let _ = call_value(prog, mut vm, wm, [sval], Vec.new())?
         return .None
     }
-    vm.out.push(text)
+    vm_write_out(mut vm, text)
     .None
 }
 
-fn builtin_input(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_input(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("input", kwargs)?
     need_count("input", args, 0, 1)?
     if args.len() == 1 {
         let prompt = py_str(prog, mut vm, args[0])?
-        vm.out.push(prompt)
+        vm_write_out(mut vm, prompt)
     }
     let sysmod = import_module_scoped(prog, mut vm, "sys", 0, "")?
     let stdin_sym = vm_intern(mut vm, "stdin")
@@ -394,7 +398,7 @@ fn builtin_breakpoint(args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fail
     .None
 }
 
-fn range_int(prog: Program, mut vm: Vm, v: Value) -> i64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn range_int(prog: Program, mut vm: Vm, v: Value) -> i64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     match v {
         .Int(n) => n,
         .Bool(b) => if b { 1 } else { 0 },
@@ -475,7 +479,7 @@ fn builtin_time_sleep(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -
     Value.None
 }
 
-fn builtin_abs(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_abs(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("abs", kwargs)?
     need_count("abs", args, 1, 1)?
     let v = args[0]
@@ -501,7 +505,7 @@ fn builtin_abs(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
     }
 }
 
-fn builtin_minmax(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, is_max: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_minmax(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, is_max: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     if args.len() == 0 { fail make_err(CLS_TYPE_ERROR, "min expected at least 1 argument, got 0") }
     let key_v = kw_lookup(vm, kwargs, "key")
     let default_v = kw_lookup(vm, kwargs, "default")
@@ -534,7 +538,7 @@ fn builtin_minmax(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
     mut_best
 }
 
-fn builtin_sum(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_sum(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     need_count("sum", args, 1, 2)?
     let kw_start = kw_lookup(vm, kwargs, "start")
     let start: Value = if kw_start is .Some(sv) { sv } else if args.len() == 2 { args[1] } else { .Int(0) }
@@ -548,7 +552,7 @@ fn builtin_sum(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
     acc
 }
 
-fn builtin_sorted(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_sorted(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     need_count("sorted", args, 1, 1)?
     let key_v = kw_lookup(vm, kwargs, "key")
     let rev_v = kw_lookup(vm, kwargs, "reverse")
@@ -559,7 +563,7 @@ fn builtin_sorted(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
 
 /// Stable sort helper shared by `sorted` and `list.sort`; reuses the input
 /// buffer instead of allocating a parallel output vector.
-pub fn sort_sequence(prog: Program, mut vm: Vm, mut items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn sort_sequence(prog: Program, mut vm: Vm, mut items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let use_key = key_v is .Some(kv) && !(kv is .None)
     if !use_key {
         let mut_all_int = true
@@ -608,12 +612,12 @@ pub fn sort_sequence(prog: Program, mut vm: Vm, mut items: Vec<Value>, key_v: Op
     ()
 }
 
-pub fn sort_values(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn sort_values(prog: Program, mut vm: Vm, move items: Vec<Value>, key_v: Option<Value>, reverse: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     sort_sequence(prog, mut vm, mut items, key_v, reverse)?
     new_list(mut vm, move items)
 }
 
-fn builtin_reversed(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_reversed(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("reversed", kwargs)?
     need_count("reversed", args, 1, 1)?
     let v = args[0]
@@ -667,7 +671,7 @@ fn builtin_reversed(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     new_seq_iter(mut vm, move out)
 }
 
-fn builtin_enumerate(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_enumerate(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     need_count("enumerate", args, 1, 2)?
     let kw_start = kw_lookup(vm, kwargs, "start")
     let start: i64 = if kw_start is .Some(sv) { as_int(sv) ?? 0 } else if args.len() == 2 { as_int(args[1]) ?? 0 } else { 0 }
@@ -682,7 +686,7 @@ fn builtin_enumerate(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     fail make_err(CLS_TYPE_ERROR, "enumerate() argument must be iterable")
 }
 
-fn builtin_zip(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_zip(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     let ids: Vec<u32> = Vec.new()
     for v in args {
@@ -693,7 +697,7 @@ fn builtin_zip(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
     z
 }
 
-fn builtin_map(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_map(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "map() must have at least two arguments.") }
     let func = args[0]
@@ -713,7 +717,7 @@ fn builtin_map(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
     }
 }
 
-fn builtin_filter(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_filter(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     need_count("filter", args, 2, 2)?
     let it = py_iter(prog, mut vm, args[1])?
@@ -724,7 +728,7 @@ fn builtin_filter(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
     }
 }
 
-fn builtin_any_all(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, is_any: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_any_all(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, is_any: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs(if is_any { "any" } else { "all" }, kwargs)?
     need_count(if is_any { "any" } else { "all" }, args, 1, 1)?
     let it = py_iter(prog, mut vm, args[0])?
@@ -742,7 +746,7 @@ fn builtin_any_all(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     .Bool(!is_any)
 }
 
-fn meta_check_call(prog: Program, mut vm: Vm, tid: u32, method_name: str, second: Value) -> Option<bool> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn meta_check_call(prog: Program, mut vm: Vm, tid: u32, method_name: str, second: Value) -> Option<bool> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     if tid.to_u64() >= vm.classes.len() { return .None }
     let meta = vm.classes[tid.to_u64()].metaclass
     if meta == CLS_TYPE || meta.to_u64() >= vm.classes.len() { return .None }
@@ -756,7 +760,7 @@ fn meta_check_call(prog: Program, mut vm: Vm, tid: u32, method_name: str, second
     }
 }
 
-fn classinfo_match(prog: Program, mut vm: Vm, cls: u32, info: Value, allow_tuple: bool, is_instance: bool, inst_val: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn classinfo_match(prog: Program, mut vm: Vm, cls: u32, info: Value, allow_tuple: bool, is_instance: bool, inst_val: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     if info is .Class(tid) {
         let second: Value = if is_instance { inst_val } else { .Class(cls) }
         let mname = if is_instance { "__instancecheck__" } else { "__subclasscheck__" }
@@ -773,14 +777,14 @@ fn classinfo_match(prog: Program, mut vm: Vm, cls: u32, info: Value, allow_tuple
     fail make_err(CLS_TYPE_ERROR, "isinstance() arg 2 must be a type or tuple of types")
 }
 
-fn builtin_isinstance(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_isinstance(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("isinstance", kwargs)?
     need_count("isinstance", args, 2, 2)?
     let cls = class_of(vm, args[0])
     .Bool(classinfo_match(prog, mut vm, cls, args[1], true, true, args[0])?)
 }
 
-fn builtin_issubclass(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_issubclass(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("issubclass", kwargs)?
     need_count("issubclass", args, 2, 2)?
     if !(args[0] is .Class(_)) {
@@ -790,7 +794,7 @@ fn builtin_issubclass(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     .Bool(classinfo_match(prog, mut vm, cid, args[1], true, false, args[0])?)
 }
 
-fn builtin_type_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_type_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     if args.len() == 0 { fail make_err(CLS_TYPE_ERROR, "descriptor '__call__' requires a type") }
     let cid = match args[0] { .Class(c) => c, _ => fail make_err(CLS_TYPE_ERROR, "descriptor '__call__' requires a type") }
     let rest: Vec<Value> = Vec.new()
@@ -798,7 +802,7 @@ fn builtin_type_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     call_class_core(prog, mut vm, cid, move rest, kwargs.clone())?
 }
 
-fn builtin_type_new(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_type_new(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     need_count("__new__", args, 4, 4)?
     let meta_cid = match args[0] { .Class(c) => c, _ => CLS_TYPE }
@@ -871,7 +875,7 @@ fn builtin_type_new(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     .Class(cid)
 }
 
-fn builtin_type(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_type(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     if args.len() == 1 {
         return .Class(class_of(vm, args[0]))
@@ -994,7 +998,7 @@ fn round_half_even(x: f64) -> f64 {
     }
 }
 
-fn builtin_round(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_round(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     need_count("round", args, 1, 2)?
     let v = args[0]
@@ -1046,7 +1050,7 @@ fn pow10_i64(n: u64) -> i64 fails { PyErr } {
     r
 }
 
-fn builtin_divmod(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_divmod(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("divmod", kwargs)?
     need_count("divmod", args, 2, 2)?
     let q = bin_op(prog, mut vm, .FloorDiv, args[0], args[1])?
@@ -1055,7 +1059,7 @@ fn builtin_divmod(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
     new_tuple(mut vm, move pair)
 }
 
-fn builtin_pow(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_pow(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     need_count("pow", args, 2, 3)?
     if args.len() == 2 {
@@ -1172,7 +1176,7 @@ fn builtin_callable(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     .Bool(ok)
 }
 
-fn builtin_iter(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_iter(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     need_count("iter", args, 1, 2)?
     if args.len() == 1 {
@@ -1190,7 +1194,7 @@ fn stop_iteration_error(mut vm: Vm, rv: Value) -> PyErr {
     err_from_instance(mut vm, inst)
 }
 
-fn builtin_next(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_next(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("next", kwargs)?
     need_count("next", args, 1, 2)?
     vm.last_stop_value = .None
@@ -1204,7 +1208,7 @@ fn builtin_next(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, V
     }
 }
 
-fn builtin_getattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_getattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("getattr", kwargs)?
     need_count("getattr", args, 2, 3)?
     let nm = if args[1] is .Str(sid) { str_content(vm, sid) } else { fail make_err(CLS_TYPE_ERROR, "attribute name must be string, not '${type_name(vm, args[1])}'") }
@@ -1222,7 +1226,7 @@ fn builtin_getattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     }
 }
 
-fn builtin_setattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_setattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("setattr", kwargs)?
     need_count("setattr", args, 3, 3)?
     let nm = if args[1] is .Str(sid) { str_content(vm, sid) } else { fail make_err(CLS_TYPE_ERROR, "attribute name must be string, not '${type_name(vm, args[1])}'") }
@@ -1231,7 +1235,7 @@ fn builtin_setattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     .None
 }
 
-fn builtin_hasattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_hasattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("hasattr", kwargs)?
     need_count("hasattr", args, 2, 2)?
     let nm = if args[1] is .Str(sid) { str_content(vm, sid) } else { fail make_err(CLS_TYPE_ERROR, "attribute name must be string, not '${type_name(vm, args[1])}'") }
@@ -1247,7 +1251,7 @@ fn builtin_hasattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     .Bool(ok)
 }
 
-fn builtin_delattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_delattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("delattr", kwargs)?
     need_count("delattr", args, 2, 2)?
     let nm = if args[1] is .Str(sid) { str_content(vm, sid) } else { fail make_err(CLS_TYPE_ERROR, "attribute name must be string, not '${type_name(vm, args[1])}'") }
@@ -1256,7 +1260,7 @@ fn builtin_delattr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     .None
 }
 
-fn builtin_format(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_format(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     need_count("format", args, 1, 2)?
     let spec = if args.len() == 2 {
@@ -1268,7 +1272,7 @@ fn builtin_format(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
     new_str(mut vm, formatted)
 }
 
-fn builtin_base_repr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, spec: str, name: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_base_repr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, spec: str, name: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs(name, kwargs)?
     need_count(name, args, 1, 1)?
     let n = range_int(prog, mut vm, args[0])?
@@ -1276,7 +1280,7 @@ fn builtin_base_repr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     new_str(mut vm, formatted)
 }
 
-fn builtin_ascii(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_ascii(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("ascii", kwargs)?
     need_count("ascii", args, 1, 1)?
     let r = py_repr(prog, mut vm, args[0])?
@@ -1300,7 +1304,7 @@ pub fn ascii_only(s: str) -> str {
     out
 }
 
-fn builtin_dir(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_dir(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     need_count("dir", args, 0, 1)?
@@ -1352,7 +1356,7 @@ for pair in _iattrs_1 {
     sorted
 }
 
-fn builtin_vars(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_vars(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     need_count("vars", args, 0, 1)?
@@ -1545,7 +1549,7 @@ fn type_name_str(v: Value) -> str {
     }
 }
 
-fn range_index(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn range_index(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     need_count("index", args, 2, 2)?
     let rid = match args[0] { .Range(r) => r, _ => fail make_err(CLS_TYPE_ERROR, "descriptor requires a range") }
@@ -1567,7 +1571,7 @@ fn range_index(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
     .Int(q)
 }
 
-fn range_count(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn range_count(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     need_count("count", args, 2, 2)?
     let rid = match args[0] { .Range(r) => r, _ => fail make_err(CLS_TYPE_ERROR, "descriptor requires a range") }
@@ -1594,7 +1598,7 @@ fn slice_indices(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Val
     new_tuple(mut vm, move vals)
 }
 
-fn env_to_dict(prog: Program, mut vm: Vm, env_id: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn env_to_dict(prog: Program, mut vm: Vm, env_id: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let d = new_dict_empty(mut vm)
     let did = match d { .Dict(id) => id, _ => 0 }
     if env_id != NO_ENV {
@@ -1609,7 +1613,7 @@ fn env_to_dict(prog: Program, mut vm: Vm, env_id: u32) -> Value needs {std.sys.F
     d
 }
 
-fn builtin_globals(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_globals(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("globals", kwargs)?
     need_count("globals", args, 0, 0)?
     let mut_e = vm.cur_env
@@ -1628,7 +1632,7 @@ fn builtin_globals(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     env_to_dict(prog, mut vm, mut_found)?
 }
 
-fn builtin_locals(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_locals(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("locals", kwargs)?
     need_count("locals", args, 0, 0)?
     let mut_e = vm.cur_env
@@ -1704,7 +1708,7 @@ fn builtin_compile(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     inst
 }
 
-fn builtin_import(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_import(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("__import__", kwargs)?
     if args.len() < 1 || args.len() > 5 {
         fail make_err(CLS_TYPE_ERROR, "__import__ expected 1 to 5 arguments")
@@ -1796,32 +1800,335 @@ fn builtin_stream_write(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>,
     if !(args[0] is .Str(_)) { fail make_err(CLS_TYPE_ERROR, "write() argument must be str, not ${type_name(vm, args[0])}") }
     if args[0] is .Str(sid) {
         let s = str_content(vm, sid)
-        if is_err { vm.err_out.push(s) } else { vm.out.push(s) }
+        if is_err { vm_write_err(mut vm, s) } else { vm_write_out(mut vm, s) }
         return .Int(str_char_len(s).to_i64())
     }
     .Int(0)
 }
 
-fn builtin_stream_writelines(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_stream_writelines(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, is_err: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "writelines() takes 1 argument") }
     let it = py_iter(prog, mut vm, args[0])?
     loop {
         match py_next(prog, mut vm, it)? {
-            .Some(x) => { let s = py_str(prog, mut vm, x)?; vm.out.push(s) }
+            .Some(x) => {
+                let s = py_str(prog, mut vm, x)?
+                if is_err { vm_write_err(mut vm, s) } else { vm_write_out(mut vm, s) }
+            }
             .None => break
         }
     }
     .None
 }
 
-fn builtin_repl_help(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+fn builtin_stdin_readline(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    no_kwargs("readline", kwargs)?
+    need_count("readline", args, 0, 1)?
+    let (st, mut_data) = vm_read_line(mut vm)
+    let _ = st
+    new_str(mut vm, mut_data)
+}
+
+fn builtin_stdin_read_size(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    no_kwargs("read", kwargs)?
+    need_count("read", args, 0, 1)?
+    let mut_n: i64 = -1
+    if args.len() == 1 {
+        match args[0] {
+            .None => { mut_n = -1 }
+            .Int(n) => { mut_n = n }
+            .Bool(b) => { mut_n = if b { 1 } else { 0 } }
+            _ => fail make_err(CLS_TYPE_ERROR, "read() argument must be an integer")
+        }
+    }
+    if mut_n == 0 { return new_str(mut vm, "") }
+    if mut_n < 0 {
+        let (st, data) = vm_read_all(mut vm)
+        let _ = st
+        return new_str(mut vm, data)
+    }
+    let (st, data) = vm_read_some(mut vm, mut_n.to_u64())
+    let _ = st
+    new_str(mut vm, data)
+}
+
+fn builtin_stdin_readlines(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    no_kwargs("readlines", kwargs)?
+    need_count("readlines", args, 0, 1)?
+    let items: Vec<Value> = Vec.new()
+    let going = true
+    while going {
+        let (st, data) = vm_read_line(mut vm)
+        if data.len() == 0 {
+            let _ = st
+            going = false
+        } else {
+            items.push(new_str(mut vm, data))
+        }
+    }
+    new_list(mut vm, move items)
+}
+
+fn builtin_displayhook(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+    no_kwargs("displayhook", kwargs)?
+    need_count("displayhook", args, 1, 1)?
+    repl_display_value(prog, mut vm, args[0])?
+}
+
+fn help_sort(mut xs: Vec<str>) {
+    let i: u64 = 1
+    while i < xs.len() {
+        let key = xs[i].clone()
+        let mut_j: i64 = i.to_i64() - 1
+        while mut_j >= 0 && xs[mut_j.to_u64()] > key {
+            xs[(mut_j + 1).to_u64()] = xs[mut_j.to_u64()].clone()
+            mut_j -= 1
+        }
+        xs[(mut_j + 1).to_u64()] = key
+        i += 1
+    }
+}
+
+fn help_indent_doc(mut vm: Vm, doc: str) {
+    let lines = doc.split("\n")
+    for line in lines {
+        vm_write_out(mut vm, " |  ")
+        vm_write_out(mut vm, line)
+        vm_write_out(mut vm, "\n")
+    }
+}
+
+fn help_function_sig(vm: Vm, fid: u32) -> str {
+    let fname = vm.funcs[fid.to_u64()].name.clone()
+    let params = vm.funcs[fid.to_u64()].params.clone()
+    let sig: str = "${fname}("
+    let mut_i: u64 = 0
+    while mut_i < params.len() {
+        if mut_i > 0 { sig.push(", ") }
+        let p = params[mut_i]
+        if p.kind is .VarArgs { sig.push("*") }
+        else if p.kind is .KwArgs { sig.push("**") }
+        sig.push(sym_name(vm, p.name))
+        if p.default != NO_ID { sig.push("=...") }
+        mut_i += 1
+    }
+    sig.push(")")
+    sig
+}
+
+fn help_show_function(mut vm: Vm, fid: u32, owner: str) {
+    let fname = vm.funcs[fid.to_u64()].name.clone()
+    let filename = vm.funcs[fid.to_u64()].filename.clone()
+    let line = vm.funcs[fid.to_u64()].first_line
+    vm_write_out(mut vm, "Help on function ${fname} in module ${owner}:\n\n")
+    vm_write_out(mut vm, help_function_sig(vm, fid))
+    vm_write_out(mut vm, "\n")
+    if vm.funcs[fid.to_u64()].doc is .Some(doc) {
+        vm_write_out(mut vm, "\n")
+        help_indent_doc(mut vm, doc)
+    }
+    if filename.len() > 0 {
+        vm_write_out(mut vm, "\nFile: ${filename}")
+        if line > 0 { vm_write_out(mut vm, ", line ${line}") }
+        vm_write_out(mut vm, "\n")
+    }
+}
+
+fn help_show_class(mut vm: Vm, cid: u32) {
+    let cname = vm.classes[cid.to_u64()].name.clone()
+    let base_names: Vec<str> = Vec.new()
+    let bases = vm.classes[cid.to_u64()].bases.clone()
+    for b in bases {
+        if b.to_u64() < vm.classes.len() {
+            base_names.push(vm.classes[b.to_u64()].name.clone())
+        }
+    }
+    let mod_name = if vm.classes[cid.to_u64()].builtin { "builtins" } else { "__main__" }
+    vm_write_out(mut vm, "Help on class ${cname} in module ${mod_name}:\n\n")
+    vm_write_out(mut vm, "class ${cname}")
+    if base_names.len() > 0 {
+        vm_write_out(mut vm, "(")
+        let mut_i: u64 = 0
+        while mut_i < base_names.len() {
+            if mut_i > 0 { vm_write_out(mut vm, ", ") }
+            vm_write_out(mut vm, base_names[mut_i])
+            mut_i += 1
+        }
+        vm_write_out(mut vm, ")")
+    }
+    vm_write_out(mut vm, "\n")
+    if vm.classes[cid.to_u64()].doc is .Some(doc) {
+        vm_write_out(mut vm, "\n")
+        help_indent_doc(mut vm, doc)
+    }
+    let attrs = vm.classes[cid.to_u64()].attrs.clone()
+    let mut_names: Vec<str> = Vec.new()
+    for pair in attrs.clone() {
+        let nm = sym_name(vm, pair.0)
+        if nm == "__module__" || nm == "__qualname__" || nm == "__doc__" { continue }
+        mut_names.push(nm)
+    }
+    help_sort(mut mut_names)
+    if mut_names.len() > 0 {
+        vm_write_out(mut vm, "\n |  Methods/attributes defined here:\n")
+        for nm in mut_names {
+            let mut_sym = vm_intern(mut vm, nm.clone())
+            let mut_val: Option<Value> = .None
+            let mut_ai: u64 = 0
+            while mut_ai < attrs.len() {
+                if attrs[mut_ai].0 == mut_sym { mut_val = .Some(attrs[mut_ai].1) }
+                mut_ai += 1
+            }
+            if mut_val is .Some(.Func(fid)) {
+                vm_write_out(mut vm, " |  ")
+                vm_write_out(mut vm, help_function_sig(vm, fid))
+                vm_write_out(mut vm, "\n")
+            } else {
+                vm_write_out(mut vm, " |  ${nm}\n")
+            }
+        }
+    }
+    if cid < CLS_COUNT {
+        if builtin_short_doc(cname) is .Some(short) {
+            vm_write_out(mut vm, "\n")
+            help_indent_doc(mut vm, short)
+        }
+    }
+}
+
+fn help_show_instance(mut vm: Vm, iid: u32) {
+    let cid = inst_class(vm, iid.to_u64())
+    if cid.to_u64() < vm.classes.len() {
+        let cname = vm.classes[cid.to_u64()].name.clone()
+        vm_write_out(mut vm, "Help on ${cname} instance:\n\n")
+        help_show_class(mut vm, cid)
+    }
+    let own = inst_attr_all(vm, iid)
+    if own.len() > 0 {
+        let mut_names: Vec<str> = Vec.new()
+        for pair in own { mut_names.push(sym_name(vm, pair.0)) }
+        help_sort(mut mut_names)
+        vm_write_out(mut vm, "\n |  Instance attributes:\n")
+        for nm in mut_names { vm_write_out(mut vm, " |  ${nm}\n") }
+    }
+}
+
+fn help_show_module(mut vm: Vm, mid: u32) {
+    let mname = vm.modules[mid.to_u64()].name.clone()
+    let mpath = vm.modules[mid.to_u64()].path.clone()
+    let mut_names: Vec<str> = Vec.new()
+    let attrs = vm.modules[mid.to_u64()].attrs.clone()
+    for pair in attrs.clone() { mut_names.push(sym_name(vm, pair.0)) }
+    let menv = vm.modules[mid.to_u64()].env
+    if menv != NO_ENV {
+        let vars = vm.envs[menv.to_u64()].vars.clone()
+        for pair in vars { mut_names.push(sym_name(vm, pair.0)) }
+    }
+    help_sort(mut mut_names)
+    vm_write_out(mut vm, "Help on module ${mname}:\n\nNAME\n    ${mname}\n")
+    if mpath.len() > 0 { vm_write_out(mut vm, "\nFILE\n    ${mpath}\n") }
+    vm_write_out(mut vm, "\nDESCRIPTION\n")
+    let doc_sym = sym_lookup(vm, "__doc__") ?? std.u32.MAX
+    let mut_doc: Option<str> = .None
+    for pair in attrs {
+        if pair.0 == doc_sym && pair.1 is .Str(sid) { mut_doc = .Some(str_content(vm, sid)) }
+    }
+    if mut_doc is .Some(d) && d.len() > 0 {
+        help_indent_doc(mut vm, d)
+    } else {
+        vm_write_out(mut vm, "    (no module docstring)\n")
+    }
+    if mut_names.len() > 0 {
+        vm_write_out(mut vm, "\nNAMES\n")
+        for nm in mut_names { vm_write_out(mut vm, "    ${nm}\n") }
+    }
+}
+
+fn help_show_builtin_name(mut vm: Vm, b: BuiltinId) {
+    let mut_name = ""
+    let mut_i: u64 = 0
+    while mut_i < vm.symbols.len() {
+        let sym = mut_i.to_u32()
+        if builtin_vars_get(vm, sym) is .Some(.Builtin(bb)) && bb == b {
+            mut_name = vm.symbols[mut_i].clone()
+            mut_i = vm.symbols.len()
+        } else {
+            mut_i += 1
+        }
+    }
+    if mut_name.len() == 0 { mut_name = "${b}" }
+    vm_write_out(mut vm, "Help on built-in function ${mut_name} in module builtins:\n\n")
+    if builtin_short_doc(mut_name) is .Some(short) {
+        let lines = short.split("\n")
+        // The short docs start with a signature line.
+        let out: str = ""
+        let mut_i: u64 = 0
+        while mut_i < lines.len() {
+            let ln = lines[mut_i]
+            if mut_i == 0 {
+                out.push(ln)
+            } else if ln.len() > 0 {
+                out.push("\n    ")
+                out.push(ln)
+            }
+            mut_i += 1
+        }
+        // `out` already starts with the signature; emit it alone.
+        vm_write_out(mut vm, "${out}")
+        vm_write_out(mut vm, "\n\n")
+    } else {
+        vm_write_out(mut vm, "${mut_name}(...)\n")
+    }
+}
+
+fn builtin_short_doc(name: str) -> Option<str> {
+    if name == "len" { .Some("len(obj, /)\n\nReturn the number of items in a container.") }
+    else if name == "print" { .Some("print(value, ..., sep=' ', end='\\n', file=sys.stdout, flush=False)\n\nPrints the values to a stream, or to sys.stdout by default.") }
+    else if name == "input" { .Some("input(prompt=None, /)\n\nRead a string from standard input. The trailing newline is stripped.") }
+    else if name == "list" { .Some("class list(object)\n\nBuilt-in mutable sequence.\nIf no argument is given, the constructor creates a new empty list.") }
+    else if name == "dict" { .Some("class dict(object)\n\ndict() -> new empty dictionary\ndict(mapping) -> new dictionary initialized from a mapping object's (key, value) pairs") }
+    else if name == "int" { .Some("class int(object)\n\nint([x]) -> integer\nint(x, base=10) -> integer\n\nConvert a number or string to an integer.") }
+    else if name == "str" { .Some("class str(object)\n\nstr(object='') -> str\n\nCreate a string from an object.") }
+    else if name == "float" { .Some("class float(object)\n\nfloat(x=0, /) -> floating point number\n\nConvert a string or number to a floating point number.") }
+    else if name == "tuple" { .Some("class tuple(object)\n\nBuilt-in immutable sequence.\nIf no argument is given, the constructor returns an empty tuple.") }
+    else if name == "set" { .Some("class set(object)\n\nset() -> new empty set object\nset(iterable) -> new set object") }
+    else if name == "sorted" { .Some("sorted(iterable, /, *, key=None, reverse=False)\n\nReturn a new list containing all items from the iterable in ascending order.") }
+    else if name == "range" { .Some("class range(object)\n\nrange(stop) -> range object\nrange(start, stop[, step]) -> range object") }
+    else if name == "sum" { .Some("sum(iterable, /, start=0)\n\nReturn the sum of a 'start' value (default: 0) plus an iterable of numbers.") }
+    else if name == "abs" { .Some("abs(x, /)\n\nReturn the absolute value of the argument.") }
+    else if name == "repr" { .Some("repr(obj, /)\n\nReturn the canonical string representation of the object.") }
+    else if name == "type" { .Some("class type(object)\n\ntype(object) -> the object's type\ntype(name, bases, dict, **kwds) -> a new type") }
+    else if name == "dir" { .Some("dir([object]) -> list of strings\n\nIf called without an argument, return the names in the current scope.") }
+    else if name == "open" { .Some("open(file, mode='r', buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None)\n\nOpen file and return a stream.") }
+    else if name == "isinstance" { .Some("isinstance(obj, class_or_tuple, /)\n\nReturn whether an object is an instance of a class or of a subclass thereof.") }
+    else if name == "help" { .Some("Define the built-in 'help' function.") }
+    else { .None }
+}
+
+fn builtin_repl_help(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+    let _ = prog
     let _ = kwargs
     if args.len() == 0 {
-        vm.out.push("Welcome to Python 3.9's help utility!\n\nType help(object) for information about an object.\n")
-    } else {
-        let tn = type_name(vm, args[0])
-        vm.out.push("Help on ${tn} object:\n\nType: ${tn}\n")
+        vm_write_out(mut vm, "Welcome to Python 3.9's help utility!\n\nType help(object) for information about an object.\n")
+        return .None
+    }
+    let v = args[0]
+    if v is .Func(fid) { help_show_function(mut vm, fid, "__main__") }
+    else if v is .Bound(bid) {
+        let bd = vm.bounds[bid.to_u64()]
+        if bd.func is .Func(fid) { help_show_function(mut vm, fid, "__main__") }
+        else { vm_write_out(mut vm, "Help on bound method:\n\n${bd.func}\n") }
+    }
+    else if v is .Class(cid) { help_show_class(mut vm, cid) }
+    else if v is .Instance(iid) { help_show_instance(mut vm, iid) }
+    else if v is .Module(mid) { help_show_module(mut vm, mid) }
+    else if v is .Builtin(b) { help_show_builtin_name(mut vm, b) }
+    else {
+        let tn = type_name(vm, v)
+        vm_write_out(mut vm, "Help on ${tn} object:\n\n")
+        if builtin_short_doc(tn) is .Some(short) { help_indent_doc(mut vm, short) }
+        else { vm_write_out(mut vm, "Type: ${tn}\n") }
     }
     .None
 }
@@ -1829,7 +2136,7 @@ fn builtin_repl_help(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) ->
 fn builtin_repl_info(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, text: str) -> Value fails { PyErr } {
     let _ = args
     let _ = kwargs
-    vm.out.push(text)
+    vm_write_out(mut vm, text)
     .None
 }
 
@@ -2014,7 +2321,7 @@ fn math_ulp(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fa
 }
 
 
-fn builtin_sys_getframe(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn builtin_sys_getframe(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let _ = args
@@ -2184,7 +2491,7 @@ fn math_lcm(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fa
     .Int(mut_r)
 }
 
-fn math_dist(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn math_dist(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     need_count("dist", args, 2, 2)?
     let p = collect_iter(prog, mut vm, args[0])?
@@ -2237,7 +2544,7 @@ fn math_ldexp(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value 
     .Float(x * std.f64.exp2(i.to_f64()))
 }
 
-fn math_fsum(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn math_fsum(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     need_count("fsum", args, 1, 1)?
     let items = collect_iter(prog, mut vm, args[0])?
@@ -2280,7 +2587,7 @@ fn math_fsum(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Valu
     .Float(mut_t)
 }
 
-fn math_prod(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn math_prod(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     need_count("prod", args, 1, 2)?
     let kw_start = kw_lookup(vm, kwargs, "start")
     let start: Value = if kw_start is .Some(sv) { sv } else if args.len() == 2 { args[1] } else { .Int(1) }
@@ -2380,7 +2687,7 @@ fn math_perm(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value f
 
 // ---- class constructors --------------------------------------------------
 
-pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     if cid == CLS_GENERIC_ALIAS {
         need_count("GenericAlias", args, 2, 2)?
         let _ = kwargs
@@ -2543,7 +2850,7 @@ pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Va
     inst
 }
 
-fn complex_to_float_arg(prog: Program, mut vm: Vm, v: Value) -> f64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn complex_to_float_arg(prog: Program, mut vm: Vm, v: Value) -> f64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     match v {
         .Float(x) => x,
         .Int(n) => n.to_f64(),
@@ -2572,7 +2879,7 @@ fn complex_to_float_arg(prog: Program, mut vm: Vm, v: Value) -> f64 needs {std.s
     }
 }
 
-fn complex_pair_arg(prog: Program, mut vm: Vm, v: Value) -> ComplexObj needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn complex_pair_arg(prog: Program, mut vm: Vm, v: Value) -> ComplexObj needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     match v {
         .Complex(id) => complex_value(vm, id),
         .Instance(_) => {
@@ -2593,7 +2900,7 @@ fn complex_pair_arg(prog: Program, mut vm: Vm, v: Value) -> ComplexObj needs {st
     }
 }
 
-fn ctor_complex(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn ctor_complex(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let real_v = kw_lookup(vm, kwargs, "real")
     let imag_v = kw_lookup(vm, kwargs, "imag")
     if args.len() > 2 { fail make_err(CLS_TYPE_ERROR, "complex() takes at most 2 arguments") }
@@ -2635,7 +2942,7 @@ fn ctor_complex(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, V
     new_complex(mut vm, c1.re - c2.im, c1.im + c2.re)
 }
 
-fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     need_count("int", args, 0, 2)?
     let base_v: Option<Value> = if args.len() == 2 { Option.Some(args[1]) } else { kw_lookup(vm, kwargs, "base") }
     if args.len() == 0 {
@@ -2832,7 +3139,7 @@ fn digit_in_base(c: u8, base: u32) -> i64 {
     if d >= 0 && d < base.to_i64() { d } else { -1 }
 }
 
-fn ctor_float(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn ctor_float(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     need_count("float", args, 0, 1)?
     let _ = kwargs
     if args.len() == 0 { return .Float(0.0) }
@@ -2880,7 +3187,7 @@ fn ctor_float(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Val
     }
 }
 
-fn ctor_dict(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn ctor_dict(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     need_count("dict", args, 0, 1)?
     let d = new_dict_empty(mut vm)
     if d is .Dict(did) {

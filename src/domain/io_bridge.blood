@@ -1,0 +1,180 @@
+/// Non-blocking host I/O bridge protocol used by the VM when a streaming host
+/// (the REPL adapter, or an embedding host) services its writes and reads on a
+/// separate task. Capture mode keeps the historical in-memory buffers.
+namespace pythonplon.domain
+
+@derive(Copy, std.Eq)
+pub enum IoOp {
+    WriteOut
+    WriteErr
+    ReadLine
+    ReadSome { n: u64 }
+    ReadAll
+    Shutdown
+}
+
+@derive(Copy, std.Eq)
+pub enum IoStatus {
+    Ok
+    Eof
+    Failed
+}
+
+pub struct IoRequest {
+    op: IoOp
+    data: str
+    reply: std.sync.Sink<IoReply>
+}
+
+pub struct IoReply {
+    status: IoStatus
+    data: str
+    raw: Vec<u8>
+}
+
+pub struct IoClient {
+    req: std.sync.Sink<IoRequest>
+    replies: std.sync.Channel<IoReply>
+    reply_tx: std.sync.Sink<IoReply>
+}
+
+pub enum VmIo {
+    Capture
+    Stream { client: IoClient }
+}
+
+pub fn io_drop_request(move req: IoRequest) {
+    std.sync.Sink.release(move req.reply)
+}
+
+pub fn io_send_request(move tx: std.sync.Sink<IoRequest>, move req: IoRequest) -> bool {
+    let res = std.sync.Sink.send(tx, move req)
+    std.sync.Sink.release(move tx)
+    match res {
+        .Ok(_) => true
+        .Err(e) => {
+            match move e {
+                .Full { item } => io_drop_request(move item)
+                .Closed { item } => io_drop_request(move item)
+            }
+            false
+        }
+    }
+}
+
+pub fn io_reply_full(move tx: std.sync.Sink<IoReply>, status: IoStatus, move data: str, move raw: Vec<u8>) {
+    let res = std.sync.Sink.send(tx, IoReply { status, data, raw })
+    std.sync.Sink.release(move tx)
+    match res {
+        .Ok(_) => {}
+        .Err(e) => {
+            match move e {
+                .Full { item } => { let _ = item }
+                .Closed { item } => { let _ = item }
+            }
+        }
+    }
+}
+
+pub fn io_reply_once(move tx: std.sync.Sink<IoReply>, status: IoStatus, move data: str) {
+    io_reply_full(move tx, status, move data, Vec.new())
+}
+
+pub fn io_reply_raw(move tx: std.sync.Sink<IoReply>, status: IoStatus, move raw: Vec<u8>) {
+    io_reply_full(move tx, status, "", move raw)
+}
+
+pub fn io_drop_client(move c: IoClient) {
+    std.sync.Sink.release(move c.req)
+    std.sync.Sink.release(move c.reply_tx)
+    std.sync.Channel.release(move c.replies)
+}
+
+pub fn io_drop_vm_io(move io: VmIo) {
+    match move io {
+        .Capture => {}
+        .Stream { client } => io_drop_client(move client)
+    }
+}
+
+pub fn io_request(client: IoClient, op: IoOp, data: str) -> IoReply {
+    let tx = std.sync.Sink.share(client.req)
+    let reply_tx = std.sync.Sink.share(client.reply_tx)
+    if !io_send_request(move tx, IoRequest { op, data: data.clone(), reply: reply_tx }) {
+        return IoReply { status: .Failed, data: "", raw: Vec.new() }
+    }
+    let rep = std.sync.Channel.recv(client.replies) catch {
+        std.sync.ChannelClosed { .. } => return IoReply { status: .Failed, data: "", raw: Vec.new() }
+    }
+    rep
+}
+
+pub fn io_request_raw(client: IoClient, n: u64) -> (IoStatus, Vec<u8>) {
+    let tx = std.sync.Sink.share(client.req)
+    let reply_tx = std.sync.Sink.share(client.reply_tx)
+    if !io_send_request(move tx, IoRequest { op: .ReadSome { n }, data: "", reply: reply_tx }) {
+        return (IoStatus.Failed, Vec.new())
+    }
+    let rep = std.sync.Channel.recv(client.replies) catch {
+        std.sync.ChannelClosed { .. } => return (IoStatus.Failed, Vec.new())
+    }
+    (rep.status, rep.raw)
+}
+
+pub fn vm_install_stream(mut vm: Vm, move client: IoClient) {
+    let old = std.mem.replace(mut vm.io, .Stream { client })
+    io_drop_vm_io(move old)
+}
+
+pub fn vm_write_out(mut vm: Vm, s: str) {
+    if s.len() == 0 { return () }
+    match vm.io {
+        .Capture => { vm.out.push(s) }
+        .Stream { client } => {
+            let rep = io_request(client, .WriteOut, s)
+            let _ = rep
+        }
+    }
+}
+
+pub fn vm_write_err(mut vm: Vm, s: str) {
+    if s.len() == 0 { return () }
+    match vm.io {
+        .Capture => { vm.err_out.push(s) }
+        .Stream { client } => {
+            let rep = io_request(client, .WriteErr, s)
+            let _ = rep
+        }
+    }
+}
+
+pub fn vm_read_line(mut vm: Vm) -> (IoStatus, str) {
+    match vm.io {
+        .Capture => (IoStatus.Eof, ""),
+        .Stream { client } => {
+            let rep = io_request(client, .ReadLine, "")
+            (rep.status, rep.data)
+        }
+    }
+}
+
+pub fn vm_read_some(mut vm: Vm, n: u64) -> (IoStatus, str) {
+    match vm.io {
+        .Capture => (IoStatus.Eof, ""),
+        .Stream { client } => {
+            let (st, raw) = io_request_raw(client, n)
+            if raw.len() == 0 { return (st, "") }
+            (st, std.text.from_utf8_lossy(raw))
+        }
+    }
+}
+
+pub fn vm_read_all(mut vm: Vm) -> (IoStatus, str) {
+    match vm.io {
+        .Capture => (IoStatus.Eof, ""),
+        .Stream { client } => {
+            let rep = io_request(client, .ReadAll, "")
+            (rep.status, rep.data)
+        }
+    }
+}

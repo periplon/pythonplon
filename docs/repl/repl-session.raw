@@ -1,22 +1,23 @@
 Python 3.9.6 (pythonplon)
 Type "help", "copyright", "credits" or "license" for more information.
->>> 1 + 2
-3
->>> x = 10
->>> x * 3
-30
->>> def square(n):
-...     return n * n
-... 
->>> square(12)
-144
->>> _ + 1
-145
->>> import sys; sys.ps1 = 'py> '
-py> 1 / 0
-Traceback (most recent call last):
+[?2004h>>> [4C[J>>> 1[5C[J>>> 1 [6C[J>>> 1 +[7C[J>>> 1 + [8C[J>>> 1 + 2[9C
+[?2004l[?25h3
+[?2004h>>> [4C[J>>> x[5C[J>>> x [6C[J>>> x =[7C[J>>> x = [8C[J>>> x = 1[9C[J>>> x = 10[10C
+[?2004l[?25h[?2004h>>> [4C[J>>> x[5C[J>>> x [6C[J>>> x *[7C[J>>> x * [8C[J>>> x * 3[9C
+[?2004l[?25h30
+[?2004h>>> [4C[J>>> d[5C[J>>> de[6C[J>>> def[7C[J>>> def [8C[J>>> def s[9C[J>>> def sq[10C[J>>> def squ[11C[J>>> def squa[12C[J>>> def squar[13C[J>>> def square[14C[J>>> def square([15C[J>>> def square(n[16C[J>>> def square(n)[17C[J>>> def square(n):[18C
+[?2004l[?25h[?2004h... [4C[J...  [5C[J...   [6C[J...    [7C[J...     [8C[J...     r[9C[J...     re[10C[J...     ret[11C[J...     retu[12C[J...     retur[13C[J...     return[14C[J...     return [15C[J...     return n[16C[J...     return n [17C[J...     return n *[18C[J...     return n * [19C[J...     return n * n[20C
+[?2004l[?25h[?2004h... [4C
+[?2004l[?25h[?2004h>>> [4C[J>>> s[5C[J>>> sq[6C[J>>> squ[7C[J>>> squa[8C[J>>> squar[9C[J>>> square[10C[J>>> square([11C[J>>> square(1[12C[J>>> square(12[13C[J>>> square(12)[14C
+[?2004l[?25h144
+[?2004h>>> [4C[J>>> _[5C[J>>> _ [6C[J>>> _ +[7C[J>>> _ + [8C[J>>> _ + 1[9C
+[?2004l[?25h145
+[?2004h>>> [4C[J>>> i[5C[J>>> im[6C[J>>> imp[7C[J>>> impo[8C[J>>> impor[9C[J>>> import[10C[J>>> import [11C[J>>> import s[12C[J>>> import sy[13C[J>>> import sys[14C[J>>> import sys;[15C[J>>> import sys; [16C[J>>> import sys; s[17C[J>>> import sys; sy[18C[J>>> import sys; sys[19C[J>>> import sys; sys.[20C[J>>> import sys; sys.p[21C[J>>> import sys; sys.ps[22C[J>>> import sys; sys.ps1[23C[J>>> import sys; sys.ps1 [24C[J>>> import sys; sys.ps1 =[25C[J>>> import sys; sys.ps1 = [26C[J>>> import sys; sys.ps1 = '[27C[J>>> import sys; sys.ps1 = 'p[28C[J>>> import sys; sys.ps1 = 'py[29C[J>>> import sys; sys.ps1 = 'py>[30C[J>>> import sys; sys.ps1 = 'py> [31C[J>>> import sys; sys.ps1 = 'py> '[32C
+[?2004l[?25h[?2004hpy> [4C[Jpy> 1[5C[Jpy> 1 [6C[Jpy> 1 /[7C[Jpy> 1 / [8C[Jpy> 1 / 0[9C
+[?2004l[?25hTraceback (most recent call last):
   File "<stdin>", line 1, in <module>
 ZeroDivisionError: division by zero
-py> print('still alive', 6 * 7)
-still alive 42
-py> exit()
+[?2004hpy> [4C[Jpy> p[5C[Jpy> pr[6C[Jpy> pri[7C[Jpy> prin[8C[Jpy> print[9C[Jpy> print([10C[Jpy> print('[11C[Jpy> print('s[12C[Jpy> print('st[13C[Jpy> print('sti[14C[Jpy> print('stil[15C[Jpy> print('still[16C[Jpy> print('still [17C[Jpy> print('still a[18C[Jpy> print('still al[19C[Jpy> print('still ali[20C[Jpy> print('still aliv[21C[Jpy> print('still alive[22C[Jpy> print('still alive'[23C[Jpy> print('still alive',[24C[Jpy> print('still alive', [25C[Jpy> print('still alive', 6[26C[Jpy> print('still alive', 6 [27C[Jpy> print('still alive', 6 *[28C[Jpy> print('still alive', 6 * [29C[Jpy> print('still alive', 6 * 7[30C[Jpy> print('still alive', 6 * 7)[31C
+[?2004l[?25hstill alive 42
+[?2004hpy> [4C[Jpy> e[5C[Jpy> ex[6C[Jpy> exi[7C[Jpy> exit[8C[Jpy> exit([9C[Jpy> exit()[10C
+[?2004l[?25h

@@ -36,14 +36,14 @@ fn advance(mut p: Parser) -> Token {
 fn expect(mut p: Parser, kind: TokKind) -> Token fails { PyErr } {
     let t = cur(p)
     if t.kind == kind { advance(mut p) } else {
-        fail syntax("invalid syntax", t.line)
+        fail syntax_at("invalid syntax", t.line, t.col + 1)
     }
 }
 
 fn expect_name(mut p: Parser) -> Token fails { PyErr } {
     let t = cur(p)
     if t.kind == .Name { advance(mut p) } else {
-        fail syntax("invalid syntax", t.line)
+        fail syntax_at("invalid syntax", t.line, t.col + 1)
     }
 }
 
@@ -52,7 +52,8 @@ fn tok_text(p: Parser, t: Token) -> str {
 }
 
 fn line_err(p: Parser, msg: str) -> PyErr {
-    syntax(msg, cur(p).line)
+    let t = cur(p)
+    syntax_at(msg, t.line, t.col + 1)
 }
 
 // ---- program entry -------------------------------------------------------
@@ -85,6 +86,9 @@ pub fn new_program(filename: str) -> Program {
         wall_epoch_ns: 0,
         wall_perf_ns: 0,
         env_vars: Vec.new(),
+        files: [filename.clone()],
+        stmt_files: Vec.new(),
+        cur_file: 0,
     }
 }
 
@@ -112,11 +116,29 @@ fn parse_module(mut prog: Program, mut p: Parser) fails { PyErr } {
 
 /// Parses `source` into the shared `Program` arenas and returns its body block.
 /// Used to append imported modules to the single program arena.
+fn program_file_id(mut prog: Program, filename: str) -> u32 {
+    for i in 0..prog.files.len() {
+        if prog.files[i] == filename { return i.to_u32() }
+    }
+    prog.files.push(filename.clone())
+    (prog.files.len() - 1).to_u32()
+}
+
 pub fn parse_into(mut prog: Program, source: str, filename: str) -> Block fails { PyErr } {
-    let _ = filename
     let lx = lex(source)?
     let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0, in_async: false }
+    let prev_file = prog.cur_file
+    prog.cur_file = program_file_id(mut prog, filename)
     let stmts: Vec<u32> = Vec.new()
+    let body = parse_into_stmts(mut prog, mut p, mut stmts) catch { e => {
+        prog.cur_file = prev_file
+        fail e
+    }}
+    prog.cur_file = prev_file
+    body
+}
+
+fn parse_into_stmts(mut prog: Program, mut p: Parser, mut stmts: Vec<u32>) -> Block fails { PyErr } {
     while cur_kind(p) != .Eof {
         if cur_kind(p) == .Newline {
             advance(mut p)
@@ -159,7 +181,7 @@ fn parse_statement_into(mut prog: Program, mut p: Parser, mut out: Vec<u32>) fai
             let s = parse_def(mut prog, mut p, Vec.new(), true)?
             out.push(s)
         } else if k2 == .KwFor {
-            if !p.in_async { fail syntax("'async for' outside async function", cur(p).line) }
+            if !p.in_async { fail syntax_at("'async for' outside async function", cur(p).line, cur(p).col + 1) }
             let line_a = cur(p).line
             advance(mut p)
             let target_a = parse_target_list(mut prog, mut p)?
@@ -177,7 +199,7 @@ fn parse_statement_into(mut prog: Program, mut p: Parser, mut out: Vec<u32>) fai
             let s = add_stmt(mut prog, move StmtKind.AsyncFor { target: target_a, iter: iter_a, body: body_a, orelse: orelse_a }, line_a)
             out.push(s)
         } else if k2 == .KwWith {
-            if !p.in_async { fail syntax("'async with' outside async function", cur(p).line) }
+            if !p.in_async { fail syntax_at("'async with' outside async function", cur(p).line, cur(p).col + 1) }
             let line_w = cur(p).line
             advance(mut p)
             let items_w: Vec<WithItem> = Vec.new()
@@ -198,7 +220,7 @@ fn parse_statement_into(mut prog: Program, mut p: Parser, mut out: Vec<u32>) fai
             let s = add_stmt(mut prog, move StmtKind.AsyncWith { items: items_w, body: body_w }, line_w)
             out.push(s)
         } else {
-            fail syntax("invalid syntax", cur(p).line)
+            fail syntax_at("invalid syntax", cur(p).line, cur(p).col + 1)
         }
     } else {
         let line = cur(p).line
@@ -220,7 +242,7 @@ fn parse_compound(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     if k == .KwWith { return parse_with(mut prog, mut p)? }
     if k == .KwDef { return parse_def(mut prog, mut p, Vec.new(), false)? }
     if k == .KwClass { return parse_class(mut prog, mut p, Vec.new())? }
-    fail syntax("invalid syntax", cur(p).line)
+    fail syntax_at("invalid syntax", cur(p).line, cur(p).col + 1)
 }
 
 fn parse_decorated(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
@@ -238,8 +260,8 @@ fn parse_decorated(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
         parse_def(mut prog, mut p, move decorators, true)?
     }
     else if k == .KwClass { parse_class(mut prog, mut p, move decorators)? }
-    else if cur_kind(p) == .Eof { fail syntax("unexpected EOF while parsing", cur(p).line) }
-    else { fail syntax("invalid syntax", cur(p).line) }
+    else if cur_kind(p) == .Eof { fail syntax_at("unexpected EOF while parsing", cur(p).line, cur(p).col + 1) }
+    else { fail syntax_at("invalid syntax", cur(p).line, cur(p).col + 1) }
 }
 
 fn parse_if(mut prog: Program, mut p: Parser, is_elif: bool) -> u32 fails { PyErr } {
@@ -418,7 +440,7 @@ fn parse_suite_body(mut prog: Program, mut p: Parser) -> Block fails { PyErr } {
     if cur_kind(p) == .Newline {
         advance(mut p)
         if cur_kind(p) != .Indent {
-            fail syntax("expected an indented block", cur(p).line)
+            fail syntax_at("expected an indented block", cur(p).line, cur(p).col + 1)
         }
         advance(mut p)
         let stmts: Vec<u32> = Vec.new()
@@ -711,12 +733,12 @@ fn parse_params(mut prog: Program, mut p: Parser, allow_annotations: bool, close
         } else if k == .Slash {
             advance(mut p)
         } else {
-            fail syntax("invalid syntax", cur(p).line)
+            fail syntax_at("invalid syntax", cur(p).line, cur(p).col + 1)
         }
         if cur_kind(p) == .Comma {
             advance(mut p)
         } else if cur_kind(p) != closer {
-            fail syntax("invalid syntax", cur(p).line)
+            fail syntax_at("invalid syntax", cur(p).line, cur(p).col + 1)
         }
     }
     params
@@ -807,7 +829,7 @@ fn parse_test(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     p.depth += 1
     if p.depth > 300 {
         p.depth -= 1
-        fail syntax("too many nested parentheses", cur(p).line)
+        fail syntax_at("too many nested parentheses", cur(p).line, cur(p).col + 1)
     }
     let r = parse_test_inner(mut prog, mut p) catch {
         e => {
@@ -1166,9 +1188,9 @@ fn parse_comp_clauses(mut prog: Program, mut p: Parser) -> Vec<CompFor> fails { 
     while cur_kind(p) == .KwFor || cur_kind(p) == .KwAsync {
         let mut_is_async = false
         if cur_kind(p) == .KwAsync {
-            if !p.in_async { fail syntax("'async for' outside async function", cur(p).line) }
+            if !p.in_async { fail syntax_at("'async for' outside async function", cur(p).line, cur(p).col + 1) }
             advance(mut p)
-            if cur_kind(p) != .KwFor { fail syntax("invalid syntax", cur(p).line) }
+            if cur_kind(p) != .KwFor { fail syntax_at("invalid syntax", cur(p).line, cur(p).col + 1) }
             mut_is_async = true
         }
         advance(mut p)

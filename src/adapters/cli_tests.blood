@@ -1,7 +1,7 @@
 namespace pythonplon.cli
 
 test "repl cli -i pipe captures prompts and values" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.Signals.Live, std.sys.Env.Test } {
         std.sys.Env.Test.clear_args()
         std.sys.Env.Test.push_arg("-i")
         std.sys.Stdio.Capture.feed_text("x = 41\nx + 1\n")
@@ -16,7 +16,7 @@ test "repl cli -i pipe captures prompts and values" {
 }
 
 test "repl cli no args pipe runs script mode" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.Signals.Live, std.sys.Env.Test } {
         std.sys.Env.Test.clear_args()
         std.sys.Stdio.Capture.set_tty(false)
         std.sys.Stdio.Capture.feed_text("print('hi')\n1 + 2\n")
@@ -30,7 +30,7 @@ test "repl cli no args pipe runs script mode" {
 }
 
 test "repl cli -q -i suppresses banner but keeps prompts" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.Signals.Live, std.sys.Env.Test } {
         std.sys.Env.Test.clear_args()
         std.sys.Env.Test.push_arg("-q")
         std.sys.Env.Test.push_arg("-i")
@@ -46,7 +46,7 @@ test "repl cli -q -i suppresses banner but keeps prompts" {
 }
 
 test "repl cli -i after -c preserves state" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.Signals.Live, std.sys.Env.Test } {
         std.sys.Env.Test.clear_args()
         std.sys.Env.Test.push_arg("-i")
         std.sys.Env.Test.push_arg("-c")
@@ -60,7 +60,7 @@ test "repl cli -i after -c preserves state" {
 }
 
 test "repl cli interactive exit code" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Env.Test } {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Tty.Live, std.sys.Signals.Live, std.sys.Env.Test } {
         std.sys.Env.Test.clear_args()
         std.sys.Env.Test.push_arg("-i")
         std.sys.Stdio.Capture.feed_text("import sys\nsys.exit(7)\n")

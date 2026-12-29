@@ -25,7 +25,19 @@ application session in `src/application/repl.blood`.
 ## Behavior
 
 - Default prompts are `>>> ` and `... `, stored in `sys.ps1` and `sys.ps2` in interactive mode;
-  assigning `sys.ps1 = '>> '` changes the next prompt immediately.
+  assigning `sys.ps1 = '>> '` changes the next prompt immediately; non-`str` prompt values are
+  converted with `str()` like CPython.
+- **Line editing** (`src/domain/repl_editor.blood` + `src/adapters/repl_editor.blood`): when both
+  stdin and stderr are TTYs the prompt runs in raw mode with arrow-key history (Up/Down), cursor
+  movement (Left/Right/Home/End and Ctrl-A/E/B/F), grapheme-aware UTF-8 editing, Backspace/Delete,
+  Ctrl-K/U/W kill operations, Ctrl-L clear, Ctrl-C prompt cancellation and Ctrl-D EOF; raw mode is
+  restored before every evaluation. Bracketed paste (`ESC[200~ ... ESC[201~`) inserts multi-line
+  text into the editable buffer and Enter submits the complete buffer. Tab completion queries the
+  live VM arenas without invoking descriptors (`src/domain/repl_complete.blood`): bare names from
+  environment 0/builtins and dotted attributes on modules, classes, instances and builtin types;
+  a unique completion or common prefix is inserted, otherwise candidates are listed. When stdin
+  is piped or stderr is redirected the loop uses canonical OS line editing with the same I/O pump,
+  preserving byte-for-byte pipe transcripts.
 - **Expression display**: every top-level expression statement is displayed with `repr`, including
   multiple expressions on one line (`1; 2` prints `1` then `2`), `print(3); 4` (`3` then `4`), and
   expressions at top level inside `if`/`for` blocks. `None` is suppressed. Expressions inside
@@ -44,7 +56,23 @@ application session in `src/application/repl.blood`.
     returns to the primary prompt.
 - **Errors**: syntax errors, indentation errors, runtime exceptions, and display/repr errors are
   printed to stderr; the session stays alive with its globals, functions, classes and imported
-  modules intact. The formatted traceback identifies `<stdin>` and the entry-local line number.
+  modules intact. Syntax diagnostics include the source line and a caret at the token column.
+  Runtime tracebacks keep the Python call stack (module, functions, lambdas, generators, dynamic
+  `<string>` frames and imported module filenames) and print every frame in CPython order;
+  `KeyboardInterrupt` uses the same path.
+- **Stdio and streaming**: the REPL installs a scoped `PoolTasks` I/O pump (one shared request
+  channel, per-client reply channels) for the session. `print`, `sys.stdout.write`/`writelines`,
+  `sys.stderr.write`, expression display and `help()` stream to the terminal as they execute,
+  preserving interleaving instead of waiting for the entry to finish. `input(prompt)` writes its
+  prompt, waits for the write acknowledgement, then reads a line; `sys.stdin.readline()`,
+  `readline(size)`/`read()` and `readlines()` consume the same stdin buffer as the REPL line
+  reader, so lines past the code line are visible to Python and vice versa. `input()` raises
+  `EOFError` at end of input.
+- **Ctrl-C during evaluation**: in the interactive loop `SIGINT` is watched on the main thread via
+  `pythonplon.ports.Interrupts` (`Interrupts.Watch` layer) and polled at VM checkpoints every 256
+  steps/expressions; it raises `KeyboardInterrupt` as an ordinary `PyErr` (catchable by user
+  `try`/`except`, formatted as a traceback when uncaught), and the next prompt is ready for input.
+  Ctrl-C at the raw prompt cancels the current line without involving the signal watcher.
 - **Modules and imports**: all embedded shims are registered at session startup, and each parsed
   entry with static imports runs the stdlib module loader for that entry before execution.
   `import math`, `json`, `collections`, `functools`, `csv`, `io`, etc. work in any later entry;
@@ -57,12 +85,18 @@ application session in `src/application/repl.blood`.
   terminate. EOF at the primary prompt exits 0; EOF during an incomplete continuation reports the
   error, returns to the primary prompt, then exits 0 on the next EOF.
 - **Info objects**: `help()`, `copyright`, `credits`, and `license` are available in interactive
-  sessions (and globally as builtins).
+  sessions (and globally as builtins). `help(obj)` formats functions (signature, docstring, file
+  and line), classes (MRO bases, methods/attributes, doc), instances (class help plus instance
+  attributes), modules (NAME/FILE/DESCRIPTION/NAMES) and built-ins (`Help on built-in function ...
+  in module builtins`, CPython-style signatures); full CPython `credits`/`license` texts are
+  embedded in `src/domain/site_text.blood`. `sys.displayhook` overrides (callable assignments) are
+  invoked for every top-level expression result, including `None`; the default displayhook keeps
+  the `None` suppression and `_` binding.
 - Interactive metadata: `__name__ == "__main__"`, `sys.argv == [""]` for a bare REPL;
   `__file__` is omitted for `<stdin>`/`<string>`; with `-i script.py` it exists during the script
-  and is removed before the interactive loop (matching CPython 3.9.6); `sys.path` includes the
-  current directory or script directory from the CLI module roots (relative scripts include
-  `.`).
+  and is removed before the interactive loop (matching CPython 3.9.6); `sys.path[0]` is `''` for a
+  bare REPL and imports from the current directory resolve through it; script mode uses the
+  script directory.
 
 ## Session and synchronization architecture
 
@@ -81,43 +115,55 @@ application session in `src/application/repl.blood`.
 4. `repl_close` disposes the VM (`vm_dispose`), joining any worker threads and releasing the
    thread-safe holder.
 
-The same alignment helpers now back dynamic `eval`/`exec` (`domain/runtime_eval.blood`), fixing
-repeated dynamic string/bytes constant pools (regression checks in `t3_stdlib_and_language_gaps.py`
-and `repl_tests.blood`).
+Dynamic `eval`/`exec` (`domain/runtime_eval.blood`) builds on the same alignment helpers and keeps
+an incremental root `Program` snapshot (`vm.root_prog`): a function defined by dynamic code can
+call main-program functions defined in later REPL entries. Live module globals are shared for
+top-level `exec` (and a child function environment for `eval`), while explicit `globals`/`locals`
+dictionaries keep copy-in/copy-out semantics; dynamic generators resume against their own
+program snapshot (`GenObj.dyn_prog`, `genexp_codes` keyed by dynamic program id).
+
+Per-statement filenames (`Program.files`/`stmt_files`) and a call-frame stack on `Vm`
+(`vm.frames`, `vm.trace_files`) make tracebacks accurate across REPL entries, imported module
+files, lambdas, generators (bytecode line tables) and dynamic `<string>` code. The REPL adapter
+installs the streaming `Vm.io` client and runs the pump in a scoped `PoolTasks` fork; linear
+`Sink`/`Channel` references are released through `IoClient`/`IoRequest` drop helpers, while
+embedded runs keep the in-memory `VmIo.Capture` buffers.
+
+The interactive signal watcher (`src/adapters/repl_signals.blood`) is opened on the REPL thread
+for each session and supplied as `pythonplon.ports.Interrupts.Watch`; non-interactive and worker
+paths use `Interrupts.Off` (worker threads are also skipped by the main-thread interrupt check).
+Stale signals are cleared when an entry is accepted and at session start, and interrupt polling
+only runs while a REPL entry is executing (`vm.interrupts_armed`).
 
 ## Testing and visual evidence
 
 ```sh
-python3 tests/tools/repl_conformance.py --bin ./pythonplon   # 34 pipe/scripted scenarios
+python3 tests/tools/repl_conformance.py --bin ./pythonplon   # 45 pipe/scripted scenarios
 python3 tests/tools/repl_pty.py --bin ./pythonplon \
     --visual-out docs/repl                                   # real PTY + stream split checks
 ```
 
-`repl_pty.py` checks three real-terminal cases: a full-PTY visual session, a split-stream TTY
-session (stdout/stderr captured separately), and Ctrl-D EOF exit. It waits for each prompt and
-records the raw bytes, normalized transcript and syntax-coloured HTML in
-`docs/repl/repl-session.{raw,txt,html}`; `--png` renders the HTML to
-`docs/repl/repl-session.png` with headless Chrome/Chromium and fails loudly if no browser is
-available. The raw PTY bytes contain no ANSI styling: colours in the screenshot are a rendering
-of the captured transcript, not emitted by the interpreter. The session exercises persistence,
-multiline `def`, expression display, `_`, custom `sys.ps1`, traceback recovery and `SystemExit`.
+`repl_pty.py` checks four real-terminal cases: a full-PTY visual session, a split-stream TTY
+session (stdout/stderr captured separately), Ctrl-D EOF exit, and an editor session exercising
+cursor/history/UTF-8 deletion, Ctrl-U kill, tab completion, bracketed multi-line paste, Ctrl-C at
+the prompt, SIGINT during evaluation with terminal-mode restoration assertions, interactive
+`input()`, and streaming output timing. It waits for each prompt and records the raw bytes,
+screen-emulated transcript and syntax-coloured HTML in `docs/repl/repl-session.{raw,txt,html}`;
+`--png` renders the HTML to `docs/repl/repl-session.png` with headless Chrome/Chromium and fails
+loudly if no browser is available. The raw PTY bytes contain ANSI cursor-control sequences from
+the raw editor; the transcript is produced by a small VT100 screen emulator and the screenshot is
+a rendering of that final screen. The session exercises persistence, multiline `def`, expression
+display, `_`, custom `sys.ps1`, traceback recovery and `SystemExit`.
 
-## Known limitations
+## Remaining limitations
 
-- The interpreter has no readline layer: terminal canonical line editing (backspace, erase, echo)
-  works through the OS, but arrow-key history, cursor movement, tab completion and multi-line paste
-  editing are not implemented. Prompts and outputs are written with `std.sys.Stdio`.
-- `input()` / `sys.stdin.readline()` remain stubs in the core interpreter (`builtin_input` gets an
-  empty line from `sys.stdin`); REPL line reading does not feed `sys.stdin`.
-- Ctrl-C is not intercepted by the REPL while Python code is evaluating (the VM has no
-  signal/cancel hook); terminal Ctrl-C uses the OS default.
-- Output printed inside a long-running entry is captured in `vm.out` and flushed when the entry
-  completes, so streaming output between prompts is buffered per entry.
-- Tracebacks are single-frame summaries (file/line/exception) because the evaluator does not keep
-  a Python frame stack; syntax-error diagnostics omit CPython's source caret.
-- Dynamic functions created by `exec()`/`eval()` use a snapshot of the `Program` arena taken at
-  that call; a dynamic function that later calls a main-program function defined in a newer REPL
-  entry is not supported.
-- `sys.displayhook` overrides are ignored by the REPL display path; `help(x)` is a minimal
-  type-based stub; `credits`/`license` texts are abbreviated; prompt values other than `str` fall
-  back to the default prompt; `sys.path[0]` is `.` for bare REPL instead of `''`.
+- Interrupts are polled at evaluator checkpoints (statements/expressions/generator ops) about
+  every 256 ticks. A single long-running blocking builtin call (`time.sleep`, a huge builtin
+  sort/list construction, file/network I/O, or `input()`/`readline()` waiting for a line) does
+  not poll until that call returns.
+- Raw-mode editing and tab completion are enabled only when stdin and stderr are TTYs. With
+  piped stdin or redirected stderr the loop deliberately uses canonical OS line editing and the
+  shared pump (no prompt history/tab/paste editing), so pipe transcripts stay byte-stable.
+- Interactive stdin (`input()`, `sys.stdin.read*`) is served by the REPL I/O pump; non-interactive
+  script/batch runs and embedded interpreters keep the in-memory capture stream unless the host
+  provides its own input bridge.

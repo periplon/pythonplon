@@ -1,0 +1,235 @@
+/// Pure tab-completion queries over the live VM arenas. Completion never calls
+/// through descriptors or `__getattr__`; it only inspects stored attributes.
+namespace pythonplon.domain
+
+fn comp_ident_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || b >= 128
+}
+
+fn comp_space(b: u8) -> bool {
+    b == 32 || b == 9
+}
+
+fn comp_starts(s: str, prefix: str) -> bool {
+    if prefix.len() > s.len() { return false }
+    if prefix.len() == 0 { return true }
+    let v: view str = s[0..prefix.len()]
+    v == prefix
+}
+
+fn comp_add_name(mut out: Vec<str>, name: str, prefix: str) {
+    if !comp_starts(name, prefix) { return () }
+    if prefix.len() == 0 && name.len() > 0 && name.byte(0) == 95 { return () }
+    out.push(name.clone())
+}
+
+fn comp_add_pairs(mut out: Vec<str>, vm: Vm, pairs: Vec<(u32, Value)>, prefix: str) {
+    for pair in pairs {
+        let nm = sym_name(vm, pair.0)
+        comp_add_name(mut out, nm, prefix)
+    }
+}
+
+fn comp_builtin_type_attrs(cls: u32) -> Vec<str> {
+    let names: Vec<str> = Vec.new()
+    if cls == CLS_STR {
+        for n in ["upper", "lower", "strip", "lstrip", "rstrip", "split", "rsplit", "splitlines", "join", "replace", "find", "rfind", "index", "rindex", "startswith", "endswith", "count", "isdigit", "isalpha", "isalnum", "isspace", "islower", "isupper", "istitle", "isdecimal", "isnumeric", "isidentifier", "title", "capitalize", "swapcase", "casefold", "center", "ljust", "rjust", "zfill", "format", "partition", "rpartition", "removeprefix", "removesuffix", "encode", "isascii", "isprintable", "expandtabs"] { names.push(n.clone()) }
+    } else if cls == CLS_LIST {
+        for n in ["append", "extend", "insert", "pop", "remove", "index", "count", "sort", "reverse", "clear", "copy"] { names.push(n.clone()) }
+    } else if cls == CLS_TUPLE {
+        for n in ["count", "index"] { names.push(n.clone()) }
+    } else if cls == CLS_DICT {
+        for n in ["get", "keys", "values", "items", "pop", "popitem", "update", "setdefault", "clear", "copy", "fromkeys"] { names.push(n.clone()) }
+    } else if cls == CLS_SET || cls == CLS_FROZENSET {
+        for n in ["add", "remove", "discard", "pop", "clear", "copy", "union", "intersection", "difference", "symmetric_difference", "update", "intersection_update", "difference_update", "symmetric_difference_update", "issubset", "issuperset", "isdisjoint"] { names.push(n.clone()) }
+    } else if cls == CLS_BYTES || cls == CLS_BYTEARRAY {
+        for n in ["decode", "upper", "lower", "strip", "lstrip", "rstrip", "split", "rsplit", "splitlines", "join", "replace", "find", "rfind", "index", "count", "startswith", "endswith", "isdigit", "isalpha", "isspace", "islower", "isupper", "capitalize", "title", "center", "ljust", "rjust", "zfill", "partition", "removeprefix", "removesuffix", "hex", "fromhex", "expandtabs", "translate", "maketrans", "isalnum", "isascii", "isdecimal", "isnumeric", "istitle", "swapcase"] { names.push(n.clone()) }
+    } else if cls == CLS_INT {
+        for n in ["bit_length", "bit_count", "to_bytes", "from_bytes", "as_integer_ratio", "index"] { names.push(n.clone()) }
+    } else if cls == CLS_FLOAT {
+        for n in ["is_integer", "hex", "as_integer_ratio"] { names.push(n.clone()) }
+    } else if cls == CLS_COMPLEX {
+        for n in ["real", "imag", "conjugate"] { names.push(n.clone()) }
+    }
+    names
+}
+
+fn comp_add_builtin_type(mut out: Vec<str>, cls: u32, prefix: str) {
+    for n in comp_builtin_type_attrs(cls) { comp_add_name(mut out, n, prefix) }
+}
+
+fn comp_add_class(mut out: Vec<str>, vm: Vm, cid: u32, prefix: str) {
+    if cid.to_u64() < vm.classes.len() {
+        let mro = mro_best(vm, cid)
+        for c in mro {
+            if c.to_u64() < vm.classes.len() {
+                comp_add_pairs(mut out, vm, vm.classes[c.to_u64()].attrs.clone(), prefix)
+            }
+        }
+    }
+    comp_add_builtin_type(mut out, cid, prefix)
+}
+
+fn comp_add_value_attrs(mut out: Vec<str>, vm: Vm, val: Value, prefix: str) {
+    match val {
+        .Module(mid) => {
+            if mid.to_u64() < vm.modules.len() {
+                let menv = vm.modules[mid.to_u64()].env
+                if menv != NO_ENV && menv.to_u64() < vm.envs.len() {
+                    comp_add_pairs(mut out, vm, vm.envs[menv.to_u64()].vars.clone(), prefix)
+                }
+                comp_add_pairs(mut out, vm, vm.modules[mid.to_u64()].attrs.clone(), prefix)
+            }
+        }
+        .Class(cid) => comp_add_class(mut out, vm, cid, prefix),
+        .Instance(iid) => {
+            comp_add_pairs(mut out, vm, inst_attr_all(vm, iid), prefix)
+            let cls = class_of(vm, val)
+            comp_add_class(mut out, vm, cls, prefix)
+        }
+        .Str(_) => comp_add_builtin_type(mut out, CLS_STR, prefix),
+        .Int(_) | .Big(_) | .Bool(_) => comp_add_builtin_type(mut out, CLS_INT, prefix),
+        .Float(_) => comp_add_builtin_type(mut out, CLS_FLOAT, prefix),
+        .Complex(_) => comp_add_builtin_type(mut out, CLS_COMPLEX, prefix),
+        .List(_) => comp_add_builtin_type(mut out, CLS_LIST, prefix),
+        .Tuple(_) => comp_add_builtin_type(mut out, CLS_TUPLE, prefix),
+        .Dict(_) => comp_add_builtin_type(mut out, CLS_DICT, prefix),
+        .Set(_) => comp_add_builtin_type(mut out, CLS_SET, prefix),
+        .Bytes(_) => comp_add_builtin_type(mut out, CLS_BYTES, prefix),
+        _ => {}
+    }
+}
+
+fn comp_lookup_module_attr(vm: Vm, mid: u32, name: str) -> Option<Value> {
+    if mid.to_u64() >= vm.modules.len() { return .None }
+    let menv = vm.modules[mid.to_u64()].env
+    if menv != NO_ENV && menv.to_u64() < vm.envs.len() {
+        for pair in vm.envs[menv.to_u64()].vars {
+            if sym_name(vm, pair.0) == name { return .Some(pair.1) }
+        }
+    }
+    for pair in vm.modules[mid.to_u64()].attrs {
+        if sym_name(vm, pair.0) == name { return .Some(pair.1) }
+    }
+    .None
+}
+
+fn comp_lookup_attr(vm: Vm, val: Value, name: str) -> Option<Value> {
+    match val {
+        .Module(mid) => comp_lookup_module_attr(vm, mid, name),
+        .Class(cid) => lookup_class_attr(vm, cid, name),
+        .Instance(iid) => {
+            for pair in inst_attr_all(vm, iid) {
+                if sym_name(vm, pair.0) == name { return .Some(pair.1) }
+            }
+            lookup_class_attr(vm, class_of(vm, val), name)
+        }
+        _ => .None
+    }
+}
+
+fn comp_lookup_name(vm: Vm, name: str, mut out: Option<Value>) {
+    let ns = vm.sym_map.lookup_str(name)
+    if ns is .Some(sym) {
+        let env = if vm.cur_env == NO_ENV { 0 } else { vm.cur_env }
+        let ev = env_get(vm, env, sym)
+        if ev is .Some(v) {
+            out = .Some(v)
+            return ()
+        }
+        let bv = builtin_vars_get(vm, sym)
+        if bv is .Some(v) {
+            out = .Some(v)
+            return ()
+        }
+        if name == "builtins" {
+            // Synthetic builtins module is usually registered under this name.
+            for mi in 0..vm.modules.len() {
+                if vm.modules[mi].ok && vm.modules[mi].name == "builtins" {
+                    out = .Some(.Module(mi.to_u32()))
+                    return ()
+                }
+            }
+        }
+    }
+}
+
+fn comp_sort_dedup(mut xs: Vec<str>) -> Vec<str> {
+    xs.sort()
+    let out: Vec<str> = Vec.with_capacity(xs.len())
+    for x in xs {
+        if out.len() == 0 || out[out.len() - 1] != x {
+            out.push(x.clone())
+        }
+    }
+    out
+}
+
+pub fn repl_completion_candidates(prog: Program, vm: Vm, line: str, cursor: u64) -> (u64, Vec<str>) {
+    let _ = prog
+    let cur = if cursor > line.len() { line.len() } else { cursor }
+    let mut_ws = cur
+    while mut_ws > 0 && comp_ident_byte(line.byte(mut_ws - 1)) { mut_ws -= 1 }
+    let prefix: str = line[mut_ws..cur].clone()
+    let mut_p = mut_ws
+    while mut_p > 0 && comp_space(line.byte(mut_p - 1)) { mut_p -= 1 }
+    let out: Vec<str> = Vec.new()
+    if mut_p > 0 && line.byte(mut_p - 1) == 46 {
+        let dotpos = mut_p - 1
+        let segs_rev: Vec<str> = Vec.new()
+        let mut_pos = dotpos
+        let scanning = true
+        while scanning {
+            while mut_pos > 0 && comp_space(line.byte(mut_pos - 1)) { mut_pos -= 1 }
+            let end = mut_pos
+            while mut_pos > 0 && comp_ident_byte(line.byte(mut_pos - 1)) { mut_pos -= 1 }
+            if mut_pos == end {
+                scanning = false
+            } else {
+                let seg: view str = line[mut_pos..end]
+                segs_rev.push(seg.to_owned())
+                while mut_pos > 0 && comp_space(line.byte(mut_pos - 1)) { mut_pos -= 1 }
+                if mut_pos > 0 && line.byte(mut_pos - 1) == 46 {
+                    mut_pos -= 1
+                } else {
+                    scanning = false
+                }
+            }
+        }
+        if segs_rev.len() > 0 {
+            let segs: Vec<str> = Vec.with_capacity(segs_rev.len())
+            for i in 0..segs_rev.len() {
+                segs.push(segs_rev[segs_rev.len() - 1 - i].clone())
+            }
+            let base = segs[0].clone()
+            let mut_val: Option<Value> = .None
+            comp_lookup_name(vm, base, mut mut_val)
+            for si in 1..segs.len() {
+                if mut_val is .Some(v) {
+                    mut_val = comp_lookup_attr(vm, v, segs[si].clone())
+                }
+            }
+            if mut_val is .Some(v) {
+                comp_add_value_attrs(mut out, vm, v, prefix)
+            }
+            return (mut_ws, comp_sort_dedup(mut out))
+        }
+    }
+    // Bare identifier: env 0 bindings plus builtin namespace.
+    if 0 < vm.envs.len() {
+        comp_add_pairs(mut out, vm, vm.envs[0].vars.clone(), prefix)
+    }
+    let nb = vm.builtin_vars.len()
+    for i in 0..nb {
+        if vm.builtin_vars[i] is .Some(_) {
+            let nm = sym_name(vm, i.to_u32())
+            comp_add_name(mut out, nm, prefix)
+        }
+    }
+    for mi in 0..vm.modules.len() {
+        if vm.modules[mi].ok && vm.modules[mi].name == "builtins" {
+            comp_add_pairs(mut out, vm, vm.modules[mi].attrs.clone(), prefix)
+        }
+    }
+    (mut_ws, comp_sort_dedup(mut out))
+}

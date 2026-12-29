@@ -1,0 +1,338 @@
+/// Pure line-editing state machine for the interactive prompt. The terminal
+/// adapter parses raw key bytes into `EditorKey` values and renders the state;
+/// this module owns buffer editing, history, kill operations and layout math.
+namespace pythonplon.domain
+
+pub enum EditorKey {
+    Char(str)
+    Paste(str)
+    Enter
+    Backspace
+    Delete
+    Left
+    Right
+    Home
+    End
+    KillEnd
+    KillStart
+    KillWord
+    ClearScreen
+    Up
+    Down
+    Tab
+    Cancel
+    Eof
+}
+
+pub enum EditorAction {
+    Continue
+    ClearScreen
+    Submit { text: str }
+    Cancel
+    Eof
+    Tab
+    MoveUp
+    MoveDown
+}
+
+pub struct EditorState {
+    pub buf: str = ""
+    pub cursor: u64 = 0
+}
+
+pub struct History {
+    pub entries: Vec<str>
+    pub pos: i64
+    pub draft: str
+    pub limit: u64
+}
+
+pub fn history_new() -> History {
+    History { entries: Vec.new(), pos: 0, draft: "", limit: 1000 }
+}
+
+pub fn editor_new() -> EditorState {
+    EditorState { buf: "", cursor: 0 }
+}
+
+fn splice(buf: str, from: u64, to: u64, mid: str) -> str {
+    let out: str = ""
+    if from > 0 {
+        let head: view str = buf[0..from]
+        out.push(head)
+    }
+    out.push(mid)
+    if to < buf.len() {
+        let tail: view str = buf[to..buf.len()]
+        out.push(tail)
+    }
+    out
+}
+
+pub fn editor_insert_text(mut st: EditorState, text: str) {
+    if text.len() == 0 { return () }
+    st.buf = splice(st.buf.clone(), st.cursor, st.cursor, text)
+    st.cursor += text.len()
+}
+
+pub fn editor_replace_span(mut st: EditorState, from: u64, to: u64, text: str) {
+    let a = if from <= st.buf.len() { from } else { st.buf.len() }
+    let b = if to <= st.buf.len() { to } else { st.buf.len() }
+    if a > b { return () }
+    st.buf = splice(st.buf.clone(), a, b, text)
+    st.cursor = a + text.len()
+}
+
+fn line_start_of(buf: str, at: u64) -> u64 {
+    let i = at
+    while i > 0 && buf.byte(i - 1) != 10 { i -= 1 }
+    i
+}
+
+fn line_end_of(buf: str, at: u64) -> u64 {
+    let i = at
+    while i < buf.len() && buf.byte(i) != 10 { i += 1 }
+    i
+}
+
+fn is_space_byte(b: u8) -> bool {
+    b == 32 || b == 9 || b == 10 || b == 13 || b == 11 || b == 12
+}
+
+pub fn editor_move_home(mut st: EditorState) {
+    st.cursor = line_start_of(st.buf, st.cursor)
+}
+
+pub fn editor_move_end(mut st: EditorState) {
+    st.cursor = line_end_of(st.buf, st.cursor)
+}
+
+fn delete_prev(mut st: EditorState) {
+    if st.cursor == 0 { return () }
+    let prev = std.text.prev_grapheme(st.buf, st.cursor)
+    st.buf = splice(st.buf.clone(), prev, st.cursor, "")
+    st.cursor = prev
+}
+
+fn delete_next(mut st: EditorState) {
+    if st.cursor >= st.buf.len() { return () }
+    let nxt = std.text.next_grapheme(st.buf, st.cursor)
+    st.buf = splice(st.buf.clone(), st.cursor, nxt, "")
+}
+
+fn kill_start(mut st: EditorState) {
+    let ls = line_start_of(st.buf, st.cursor)
+    if ls == st.cursor { return () }
+    st.buf = splice(st.buf.clone(), ls, st.cursor, "")
+    st.cursor = ls
+}
+
+fn kill_end(mut st: EditorState) {
+    let le = line_end_of(st.buf, st.cursor)
+    if le == st.cursor { return () }
+    st.buf = splice(st.buf.clone(), st.cursor, le, "")
+}
+
+fn kill_word(mut st: EditorState) {
+    let at = st.cursor
+    if at == 0 { return () }
+    let mut_i = at
+    while mut_i > 0 && is_space_byte(st.buf.byte(mut_i - 1)) { mut_i -= 1 }
+    while mut_i > 0 && !is_space_byte(st.buf.byte(mut_i - 1)) {
+        let prev = std.text.prev_grapheme(st.buf, mut_i)
+        mut_i = prev
+    }
+    if mut_i < at {
+        st.buf = splice(st.buf.clone(), mut_i, at, "")
+        st.cursor = mut_i
+    }
+}
+
+pub fn normalize_paste(s: str) -> str {
+    let v: Vec<u8> = Vec.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 13 {
+            v.push(10)
+            if i + 1 < s.len() && s.byte(i + 1) == 10 { i += 2 } else { i += 1 }
+        } else {
+            v.push(b)
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(v)
+}
+
+pub fn editor_apply(mut st: EditorState, move key: EditorKey) -> EditorAction {
+    match key {
+        .Char(text) => { editor_insert_text(mut st, text); .Continue }
+        .Paste(text) => {
+            let norm = normalize_paste(text)
+            editor_insert_text(mut st, norm)
+            .Continue
+        }
+        .Enter => .Submit { text: st.buf.clone() }
+        .Backspace => { delete_prev(mut st); .Continue }
+        .Delete => { delete_next(mut st); .Continue }
+        .Left => {
+            if st.cursor > 0 { st.cursor = std.text.prev_grapheme(st.buf, st.cursor) }
+            .Continue
+        }
+        .Right => {
+            if st.cursor < st.buf.len() { st.cursor = std.text.next_grapheme(st.buf, st.cursor) }
+            .Continue
+        }
+        .Home => { editor_move_home(mut st); .Continue }
+        .End => { editor_move_end(mut st); .Continue }
+        .KillEnd => { kill_end(mut st); .Continue }
+        .KillStart => { kill_start(mut st); .Continue }
+        .KillWord => { kill_word(mut st); .Continue }
+        .ClearScreen => .ClearScreen
+        .Up => .MoveUp
+        .Down => .MoveDown
+        .Tab => .Tab
+        .Cancel => {
+            st.buf = ""
+            st.cursor = 0
+            .Cancel
+        }
+        .Eof => {
+            if st.buf.len() == 0 { .Eof } else {
+                delete_next(mut st)
+                .Continue
+            }
+        }
+    }
+}
+
+pub fn editor_move_up(mut st: EditorState) -> bool {
+    let ls = line_start_of(st.buf, st.cursor)
+    if ls == 0 { return false }
+    let prev_end = ls - 1
+    let prev_start = line_start_of(st.buf, prev_end)
+    let col = std.text.str_width_range(st.buf, ls, st.cursor)
+    let target = line_end_of(st.buf, prev_start)
+    let mut_i = prev_start
+    let mut_w: u64 = 0
+    while mut_i < target {
+        let nxt = std.text.next_grapheme(st.buf, mut_i)
+        let w = std.text.str_width_range(st.buf, mut_i, nxt)
+        if mut_w + w > col { break }
+        mut_w += w
+        mut_i = nxt
+    }
+    st.cursor = mut_i
+    true
+}
+
+pub fn editor_move_down(mut st: EditorState) -> bool {
+    let le = line_end_of(st.buf, st.cursor)
+    if le >= st.buf.len() { return false }
+    let ls = line_start_of(st.buf, st.cursor)
+    let col = std.text.str_width_range(st.buf, ls, st.cursor)
+    let next_start = le + 1
+    let next_end = line_end_of(st.buf, next_start)
+    let mut_i = next_start
+    let mut_w: u64 = 0
+    while mut_i < next_end {
+        let nxt = std.text.next_grapheme(st.buf, mut_i)
+        let w = std.text.str_width_range(st.buf, mut_i, nxt)
+        if mut_w + w > col { break }
+        mut_w += w
+        mut_i = nxt
+    }
+    st.cursor = mut_i
+    true
+}
+
+pub fn history_add(mut h: History, line: str) {
+    let trimmed = line.trim()
+    if trimmed.len() == 0 {
+        h.pos = h.entries.len().to_i64()
+        h.draft = ""
+        return ()
+    }
+    if h.entries.len() > 0 {
+        let last = h.entries[h.entries.len() - 1]
+        if last == line {
+            h.pos = h.entries.len().to_i64()
+            h.draft = ""
+            return ()
+        }
+    }
+    h.entries.push(line.clone())
+    if h.limit > 0 && h.entries.len() > h.limit {
+        let drop_count = h.entries.len() - h.limit
+        let kept: Vec<str> = Vec.with_capacity(h.limit)
+        for i in drop_count..h.entries.len() { kept.push(h.entries[i].clone()) }
+        h.entries = kept
+    }
+    h.pos = h.entries.len().to_i64()
+    h.draft = ""
+}
+
+pub fn history_prev(mut h: History, mut st: EditorState) -> bool {
+    if h.entries.len() == 0 || h.pos <= 0 { return false }
+    if h.pos.to_u64() >= h.entries.len() { h.draft = st.buf.clone() }
+    h.pos -= 1
+    st.buf = h.entries[h.pos.to_u64()].clone()
+    st.cursor = st.buf.len()
+    true
+}
+
+pub fn history_next(mut h: History, mut st: EditorState) -> bool {
+    let n = h.entries.len().to_i64()
+    if h.pos >= n { return false }
+    h.pos += 1
+    if h.pos >= n {
+        st.buf = h.draft.clone()
+    } else {
+        st.buf = h.entries[h.pos.to_u64()].clone()
+    }
+    st.cursor = st.buf.len()
+    true
+}
+
+/// Returns the (row, col) cell of byte offset `at` in the rendered buffer.
+/// `prompt` starts row 0; `cont` starts each explicit newline's row.
+pub fn editor_cell_at(buf: str, at: u64, prompt: str, cont: str, cols: u64) -> (u64, u64) {
+    let width = if cols == 0 { 80 } else { cols }
+    let row: u64 = 0
+    let col: u64 = std.text.str_width(prompt)
+    while col >= width {
+        col -= width
+        row += 1
+    }
+    let i: u64 = 0
+    let stop = if at < buf.len() { at } else { buf.len() }
+    while i < stop {
+        if buf.byte(i) == 10 {
+            row += 1
+            col = std.text.str_width(cont)
+            while col >= width {
+                col -= width
+                row += 1
+            }
+            i += 1
+        } else {
+            let nxt = std.text.next_grapheme(buf, i)
+            let w = std.text.str_width_range(buf, i, nxt)
+            if col + w > width {
+                row += 1
+                col = 0
+            }
+            col += w
+            i = nxt
+        }
+    }
+    (row, col)
+}
+
+pub fn editor_cursor_cell(st: EditorState, prompt: str, cont: str, cols: u64) -> (u64, u64) {
+    editor_cell_at(st.buf, st.cursor, prompt, cont, cols)
+}
+
+pub fn editor_end_cell(st: EditorState, prompt: str, cont: str, cols: u64) -> (u64, u64) {
+    editor_cell_at(st.buf, st.buf.len(), prompt, cont, cols)
+}

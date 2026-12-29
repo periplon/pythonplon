@@ -11,12 +11,12 @@ for pair in _iattrs_1 {
     .None
 }
 
-fn dict_lookup_name(prog: Program, mut vm: Vm, did: u32, name: str) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn dict_lookup_name(prog: Program, mut vm: Vm, did: u32, name: str) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let k = new_str(mut vm, name)
     dict_get_with_key(prog, mut vm, did, k)?
 }
 
-pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Vec<(u32, Value)>, is_exec: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Vec<(u32, Value)>, is_exec: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = kwargs
     if args.len() < 1 {
         fail make_err(CLS_TYPE_ERROR, "eval/exec expected at least 1 argument")
@@ -39,6 +39,7 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
     let mut_locals: Option<u32> = .None
     if args.len() >= 3 && args[2] is .Dict(lid) { mut_locals = .Some(lid) }
     let wrapped = if mut_mode == "eval" { "__eval_result__ = (${mut_src})" } else { mut_src.clone() }
+    if vm.cur_dyn_prog < 0 { vm_ensure_root_prog(mut vm, prog) }
     let dp: Program = prog.clone()
     // Align the dynamic program with the VM symbol/constant tables before
     // parsing, then mirror new entries back into the VM.
@@ -58,70 +59,95 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
         }
     }
     let nsyms = dp.symbols.len()
-    let env = new_env(mut vm, NO_ENV, .Module)
     let call_env = vm.cur_env
-    if call_env == NO_ENV { call_env = 0 }
-    for i in 0..nsyms {
-        let nm = dp.symbols[i].clone()
-        let mut_val: Option<Value> = .None
-        if mut_locals is .Some(lid) {
-            mut_val = dict_lookup_name(dp, mut vm, lid, nm.clone())?
-        }
-        if mut_val is .None {
-            if mut_globals is .Some(gid) {
-                mut_val = dict_lookup_name(dp, mut vm, gid, nm.clone())?
+    let mut_ce = call_env
+    if mut_ce == NO_ENV { mut_ce = 0 }
+    let no_dicts = mut_globals is .None && mut_locals is .None
+    let live_globals = no_dicts && mut_ce != NO_ENV
+    let module_live = live_globals && mut_mode == "exec" && vm.envs[mut_ce.to_u64()].kind is .Module
+    let env: u32 = if module_live {
+        mut_ce
+    } else if live_globals {
+        new_env(mut vm, mut_ce, .Function)
+    } else {
+        new_env(mut vm, NO_ENV, .Module)
+    }
+    if !live_globals {
+        for i in 0..nsyms {
+            let nm = dp.symbols[i].clone()
+            let mut_val: Option<Value> = .None
+            if mut_locals is .Some(lid) {
+                mut_val = dict_lookup_name(dp, mut vm, lid, nm.clone())?
             }
-        }
-        if mut_val is .None && mut_globals is .None && mut_locals is .None && call_env != NO_ENV {
-            let vsym = vm_intern(mut vm, nm.clone())
-            match env_get(vm, call_env, vsym) {
-                .Some(v) => { mut_val = .Some(v) }
-                .None => {}
+            if mut_val is .None {
+                if mut_globals is .Some(gid) {
+                    mut_val = dict_lookup_name(dp, mut vm, gid, nm.clone())?
+                }
             }
+            if mut_val is .None {
+                let vsym2 = vm_intern(mut vm, nm.clone())
+                if builtin_vars_get(vm, vsym2) is .Some(bv) { mut_val = .Some(bv) }
+            }
+            if mut_val is .Some(v) { env_define(mut vm, env, i.to_u32(), v) }
         }
-        if mut_val is .None {
-            let vsym2 = vm_intern(mut vm, nm.clone())
-            if builtin_vars_get(vm, vsym2) is .Some(bv) { mut_val = .Some(bv) }
-        }
-        if mut_val is .Some(v) { env_define(mut vm, env, i.to_u32(), v) }
     }
     let prev_dp = vm.cur_dyn_prog
+    let prev_fname = vm.filename.clone()
     vm.cur_dyn_prog = dp_idx
+    vm.filename = mut_fname.clone()
+    vm_frame_push_module_named(mut vm, mut_fname.clone())
     let mut_result: Value = .None
     if mut_mode == "eval" {
         if mut_eid != NO_ID {
             let r = eval_expr(dp, mut vm, env, mut_eid) catch { e => {
+                let fl = dp.exprs[mut_eid.to_u64()].line
+                let final_err: PyErr = if e.trace.is_none() {
+                    let ln = if e.line == 0 { fl } else { e.line }
+                    let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: ln, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone(), offset: e.offset, trace: e.trace.clone() }
+                    vm_capture_trace(mut vm, move owned, fl)
+                } else {
+                    e
+                }
+                vm_frame_pop(mut vm)
+                vm.filename = prev_fname
                 vm.cur_dyn_prog = prev_dp
-                fail e
+                fail final_err
             }}
             mut_result = r
         }
     } else {
         let flow = exec_block(dp, mut vm, env, body) catch { e => {
+            let final_err: PyErr = if e.trace.is_none() {
+                let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone(), offset: e.offset, trace: e.trace.clone() }
+                vm_capture_trace(mut vm, move owned, e.line)
+            } else {
+                e
+            }
+            vm_frame_pop(mut vm)
+            vm.filename = prev_fname
             vm.cur_dyn_prog = prev_dp
-            fail e
+            fail final_err
         }}
         let _ = flow
         // Write back to globals/locals dictionaries when supplied.
-        let mut_target: Option<u32> = .None
-        if mut_locals is .Some(lid) { mut_target = .Some(lid) }
-        if mut_target is .None {
-            if mut_globals is .Some(gid) { mut_target = .Some(gid) }
-        }
-        if mut_target is .Some(target) {
-            let evars = vm.envs[env.to_u64()].vars.clone()
-            for pair in evars {
-                let nm = sym_name(vm, pair.0)
-                let k = new_str(mut vm, nm)
-                dict_set(dp, mut vm, target, k, pair.1)?
+        if !live_globals {
+            let mut_target: Option<u32> = .None
+            if mut_locals is .Some(lid) { mut_target = .Some(lid) }
+            if mut_target is .None {
+                if mut_globals is .Some(gid) { mut_target = .Some(gid) }
             }
-        } else if call_env != NO_ENV && vm.envs[call_env.to_u64()].kind is .Module {
-            let evars = vm.envs[env.to_u64()].vars.clone()
-            for pair in evars {
-                env_define(mut vm, call_env, pair.0, pair.1)
+            if mut_target is .Some(target) {
+                let evars = vm.envs[env.to_u64()].vars.clone()
+                for pair in evars {
+                    let nm = sym_name(vm, pair.0)
+                    let k = new_str(mut vm, nm)
+                    dict_set(dp, mut vm, target, k, pair.1)?
+                }
             }
         }
     }
+    vm_frame_pop(mut vm)
+    vm.filename = prev_fname
     vm.cur_dyn_prog = prev_dp
     let _ = prog
     let _ = dp

@@ -1,0 +1,25 @@
+/// Interactive signal layer translating SIGINT into pollable host interrupts.
+namespace pythonplon.adapters
+
+fn close_watcher_quiet(move w: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    let _ok: bool = try {
+        std.sys.Signals.close(move w)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+pub layer Interrupts.Watch(move watch: std.sys.SignalWatcher): pythonplon.ports.Interrupts needs { std.sys.Signals } {
+    defer close_watcher_quiet(move watch)
+    fn take() -> bool {
+        let sig = std.sys.Signals.try_recv(watch) catch { std.sys.IoError { .. } => return false }
+        sig.is_some()
+    }
+    fn clear() {
+        while true {
+            let sig = std.sys.Signals.try_recv(watch) catch { std.sys.IoError { .. } => return () }
+            if sig is .None { return () }
+        }
+    }
+}

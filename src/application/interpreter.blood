@@ -29,19 +29,18 @@ pub struct EmbeddedOutcome {
 }
 
 /// Executes `source` under `filename` with the given `argv` (sys.argv).
-pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     run_with_bindings(source, filename, argv, Vec.new()).outcome
 }
 
 /// Executes `source` with a step budget and wall-clock timeout (0 = unlimited).
-pub fn run_source_with_limits(source: str, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn run_source_with_limits(source: str, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     let prog: pythonplon.domain.Program = pythonplon.domain.parse_source(source, filename) catch {
         e => {
-            let text: str = ""
-            if e.line > 0 {
-                text.push("  File \"${filename}\", line ${e.line}\n")
-            }
-            text.push("SyntaxError: ${e.msg}\n")
+            let cls = if e.cls == pythonplon.domain.CLS_INDENTATION_ERROR { "IndentationError" }
+                else if e.cls == pythonplon.domain.CLS_TAB_ERROR { "TabError" }
+                else { "SyntaxError" }
+            let text = pythonplon.app.format_syntax_diagnostic(filename, source, e.line, e.offset, cls, e.msg)
             return Outcome { stdout: "", stderr: text, exit_code: 1 }
         }
     }
@@ -50,20 +49,19 @@ pub fn run_source_with_limits(source: str, filename: str, argv: Vec<str>, max_st
 }
 
 /// Executes source with step and timeout limits.
-pub fn run_string_with_limits(source: str, max_steps: u64, timeout_ms: u64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn run_string_with_limits(source: str, max_steps: u64, timeout_ms: u64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     run_source_with_limits(source, "<string>", ["<string>"], max_steps, timeout_ms)
 }
 
 /// Executes `source` with `wall_ns` as the UTC Unix-epoch wall clock base
 /// (for hosts that read a real wall clock, e.g. `std.time.wall_ns()`).
-pub fn run_source_with_wall_clock(source: str, filename: str, argv: Vec<str>, wall_ns: i64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn run_source_with_wall_clock(source: str, filename: str, argv: Vec<str>, wall_ns: i64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     let prog: pythonplon.domain.Program = pythonplon.domain.parse_source(source, filename) catch {
         e => {
-            let text: str = ""
-            if e.line > 0 {
-                text.push("  File \"${filename}\", line ${e.line}\n")
-            }
-            text.push("SyntaxError: ${e.msg}\n")
+            let cls = if e.cls == pythonplon.domain.CLS_INDENTATION_ERROR { "IndentationError" }
+                else if e.cls == pythonplon.domain.CLS_TAB_ERROR { "TabError" }
+                else { "SyntaxError" }
+            let text = pythonplon.app.format_syntax_diagnostic(filename, source, e.line, e.offset, cls, e.msg)
             return Outcome { stdout: "", stderr: text, exit_code: 1 }
         }
     }
@@ -72,26 +70,25 @@ pub fn run_source_with_wall_clock(source: str, filename: str, argv: Vec<str>, wa
     run_parsed_with_bindings(prog, filename, argv, Vec.new()).outcome
 }
 
-pub fn run_string_with_wall_clock(source: str, wall_ns: i64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn run_string_with_wall_clock(source: str, wall_ns: i64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     run_source_with_wall_clock(source, "<string>", ["<string>"], wall_ns)
 }
 
 /// Convenience entry point for tests.
-pub fn run_string(source: str) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn run_string(source: str) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     run_source(source, "<string>", ["<string>"])
 }
 
 /// Executes `source` with host-provided globals (`bindings`) injected into the
 /// module namespace before the first statement runs, and returns the captured
 /// outcome together with scalar module globals read after execution.
-pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     let prog: pythonplon.domain.Program = pythonplon.domain.parse_source(source, filename) catch {
         e => {
-            let text: str = ""
-            if e.line > 0 {
-                text.push("  File \"${filename}\", line ${e.line}\n")
-            }
-            text.push("SyntaxError: ${e.msg}\n")
+            let cls = if e.cls == pythonplon.domain.CLS_INDENTATION_ERROR { "IndentationError" }
+                else if e.cls == pythonplon.domain.CLS_TAB_ERROR { "TabError" }
+                else { "SyntaxError" }
+            let text = pythonplon.app.format_syntax_diagnostic(filename, source, e.line, e.offset, cls, e.msg)
             return EmbeddedOutcome { outcome: Outcome { stdout: "", stderr: text, exit_code: 1 }, globals: Vec.new() }
         }
     }
@@ -101,7 +98,7 @@ pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: V
 
 /// Executes an already-parsed program (with any preloaded file modules in
 /// `prog.mod_infos`) and optional host bindings.
-pub fn run_parsed_with_bindings(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn run_parsed_with_bindings(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     run_parsed_with_bindings_limits(prog, filename, argv, bindings, 0, 0)
 }
 
@@ -115,7 +112,7 @@ fn program_only_pass(prog: pythonplon.domain.Program) -> bool {
     true
 }
 
-fn run_parsed_with_bindings_limits(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>, max_steps: u64, timeout_ms: u64) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+fn run_parsed_with_bindings_limits(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>, max_steps: u64, timeout_ms: u64) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     if bindings.len() == 0 && (prog.body.len == 0 || program_only_pass(prog)) {
         return EmbeddedOutcome { outcome: Outcome { stdout: "", stderr: "", exit_code: 0 }, globals: Vec.new() }
     }
@@ -161,17 +158,17 @@ fn run_parsed_with_bindings_limits(prog: pythonplon.domain.Program, filename: st
 }
 
 /// Executes a parsed program with no host bindings.
-pub fn run_program(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn run_program(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     run_parsed_with_bindings(prog, filename, argv, Vec.new()).outcome
 }
 
 /// Executes a parsed program with a step budget and wall-clock timeout.
-pub fn run_program_with_limits(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn run_program_with_limits(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     run_parsed_with_bindings_limits(prog, filename, argv, Vec.new(), max_steps, timeout_ms).outcome
 }
 
 /// Convenience wrapper for embedded use with no argv beyond the filename.
-pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     run_with_bindings(source, "<embedded>", ["<embedded>"], bindings)
 }
 
@@ -214,18 +211,7 @@ fn extract_globals(vm: pythonplon.domain.Vm) -> Vec<(str, Binding)> {
 }
 
 fn format_uncaught(mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> str {
-    let name = pythonplon.domain.class_name(vm, e.cls)
-    let out: str = "Traceback (most recent call last):\n"
-    if e.line > 0 {
-        out.push("  File \"${vm.filename}\", line ${e.line}, in <module>\n")
-    }
-    out.push(name)
-    if e.msg.len() > 0 {
-        out.push(": ")
-        out.push(e.msg)
-    }
-    out.push("\n")
-    out
+    pythonplon.domain.traceback_text(vm, e, vm.filename.clone())
 }
 
 fn uncaught_exit_code(mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> u8 {
