@@ -515,3 +515,11 @@ test "sequence repetition caps product length" {
         assert o.exit_code == 0 && o.stdout == "CAP\n".clone()
     }
 }
+
+test "embedded file reads reject devices/non-regular files" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let o = run_string("try:\n    data = open('/dev/null').read()\n    print('READ')\nexcept OSError:\n    print('REJECTED')\n")
+        assert o.exit_code == 0
+        assert o.stdout == "REJECTED\n".clone()
+    }
+}

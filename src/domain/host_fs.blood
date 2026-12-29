@@ -40,7 +40,9 @@ pub fn host_fs_read(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     need_count("fs_read", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_read")?
     if guard_fs_denial(vm.guard_channel.clone(), "fs.read".clone(), path.clone()) is .Some(e) { fail host_io_error(e) }
-    let data = std.sys.Fs.read(path) catch { e => fail host_io_error(e) }
+    // Only bounded regular files: FIFOs/devices cannot block the interpreter forever
+    // and huge files cannot exhaust host memory.
+    let data = std.sys.Fs.read_regular_bounded(path, 67_108_864) catch { e => fail host_io_error(e) }
     let out: Vec<u8> = Vec.new()
     for b in data.view_of() { out.push_byte(b) }
     new_bytes(mut vm, move out)
