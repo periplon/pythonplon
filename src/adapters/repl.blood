@@ -147,6 +147,47 @@ fn pump_take_some(mut inp: PumpInput, cancel: std.sync.Shared<std.sync.Mutex<boo
     (pythonplon.domain.IoStatus.Ok, data)
 }
 
+fn pump_take_chars(mut inp: PumpInput, cancel: std.sync.Shared<std.sync.Mutex<bool>>, n: u64) -> (pythonplon.domain.IoStatus, str) needs { std.sys.Stdio, std.sys.Poll } {
+    if n == 0 { return (pythonplon.domain.IoStatus.Ok, "") }
+    let waiting = true
+    while waiting {
+        let len = inp.pending.len()
+        let mut_i: u64 = 0
+        let mut_chars: u64 = 0
+        let mut_end: i64 = -1
+        while mut_i < len && mut_chars < n {
+            let b = inp.pending.byte(mut_i)
+            if (b & 0xC0) != 0x80 { mut_chars += 1 }
+            mut_i += 1
+        }
+        if mut_chars >= n {
+            while mut_i < len && (inp.pending.byte(mut_i) & 0xC0) == 0x80 { mut_i += 1 }
+            if mut_i < len || inp.eof {
+                mut_end = mut_i.to_i64()
+            } else {
+                let r = pump_read_chunk(mut inp, cancel)
+                if r == 2 { return (pythonplon.domain.IoStatus.Failed, "") }
+                if r == 3 { return (pythonplon.domain.IoStatus.Cancelled, "") }
+                if r == 0 && inp.eof { mut_end = mut_i.to_i64() }
+            }
+        } else if inp.eof {
+            mut_end = len.to_i64()
+        } else {
+            let r = pump_read_chunk(mut inp, cancel)
+            if r == 2 { return (pythonplon.domain.IoStatus.Failed, "") }
+            if r == 3 { return (pythonplon.domain.IoStatus.Cancelled, "") }
+            if r == 0 && inp.eof { mut_end = len.to_i64() }
+        }
+        if mut_end >= 0 {
+            let end = mut_end.to_u64()
+            if end == 0 { return (pythonplon.domain.IoStatus.Eof, "") }
+            let data = pump_take_str(mut inp.pending, end)
+            return (pythonplon.domain.IoStatus.Ok, data)
+        }
+    }
+    (pythonplon.domain.IoStatus.Failed, "")
+}
+
 fn pump_take_all(mut inp: PumpInput, cancel: std.sync.Shared<std.sync.Mutex<bool>>) -> (pythonplon.domain.IoStatus, str) needs { std.sys.Stdio, std.sys.Poll } {
     while !inp.eof {
         let r = pump_read_chunk(mut inp, cancel)
@@ -225,6 +266,11 @@ fn pump_main(move rx: std.sync.Channel<pythonplon.domain.IoRequest>, cancel: std
                         status = st
                         raw_data = chunk
                     }
+                    .ReadChars { n } => {
+                        let (st, text) = pump_take_chars(mut inp, cancel, n)
+                        status = st
+                        out_data = text
+                    }
                     .ReadAll => {
                         let (st, all) = pump_take_all(mut inp, cancel)
                         status = st
@@ -271,16 +317,17 @@ pub fn run_program_streamed(prog: pythonplon.domain.Program, filename: str, argv
     let vm_tx = std.sync.Channel.sink(req_ch)
     let control_tx = std.sync.Sink.share(vm_tx)
     let cancel_slot = pythonplon.domain.io_new_cancel()
+    let interruptible = stdin_interruptible()
     let vm_replies = std.sync.Channel.new<pythonplon.domain.IoReply>(64)
     let vm_reply_tx = std.sync.Channel.sink(vm_replies)
-    let vm_client = pythonplon.domain.IoClient { req: vm_tx, replies: vm_replies, reply_tx: vm_reply_tx, cancel: std.sync.Shared.share(cancel_slot), cancel_capable: false }
+    let vm_client = pythonplon.domain.IoClient { req: vm_tx, replies: vm_replies, reply_tx: vm_reply_tx, cancel: std.sync.Shared.share(cancel_slot), cancel_capable: interruptible }
     let pump_slot: std.sync.Shared<std.sync.Mutex<Option<std.sync.Channel<pythonplon.domain.IoRequest>>>> = std.sync.Shared.new_mutex(Option<std.sync.Channel<pythonplon.domain.IoRequest>>.Some(req_ch))
     let outcome = pythonplon.app.Outcome { stdout: "", stderr: "", exit_code: 0 }
     scope {
         let task = fork {
             let taken = std.sync.Shared.with_mutex(pump_slot, |mut opt| opt.take())
             match taken {
-                .Some(rx) => pump_main(move rx, cancel_slot, false)
+                .Some(rx) => pump_main(move rx, cancel_slot, interruptible)
                 .None => 0
             }
         }

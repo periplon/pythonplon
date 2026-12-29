@@ -702,4 +702,4 @@ remains future work.
   and embedded capture runs automatically preload ambient host `Stdio` when stdin is not a TTY
   (explicit `run_*_with_input` overrides). Raw editing renders through `/dev/tty` when stderr is
   redirected, and CLI script/batch runs are wrapped in `Interrupts.Watch` with the VM armed.
-  Verified by 81 Blood tests, 48 pipe scenarios, 7 PTY checks, and the oracle/CPython suites.
+  Verified by 84 Blood tests, 50 pipe scenarios, 7 PTY checks, and the oracle/CPython suites.

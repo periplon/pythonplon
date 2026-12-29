@@ -185,7 +185,7 @@ rules and key decisions.
 Requires Blood 0.0.26 (pinned in `package.blood`) and Clang 16+.
 
 ```sh
-blood test                      # Blood unit tests (81 tests across lexer/parser/embedding/REPL/editor/language)
+blood test                      # Blood unit tests (84 tests across lexer/parser/embedding/REPL/editor/language)
 blood check                     # type/ownership/failure checking
 blood lint                      # 0 errors, 0 warnings (advice-only; embedding API exports allowed in blood-lint.json)
 blood build pythonplon.cli.main -o ./pythonplon
@@ -210,7 +210,7 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   `asyncio` event loop), `t3_stdlib_and_language_gaps.py` (76 checks covering the stdlib,
   language and real OS-thread completion work), and `t3_stdlib_os_io_re.py` (118 checks covering
   os/io/re plus csv/StringIO fast-path edge cases and `%` formatting). The REPL additionally has
-  **48 / 48** differential pipe scenarios (`tests/tools/repl_conformance.py`) and **7 / 7** real-PTY
+  **50 / 50** differential pipe scenarios (`tests/tools/repl_conformance.py`) and **7 / 7** real-PTY
   checks (`tests/tools/repl_pty.py`, including a full captured visual transcript, redirected-
   stderr raw-editor `/dev/tty` and stdout-fallback checks, a script-mode SIGINT check, and an
   editor/completion/paste/interrupt/input/streaming session).

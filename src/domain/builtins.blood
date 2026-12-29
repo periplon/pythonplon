@@ -1885,12 +1885,43 @@ fn builtin_stream_writelines(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs
     .None
 }
 
+fn stdin_size_arg(vm: Vm, args: Vec<Value>, fname: str) -> i64 fails { PyErr } {
+    if args.len() == 0 { return -1 }
+    match args[0] {
+        .None => -1,
+        .Int(n) => n,
+        .Bool(b) => if b { 1 } else { 0 },
+        _ => fail make_err(CLS_TYPE_ERROR, "${fname}() argument must be an integer, not '${type_name(vm, args[0])}'")
+    }
+}
+
 fn builtin_stdin_readline(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("readline", kwargs)?
     need_count("readline", args, 0, 1)?
-    let (st, mut_data) = vm_read_line(mut vm)?
-    let _ = st
-    new_str(mut vm, mut_data)
+    let limit = stdin_size_arg(vm, args, "readline")?
+    if limit < 0 {
+        let (st, mut_data) = vm_read_line(mut vm)?
+        let _ = st
+        return new_str(mut vm, mut_data)
+    }
+    if limit == 0 { return new_str(mut vm, "") }
+    let out: str = ""
+    let mut_count: u64 = 0
+    let stop = limit.to_u64()
+    let going = true
+    while going && mut_count < stop {
+        let (st, ch) = vm_read_some(mut vm, 1)?
+        if ch.len() == 0 {
+            let _ = st
+            going = false
+        } else {
+            let is_nl = ch == "\n"
+            out.push(ch)
+            mut_count += 1
+            if is_nl { going = false }
+        }
+    }
+    new_str(mut vm, out)
 }
 
 fn builtin_stdin_read_size(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { pythonplon.ports.Interrupts } fails { PyErr } {
@@ -1919,6 +1950,8 @@ fn builtin_stdin_read_size(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
 fn builtin_stdin_readlines(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { pythonplon.ports.Interrupts } fails { PyErr } {
     no_kwargs("readlines", kwargs)?
     need_count("readlines", args, 0, 1)?
+    let hint = stdin_size_arg(vm, args, "readlines")?
+    let mut_total: u64 = 0
     let items: Vec<Value> = Vec.new()
     let going = true
     while going {
@@ -1927,7 +1960,9 @@ fn builtin_stdin_readlines(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
             let _ = st
             going = false
         } else {
+            mut_total += str_char_len(data)
             items.push(new_str(mut vm, data))
+            if hint > 0 && mut_total > hint.to_u64() { going = false }
         }
     }
     new_list(mut vm, move items)

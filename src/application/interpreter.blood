@@ -102,6 +102,22 @@ pub fn run_parsed_with_bindings(prog: pythonplon.domain.Program, filename: str, 
     run_parsed_with_bindings_limits(prog, filename, argv, bindings, 0, 0)
 }
 
+fn text_mentions_stdin(text: str) -> bool {
+    if text == "input" || text == "stdin" || text == "readline" { return true }
+    if text.contains("input(") || text.contains("stdin") { return true }
+    false
+}
+
+fn program_mentions_stdin(prog: pythonplon.domain.Program) -> bool {
+    for nm in prog.symbols {
+        if text_mentions_stdin(nm) { return true }
+    }
+    for sp in prog.str_pool {
+        if text_mentions_stdin(sp) { return true }
+    }
+    false
+}
+
 fn program_only_pass(prog: pythonplon.domain.Program) -> bool {
     let i: u64 = 0
     while i < prog.body.len.to_u64() {
@@ -131,7 +147,7 @@ fn run_parsed_with_bindings_limits_io(prog: pythonplon.domain.Program, filename:
     }
     if stdin_text.len() > 0 {
         pythonplon.domain.vm_set_capture_stdin(mut vm, stdin_text)
-    } else if auto_stdin && !std.sys.Stdio.is_tty(0) {
+    } else if auto_stdin && (!std.sys.Stdio.is_tty(0) || program_mentions_stdin(prog)) {
         let fed_opt: Option<str> = try {
             let bytes_in = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
             let text_in = std.bytes.Bytes.into_str_lossy(move bytes_in)

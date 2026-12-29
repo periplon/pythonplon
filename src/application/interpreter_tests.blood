@@ -445,3 +445,38 @@ test "embed reads ambient host stdin automatically in capture mode" {
         assert o.stdout == "from host ''\n"
     }
 }
+
+
+test "embed reads capture host stdin even when Stdio reports a TTY" {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        std.sys.Stdio.Capture.set_tty(true)
+        std.sys.Stdio.Capture.feed_text("line\n")
+        let o = run_string("print(input())\n")
+        assert o.exit_code == 0
+        assert o.stdout == "line\n"
+    }
+}
+
+
+test "embed text stdin read counts UTF-8 characters" {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let src = "import sys\nprint(repr(sys.stdin.read(1)), repr(sys.stdin.read(2)))\n"
+        let o = run_string_with_input(src, "é\nx\n")
+        assert o.exit_code == 0
+        assert o.stdout == "'é' '\\nx'\n"
+    }
+}
+
+
+test "embed stdin readline size and readlines hint" {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let src = "import sys\nprint(repr(sys.stdin.readline(2)), repr(sys.stdin.readline(2)))\n"
+        let o = run_string_with_input(src, "éx\nrest\n")
+        assert o.exit_code == 0
+        assert o.stdout == "'éx' '\\n'\n"
+        let src2 = "import sys\nprint(sys.stdin.readlines(3))\n"
+        let o2 = run_string_with_input(src2, "aa\nbbbb\ncc\n")
+        assert o2.exit_code == 0
+        assert o2.stdout == "['aa\\n', 'bbbb\\n']\n"
+    }
+}

@@ -124,6 +124,12 @@ SCENARIOS = [
          input="hello\n", out="hello\n", rc=0, err_exact=""),
     dict(name="i_after_c_initial_input", args=["-i", "-c", "print('init', input())"],
          input="data\n", out="init data\n", rc=0),
+    dict(name="stdin_unicode_read", args=["-q", "-i"],
+         input="import sys\nsys.stdin.read(2)\né\n", out="'é\\n'\n", rc=0,
+         cpython=False),
+    dict(name="stdin_readline_size_shared", args=["-q", "-i"],
+         input="import sys\nsys.stdin.readline(2)\nrest\n", out="'re'\n", rc=0,
+         cpython=False),
 ]
 
 

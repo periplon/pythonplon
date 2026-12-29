@@ -724,23 +724,29 @@ def stdout_fallback_editor_check(bin_path, timeout=10.0):
 
 
 def script_interrupt_check(bin_path, timeout=10.0):
-    """SIGINT interrupts a long builtin in a non-interactive script run."""
-    proc = subprocess.Popen(
-        [bin_path, "-c", "import time\ntime.sleep(10)"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    time.sleep(0.25)
-    proc.send_signal(signal.SIGINT)
-    try:
-        out, err = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        raise AssertionError("script did not respond to SIGINT")
-    assert proc.returncode != 0, f"script SIGINT exit {proc.returncode}"
-    assert "KeyboardInterrupt" in err, f"missing KeyboardInterrupt: {err!r}"
+    """SIGINT interrupts long builtins and blocked stdin in script runs."""
+    cases = [
+        ("import time\ntime.sleep(10)", None),
+        ("input()", subprocess.PIPE),
+    ]
+    for code, stdin_mode in cases:
+        proc = subprocess.Popen(
+            [bin_path, "-c", code],
+            stdin=stdin_mode,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.25)
+        proc.send_signal(signal.SIGINT)
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise AssertionError(f"script did not respond to SIGINT: {code!r}")
+        assert proc.returncode != 0, f"script SIGINT exit {proc.returncode}"
+        assert "KeyboardInterrupt" in err, f"missing KeyboardInterrupt for {code!r}: {err!r}"
 
 
 def main():
