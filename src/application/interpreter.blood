@@ -125,9 +125,13 @@ fn run_parsed_with_bindings_limits_io(prog: pythonplon.domain.Program, filename:
         return EmbeddedOutcome { outcome: Outcome { stdout: "", stderr: "", exit_code: 0 }, globals: Vec.new() }
     }
     let vm = pythonplon.domain.vm_init(prog)
+    let streamed = false
     match move io {
         .Capture => {}
-        .Stream { client } => pythonplon.domain.vm_install_stream(mut vm, move client)
+        .Stream { client } => {
+            pythonplon.domain.vm_install_stream(mut vm, move client)
+            streamed = true
+        }
     }
     if stdin_text.len() > 0 {
         pythonplon.domain.vm_set_capture_stdin(mut vm, stdin_text)
@@ -157,6 +161,7 @@ fn run_parsed_with_bindings_limits_io(prog: pythonplon.domain.Program, filename:
         let sym = pythonplon.domain.vm_intern(mut vm, entry.0)
         pythonplon.domain.env_define(mut vm, 0, sym, value)
     }
+    if streamed { pythonplon.domain.vm_set_interrupts_armed(mut vm, true) }
     let result: EmbeddedOutcome = try {
         let _flow = pythonplon.domain.exec_program(prog, mut vm)?
         let gs2 = extract_globals(vm)
@@ -179,6 +184,7 @@ fn run_parsed_with_bindings_limits_io(prog: pythonplon.domain.Program, filename:
             }
         }
     }
+    if streamed { pythonplon.domain.vm_set_interrupts_armed(mut vm, false) }
     pythonplon.domain.vm_dispose(move vm)
     result
 }

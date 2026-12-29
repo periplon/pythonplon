@@ -76,9 +76,10 @@ application session in `src/application/repl.blood`.
   `run_string_with_input` and `run_embedded_with_input` preload a text stdin buffer for capture
   runs; otherwise embedded capture runs automatically read ambient host stdin from `Stdio` when
   stdin is not a TTY (and consume nothing when stdin is an interactive TTY).
-- **Ctrl-C during evaluation**: in the interactive loop `SIGINT` is watched on the main thread via
-  `pythonplon.ports.Interrupts` (`Interrupts.Watch` layer) and polled at VM checkpoints every 256
-  steps/expressions and inside long builtins; it raises `KeyboardInterrupt` as an ordinary `PyErr`
+- **Ctrl-C during evaluation**: `SIGINT` is watched on the main thread via
+  `pythonplon.ports.Interrupts` (`Interrupts.Watch` layer) for both interactive sessions and
+  script/batch runs, and polled at VM checkpoints every 256 steps/expressions and inside long
+  builtins; it raises `KeyboardInterrupt` as an ordinary `PyErr`
   (catchable by user `try`/`except`, formatted as a traceback when uncaught), and the next prompt
   is ready for input. Ctrl-C at the raw prompt cancels the current line without involving the
   signal watcher. Interruptible builtins include `time.sleep`, iteration/collection builtins
@@ -154,8 +155,10 @@ sort comparators and collection loops); `io_request_vm` waits on its reply chann
 slices, takes the interrupt, sets the shared `IoClient.cancel` flag and raises after the pump
 returns `IoStatus.Cancelled`. The pump (`PumpInput`) polls fd 0 with `std.sys.Poll` when stdin is
 interruptible (TTY/pipe/regular file), falling back to blocking reads for capture streams. CLI
-script/batch runs use `run_program_streamed` (no interactive interrupt arming) and embedded
-capture runs can preload `Vm.capture_stdin` through the `run_*_with_input` APIs.
+script/batch runs use `run_program_streamed` under an `Interrupts.Watch` signal layer and arm the
+VM, so Ctrl-C interrupts long loops and sliced builtins there as well; embedded capture runs
+preload `Vm.capture_stdin` automatically from ambient host `Stdio` (non-TTY) or through the
+`run_*_with_input` APIs.
 
 ## Testing and visual evidence
 
@@ -165,7 +168,7 @@ python3 tests/tools/repl_pty.py --bin ./pythonplon \
     --visual-out docs/repl                                   # real PTY + stream split checks
 ```
 
-`repl_pty.py` checks five real-terminal cases: a full-PTY visual session, a split-stream TTY
+`repl_pty.py` checks six real-terminal cases: a full-PTY visual session, a split-stream TTY
 session (stdout/stderr captured separately), Ctrl-D EOF exit, a redirected-stderr raw-editor
 session rendering through `/dev/tty`, and an editor session exercising
 cursor/history/UTF-8 deletion, Ctrl-U kill, tab completion, bracketed multi-line paste, Ctrl-C at

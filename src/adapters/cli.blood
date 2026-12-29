@@ -163,7 +163,7 @@ fn read_all_stdin_text() -> str needs {std.sys.Stdio} fails { std.sys.IoError } 
     std.bytes.Bytes.into_str_lossy(move bs)
 }
 
-fn run_batch_stdin(filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Tty, std.sys.Poll, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
+fn run_batch_stdin(filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Tty, std.sys.Poll, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Signals } fails { std.sys.IoError } {
     let source = read_all_stdin_text()?
     let prog: pythonplon.domain.Program = pythonplon.domain.parse_source(source.clone(), filename) catch {
         e => {
@@ -217,7 +217,7 @@ fn run_repl_after_block(move prog: pythonplon.domain.Program, block: pythonplon.
     code
 }
 
-fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, load_mods: bool, dynamic: bool, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Poll, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
+fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, load_mods: bool, dynamic: bool, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Poll, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Signals } fails { std.sys.IoError } {
     if load_mods {
         for r in roots.clone() {
             pythonplon.domain.program_add_path(mut prog, r.clone())
@@ -227,10 +227,14 @@ fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>
             pythonplon.domain.program_set_env(mut prog, std.sys.Env.vars())
         }
     }
-    let outcome = pythonplon.adapters.run_program_streamed(prog, filename, argv, max_steps, timeout_ms)
-    if outcome.stdout.len() > 0 { std.sys.Stdio.write_out(outcome.stdout)? }
-    if outcome.stderr.len() > 0 { std.sys.Stdio.eprintln(strip_trailing_nl(outcome.stderr)) }
-    outcome.exit_code
+    let watch: std.sys.SignalWatcher = std.sys.Signals.open([std.sys.Signal.Int])?
+    let code = provide { pythonplon.adapters.Interrupts.Watch(move watch) } {
+        let outcome = pythonplon.adapters.run_program_streamed(prog, filename, argv, max_steps, timeout_ms)
+        if outcome.stdout.len() > 0 { std.sys.Stdio.write_out(outcome.stdout)? }
+        if outcome.stderr.len() > 0 { std.sys.Stdio.eprintln(strip_trailing_nl(outcome.stderr)) }
+        outcome.exit_code
+    }
+    code
 }
 
 fn parent_dir(path: str) -> str {

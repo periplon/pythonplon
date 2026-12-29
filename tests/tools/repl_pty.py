@@ -659,6 +659,26 @@ def redirected_stderr_editor_check(bin_path, timeout=10.0):
         os.close(master)
 
 
+def script_interrupt_check(bin_path, timeout=10.0):
+    """SIGINT interrupts a long builtin in a non-interactive script run."""
+    proc = subprocess.Popen(
+        [bin_path, "-c", "import time\ntime.sleep(10)"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    time.sleep(0.25)
+    proc.send_signal(signal.SIGINT)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise AssertionError("script did not respond to SIGINT")
+    assert proc.returncode != 0, f"script SIGINT exit {proc.returncode}"
+    assert "KeyboardInterrupt" in err, f"missing KeyboardInterrupt: {err!r}"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", default=os.path.join(ROOT, "pythonplon"))
@@ -677,11 +697,13 @@ def main():
     assert b">>> " in raw_eof and b"Traceback" not in raw_eof
     editor_pty_checks(args.bin, args.timeout)
     redirected_stderr_editor_check(args.bin, args.timeout)
+    script_interrupt_check(args.bin, args.timeout)
     print("PASS full_pty_visual session")
     print("PASS stream_tty_prompt_split")
     print("PASS eof_pty_exit")
     print("PASS editor_completion_paste_interrupt_input_streaming")
     print("PASS redirected_stderr_raw_editor")
+    print("PASS script_mode_sigint")
     if args.visual_out:
         out_dir = args.visual_out
         os.makedirs(out_dir, exist_ok=True)
@@ -714,7 +736,7 @@ def main():
                     check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 print(f"WROTE {args.png}")
-    print("SUMMARY passed=5 failed=0")
+    print("SUMMARY passed=6 failed=0")
 
 
 if __name__ == "__main__":

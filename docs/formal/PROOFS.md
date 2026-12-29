@@ -701,5 +701,5 @@ remains future work.
   CLI script/batch and the initial `-i` block share `run_program_streamed`/`repl_loop_with_initial`,
   and embedded capture runs automatically preload ambient host `Stdio` when stdin is not a TTY
   (explicit `run_*_with_input` overrides). Raw editing renders through `/dev/tty` when stderr is
-  redirected. Verified by 81 Blood tests, 48 pipe scenarios, 5 PTY checks, and the oracle/CPython
-  suites.
+  redirected, and CLI script/batch runs are wrapped in `Interrupts.Watch` with the VM armed.
+  Verified by 81 Blood tests, 48 pipe scenarios, 6 PTY checks, and the oracle/CPython suites.

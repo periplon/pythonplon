@@ -699,6 +699,7 @@ python3 tests/tools/repl_pty.py --bin ./pythonplon --visual-out docs/repl --png 
 # PASS eof_pty_exit
 # PASS editor_completion_paste_interrupt_input_streaming
 # PASS redirected_stderr_raw_editor
+# PASS script_mode_sigint
 ```
 
 The PTY harness drives a real 100×30 PTY (waiting for each prompt and asserting the
@@ -712,7 +713,8 @@ grapheme-aware UTF-8 Delete, Ctrl-U kill, Up history recall, tab completion (bar
 `sys.path`), bracketed multi-line paste, Ctrl-C prompt cancellation, SIGINT during evaluation with
 termios canonical/echo/ISIG restoration assertions, interactive `input()`, and streaming output
 arrival before entry completion, plus SIGINT during `time.sleep`, a large `sorted(list(range(...)))`,
-a blocked `input()`, and raw editing with stderr redirected to a pipe (rendering via `/dev/tty`).
+a blocked `input()`, raw editing with stderr redirected to a pipe (rendering via `/dev/tty`), and
+SIGINT interruption in script mode.
 The pipe conformance suite now covers 48 scenarios, including stdin
 bridges for `-c`, script files and initial `-i -c`, `input()` prompt/EOF, shared stdin buffer for
 `sys.stdin.readline()`/`read()`, `sys.displayhook`
@@ -721,7 +723,7 @@ dynamic `exec()` functions calling later root definitions, multi-frame traceback
 `-i` after script/`-c`, cwd imports, script-level `__file__` removal, exit keywords/arity,
 whitespace-only blank lines, dedent errors, and the original 20 core cases. Final gates: Blood
 tests **81 / 81**, oracle **39 / 39 files (~2575 checks)**, CPython subset **15 / 15 files, 88
-tests**, REPL conformance **48 / 48**, real-PTY checks **5 / 5**, `blood check`/`blood build`
+tests**, REPL conformance **48 / 48**, real-PTY checks **6 / 6**, `blood check`/`blood build`
 clean, `blood lint` 0 warnings. The previously documented REPL limitations are implemented:
 interruptible long builtins/stdin/network/FIFO I/O, shared pump across REPL/script/batch/initial
 blocks, and embedded input via `run_*_with_input`; design notes are documented in `docs/REPL.md`.
