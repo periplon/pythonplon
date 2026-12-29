@@ -427,9 +427,9 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   `gather` (all tasks started before awaiting, `return_exceptions`), `as_completed`, `wait`,
   `wait_for` (timeout cancels the task), `shield`, `Event`, `Lock`, `Semaphore`, `Queue`/
   `LifoQueue`/`PriorityQueue` (including `task_done`/`join`), and `Condition`. Timers advance
-  real elapsed time: `asyncio.sleep`/`time.sleep` wait for the requested real duration (via
-real OS sleep slices bounded by the VM deadline and step budget, instead of an
-  in-process `now_ns` loop), and `_run_once` blocks on the earliest real timer deadline when no
+  real elapsed time: `asyncio.sleep`/`time.sleep` wait for the requested real duration (via real
+  OS sleep slices bounded by the VM deadline and step budget, instead of an in-process
+  `now_ns` loop), and `_run_once` blocks on the earliest real timer deadline when no
   ready callbacks remain. The native `time` module also exposes UTC wall-clock
   `time.time()`/`time.time_ns()`: the CLI captures `std.time.wall_ns()` (Blood `Clock` service)
   at startup and installs it as the VM wall-clock base, advanced by `std.perf.now_ns` elapsed

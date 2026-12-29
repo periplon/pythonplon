@@ -23,13 +23,30 @@ pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
             _ => fail make_err(CLS_TYPE_ERROR, "argv entries must be str")
         }
     }
+    let mut_cwd = "".clone()
     if args.len() >= 2 && args[1] is .Str(cwd_id) {
-        let cwd = str_content(vm, cwd_id)
-        if cwd.len() > 0 { std.sys.in_dir(mut mut_cmd, cwd) }
+        mut_cwd = str_content(vm, cwd_id)
     }
-    if guard_denial(vm.guard_channel.clone(), "process.run".clone(), cmd_text.clone(), "".clone()) is .Some(e) { fail e }
+    if mut_cwd.len() > 0 {
+        if guard_fs_denial(vm.guard_channel.clone(), "fs.read".clone(), mut_cwd.clone()) is .Some(_e) {
+            fail make_err(CLS_PERMISSION_ERROR, "Permission denied: process cwd ${guard_target(mut_cwd.clone())}")
+        }
+        std.sys.in_dir(mut mut_cmd, mut_cwd.clone())
+    }
+    if guard_denial(vm.guard_channel.clone(), "process.run".clone(), cmd_text.clone(), if mut_cwd.len() > 0 { "cwd ${guard_target(mut_cwd.clone())}" } else { "".clone() }) is .Some(e) { fail e }
+    if vm.deadline_ns > 0 {
+        let rem = vm.deadline_ns - std.perf.now_ns().to_i64()
+        if rem <= 0 { vm.limit_hit = true; fail make_err(CLS_TIMEOUT_ERROR, "execution timed out") }
+        std.sys.timeout(mut mut_cmd, rem.to_u64())
+    }
     let out = std.sys.Process.run_status(mut_cmd) catch {
-        e => fail make_err(CLS_OS_ERROR, "process execution failed: ${e.path}")
+        e => {
+            if e.kind is .TimedOut && vm.deadline_ns > 0 {
+                vm.limit_hit = true
+                fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
+            }
+            fail make_err(CLS_OS_ERROR, "process execution failed: ${e.path}")
+        }
     }
     let code: i64 = match out.status {
         .Code { code } => code.to_i64(),
@@ -59,6 +76,11 @@ pub fn host_proc_kill(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     let sigv = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "kill expected int signal")
     if pidv < 0 { fail make_err(CLS_VALUE_ERROR, "negative pid") }
     if guard_denial(vm.guard_channel.clone(), "process.kill".clone(), "${pidv}".clone(), "signal ${sigv}".clone()) is .Some(e) { fail e }
+    // Never forward the virtual sandbox pid (1) or process-group pid (0) to the host.
+    if pidv == 1 || pidv == 0 {
+        if sigv == 0 && pidv == 1 { return Value.None }
+        fail make_err(CLS_PERMISSION_ERROR, "signalling sandbox virtual/group pid is not permitted")
+    }
     std.sys.Process.kill(pidv.to_u64(), sigv.to_i32()) catch { _ => fail make_err(CLS_OS_ERROR, "kill failed") }
     Value.None
 }

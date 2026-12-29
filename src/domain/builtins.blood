@@ -334,6 +334,14 @@ fn builtin_open(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, V
     call_value(prog, mut vm, f, args.clone(), kwargs.clone())?
 }
 
+
+fn output_push(mut vm: Vm, s: str, is_err: bool) fails { PyErr } {
+    if vm.out.len() + vm.err_out.len() + s.len() > 16_777_216 {
+        fail make_err(CLS_MEMORY_ERROR, "output limit exceeded")
+    }
+    if is_err { vm.err_out.push(s) } else { vm.out.push(s) }
+}
+
 fn builtin_print(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let sep_v = kw_lookup(vm, kwargs, "sep")
     let end_v = kw_lookup(vm, kwargs, "end")
@@ -353,7 +361,7 @@ fn builtin_print(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, 
         let _ = call_value(prog, mut vm, wm, [sval], Vec.new())?
         return .None
     }
-    vm.out.push(text)
+    output_push(mut vm, text, false)?
     .None
 }
 
@@ -362,7 +370,7 @@ fn builtin_input(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, 
     need_count("input", args, 0, 1)?
     if args.len() == 1 {
         let prompt = py_str(prog, mut vm, args[0])?
-        vm.out.push(prompt)
+        output_push(mut vm, prompt, false)?
     }
     let sysmod = import_module_scoped(prog, mut vm, "sys", 0, "")?
     let stdin_sym = vm_intern(mut vm, "stdin")
@@ -1786,7 +1794,7 @@ fn builtin_stream_write(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>,
     if !(args[0] is .Str(_)) { fail make_err(CLS_TYPE_ERROR, "write() argument must be str, not ${type_name(vm, args[0])}") }
     if args[0] is .Str(sid) {
         let s = str_content(vm, sid)
-        if is_err { vm.err_out.push(s) } else { vm.out.push(s) }
+        output_push(mut vm, s.clone(), is_err)?
         return .Int(str_char_len(s).to_i64())
     }
     .Int(0)
@@ -1798,7 +1806,7 @@ fn builtin_stream_writelines(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs
     let it = py_iter(prog, mut vm, args[0])?
     loop {
         match py_next(prog, mut vm, it)? {
-            .Some(x) => { let s = py_str(prog, mut vm, x)?; vm.out.push(s) }
+            .Some(x) => { let s = py_str(prog, mut vm, x)?; output_push(mut vm, s, false)? }
             .None => break
         }
     }

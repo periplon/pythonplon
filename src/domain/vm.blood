@@ -88,6 +88,7 @@ pub struct ModuleObj {
     env: u32
     path: str
     ok: bool
+    is_shim: bool
 }
 
 @derive(Copy)
@@ -203,6 +204,7 @@ pub struct Vm {
     steps: u64
     max_steps: u64
     deadline_ns: i64
+    limit_hit: bool
     guard_channel: str
     thread_holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>
     thread_registry: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Thread<u64>>>>
@@ -284,6 +286,7 @@ pub fn vm_init(prog: Program) -> Vm {
         steps: 0,
         max_steps: 0,
         deadline_ns: 0,
+        limit_hit: false,
         thread_holder: holder_vm,
         thread_registry: registry_vm,
         env_vars: Vec.new(),
@@ -414,9 +417,10 @@ pub fn vm_clone(vm: Vm) -> Vm {
         cur_dyn_prog: vm.cur_dyn_prog,
         wall_epoch_ns: vm.wall_epoch_ns,
         wall_perf_ns: vm.wall_perf_ns,
-        steps: 0,
+        steps: vm.steps,
         max_steps: vm.max_steps,
         deadline_ns: vm.deadline_ns,
+        limit_hit: vm.limit_hit,
         thread_holder: holder_vm,
         thread_registry: registry_vm,
         env_vars: vm.env_vars.clone(),
@@ -494,6 +498,7 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         steps: 0,
         max_steps: 0,
         deadline_ns: 0,
+        limit_hit: false,
         thread_holder: hh,
         thread_registry: tr,
         env_vars: Vec.new(),
@@ -888,8 +893,16 @@ fn init_builtins(mut vm: Vm, has_modules: bool) {
 
 pub fn vm_set_limits(mut vm: Vm, max_steps: u64, timeout_ms: u64) {
     vm.max_steps = max_steps
+    vm.limit_hit = false
     if timeout_ms > 0 {
-        vm.deadline_ns = std.perf.now_ns().to_i64().wrapping_add((timeout_ms * 1000000).to_i64())
+        let now = std.perf.now_ns().to_i64()
+        let headroom_ns: u64 = if now >= 0 { (std.i64.MAX - now).to_u64() } else { std.u64.MAX }
+        let max_ms = headroom_ns / 1_000_000
+        if timeout_ms >= max_ms {
+            vm.deadline_ns = std.i64.MAX
+        } else {
+            vm.deadline_ns = now.wrapping_add((timeout_ms * 1000000).to_i64())
+        }
     } else {
         vm.deadline_ns = 0
     }
@@ -918,10 +931,12 @@ pub fn vm_sleep(mut vm: Vm, ns: u64) needs { std.sys.Clock } fails { PyErr } {
             if steps > 0 {
                 if steps > std.u64.MAX - vm.steps { vm.steps = std.u64.MAX } else { vm.steps += steps }
                 if vm.max_steps > 0 && vm.steps > vm.max_steps {
+                    vm.limit_hit = true
                     fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
                 }
             }
             if vm.deadline_ns > 0 && cur.to_i64() > vm.deadline_ns {
+                vm.limit_hit = true
                 fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
             }
             let rem = limit - cur
@@ -931,12 +946,14 @@ pub fn vm_sleep(mut vm: Vm, ns: u64) needs { std.sys.Clock } fails { PyErr } {
     }
     let end = std.perf.now_ns()
     if vm.deadline_ns > 0 && end.to_i64() > vm.deadline_ns {
+        vm.limit_hit = true
         fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
     }
     let tail_steps = end.wrapping_sub(mut_last) / 100_000
     if tail_steps > 0 {
         if tail_steps > std.u64.MAX - vm.steps { vm.steps = std.u64.MAX } else { vm.steps += tail_steps }
         if vm.max_steps > 0 && vm.steps > vm.max_steps {
+            vm.limit_hit = true
             fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
         }
     }
@@ -945,11 +962,13 @@ pub fn vm_sleep(mut vm: Vm, ns: u64) needs { std.sys.Clock } fails { PyErr } {
 pub fn vm_tick(mut vm: Vm) fails { PyErr } {
     vm.steps += 1
     if vm.max_steps > 0 && vm.steps > vm.max_steps {
+        vm.limit_hit = true
         fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
     }
     if vm.deadline_ns > 0 && (vm.steps & 255) == 0 {
         let now = std.perf.now_ns().to_i64()
         if now > vm.deadline_ns {
+            vm.limit_hit = true
             fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
         }
     }
@@ -1733,7 +1752,7 @@ pub fn is_internal_builtin_name(nm: str) -> bool {
 fn env_in_shim_module(vm: Vm, env_id: u32) -> bool {
     let root = module_env_root(vm, env_id)
     for m in vm.modules {
-        if m.env == root && m.path.starts_with("<shim:".clone()) { return true }
+        if m.env == root && m.is_shim { return true }
     }
     false
 }

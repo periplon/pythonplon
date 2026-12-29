@@ -145,7 +145,7 @@ fn load_program_module(prog: Program, mut vm: Vm, idx: u32) -> Value needs {std.
         env_define(mut vm, env, path_sym, plist)
     }
     let modid = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: name.clone(), attrs: Vec.new(), env, path: path.clone(), ok: true })
+    vm.modules.push(ModuleObj { name: name.clone(), attrs: Vec.new(), env, path: path.clone(), ok: true, is_shim: path.starts_with("<shim:".clone()) && name != "__main__".clone() })
     let mod_val: Value = .Module(modid)
     let _ = register_loaded(prog, mut vm, name.clone(), mod_val)
     let prev_ce = vm.cur_env
@@ -266,7 +266,7 @@ pub fn from_import_attr(prog: Program, mut vm: Vm, m: Value, modname: str, nm: s
 
 pub fn register_main_module(prog: Program, mut vm: Vm, filename: str)  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } {
     let mid = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "__main__", attrs: Vec.new(), env: 0, path: filename.clone(), ok: true })
+    vm.modules.push(ModuleObj { name: "__main__", attrs: Vec.new(), env: 0, path: filename.clone(), ok: true, is_shim: false })
     let v = Value.Module(mid)
     let _ = register_loaded(prog, mut vm, "__main__", v)
 }
@@ -320,7 +320,7 @@ fn build_builtins_module(prog: Program, mut vm: Vm) -> Value needs {std.sys.Fs, 
     let psym = vm_intern(mut vm, "__package__")
     attrs.push((psym, new_str(mut vm, "")))
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "builtins", attrs, env: NO_ENV, path: "", ok: true })
+    vm.modules.push(ModuleObj { name: "builtins", attrs, env: NO_ENV, path: "", ok: true, is_shim: false })
     let v: Value = .Module(id)
     let _ = register_loaded(prog, mut vm, "builtins", v)
     v
@@ -340,7 +340,7 @@ fn build_time_module(mut vm: Vm) -> Value {
     mod_fn(mut attrs, mut vm, "thread_time", .TimeMonotonic)
     mod_fn(mut attrs, mut vm, "thread_time_ns", .TimeMonotonicNs)
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "time", attrs, env: NO_ENV, path: "", ok: true })
+    vm.modules.push(ModuleObj { name: "time", attrs, env: NO_ENV, path: "", ok: true, is_shim: false })
     .Module(id)
 }
 
@@ -402,7 +402,7 @@ fn build_math_module(mut vm: Vm) -> Value {
     mod_fn(mut attrs, mut vm, "erf", .MathErf)
     mod_fn(mut attrs, mut vm, "erfc", .MathErfc)
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "math", attrs, env: NO_ENV, path: "", ok: true })
+    vm.modules.push(ModuleObj { name: "math", attrs, env: NO_ENV, path: "", ok: true, is_shim: false })
     .Module(id)
 }
 
@@ -411,7 +411,7 @@ fn build_contextlib_module(mut vm: Vm) -> Value {
     mod_fn(mut attrs, mut vm, "contextmanager", .ContextManagerDeco)
     mod_fn(mut attrs, mut vm, "suppress", .SuppressCtor)
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "contextlib", attrs, env: NO_ENV, path: "", ok: true })
+    vm.modules.push(ModuleObj { name: "contextlib", attrs, env: NO_ENV, path: "", ok: true, is_shim: false })
     .Module(id)
 }
 
@@ -539,6 +539,6 @@ fn build_sys_module(mut vm: Vm) -> Value {
     let flags_o = new_instance_attrs_pub(mut vm, CLS_OBJECT, Vec.new())
     mod_attr(mut attrs, mut vm, "flags", flags_o)
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "sys", attrs, env: NO_ENV, path: "", ok: true })
+    vm.modules.push(ModuleObj { name: "sys", attrs, env: NO_ENV, path: "", ok: true, is_shim: false })
     .Module(id)
 }

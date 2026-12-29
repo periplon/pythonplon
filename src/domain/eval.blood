@@ -938,6 +938,7 @@ fn exec_try(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Vec<Exce
         exec_try_inner(prog, mut vm, env, body, handlers, handler_blocks, orelse)?
     } catch {
         e => {
+            if vm.limit_hit { fail e }
             if finalbody.len > 0 {
                 let ff = exec_block(prog, mut vm, env, finalbody)?
                 if !(ff is .Normal) { return ff }
@@ -958,6 +959,7 @@ fn exec_try_inner(prog: Program, mut vm: Vm, env: u32, body: Block, handlers: Ve
         exec_block(prog, mut vm, env, body)?
     } catch {
         e => {
+            if vm.limit_hit { fail e }
             caught = true
             let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
             handle_except(prog, mut vm, env, move owned, handlers, handler_blocks)?
@@ -1047,6 +1049,7 @@ fn exec_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, idx: u64
         exec_with(prog, mut vm, env, items, idx + 1, body)?
     } catch {
         e => {
+            if vm.limit_hit { fail e }
             let exitm = match special_method(mut vm, ctxv, "__exit__") {
                 .Some(m) => m
                 .None => fail e
@@ -1114,6 +1117,7 @@ fn exec_async_with(prog: Program, mut vm: Vm, env: u32, items: Vec<WithItem>, id
         exec_async_with(prog, mut vm, env, items, idx + 1, body)?
     } catch {
         e => {
+            if vm.limit_hit { fail e }
             let exitm = match special_method(mut vm, ctxv, "__aexit__") {
                 .Some(m) => m,
                 .None => fail e

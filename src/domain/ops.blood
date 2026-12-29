@@ -983,14 +983,14 @@ pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value
             }
         }
         .Mul => {
-            if (a is .Str(_)) && is_intlike(b) { return str_repeat(mut vm, a, repeat_n(mut vm, b)?) }
-            if (b is .Str(_)) && is_intlike(a) { return str_repeat(mut vm, b, repeat_n(mut vm, a)?) }
-            if (a is .List(_)) && is_intlike(b) { return list_repeat(mut vm, a, repeat_n(mut vm, b)?) }
-            if (b is .List(_)) && is_intlike(a) { return list_repeat(mut vm, b, repeat_n(mut vm, a)?) }
-            if (a is .Tuple(_)) && is_intlike(b) { return tuple_repeat(mut vm, a, repeat_n(mut vm, b)?) }
-            if (b is .Tuple(_)) && is_intlike(a) { return tuple_repeat(mut vm, b, repeat_n(mut vm, a)?) }
-            if byteslike_id(vm, a) is .Some(_) && is_intlike(b) { return bytes_repeat(mut vm, a, repeat_n(mut vm, b)?) }
-            if byteslike_id(vm, b) is .Some(_) && is_intlike(a) { return bytes_repeat(mut vm, b, repeat_n(mut vm, a)?) }
+            if (a is .Str(_)) && is_intlike(b) { return str_repeat(mut vm, a, repeat_n(mut vm, b)?)? }
+            if (b is .Str(_)) && is_intlike(a) { return str_repeat(mut vm, b, repeat_n(mut vm, a)?)? }
+            if (a is .List(_)) && is_intlike(b) { return list_repeat(mut vm, a, repeat_n(mut vm, b)?)? }
+            if (b is .List(_)) && is_intlike(a) { return list_repeat(mut vm, b, repeat_n(mut vm, a)?)? }
+            if (a is .Tuple(_)) && is_intlike(b) { return tuple_repeat(mut vm, a, repeat_n(mut vm, b)?)? }
+            if (b is .Tuple(_)) && is_intlike(a) { return tuple_repeat(mut vm, b, repeat_n(mut vm, a)?)? }
+            if byteslike_id(vm, a) is .Some(_) && is_intlike(b) { return bytes_repeat(mut vm, a, repeat_n(mut vm, b)?)? }
+            if byteslike_id(vm, b) is .Some(_) && is_intlike(a) { return bytes_repeat(mut vm, b, repeat_n(mut vm, a)?)? }
         }
         .Mod => {
             if a is .Str(_) {
@@ -1096,8 +1096,11 @@ fn repeat_n(mut vm: Vm, v: Value) -> i64 fails { PyErr } {
     n
 }
 
-fn str_repeat(mut vm: Vm, sval: Value, n: i64) -> Value {
+fn str_repeat(mut vm: Vm, sval: Value, n: i64) -> Value fails { PyErr } {
     let s = if sval is .Str(id) { str_content(vm, id) } else { "" }
+    if n > 0 && s.len() > 0 && n.to_u64() > 20_000_000 / s.len() {
+        fail make_err(CLS_MEMORY_ERROR, "repeated sequence is too long")
+    }
     let out: str = ""
     if n > 0 {
         for _ in 0..n.to_u64() { out.push(s) }
@@ -1105,8 +1108,11 @@ fn str_repeat(mut vm: Vm, sval: Value, n: i64) -> Value {
     new_str(mut vm, out)
 }
 
-fn list_repeat(mut vm: Vm, lval: Value, n: i64) -> Value {
+fn list_repeat(mut vm: Vm, lval: Value, n: i64) -> Value fails { PyErr } {
     let items = if lval is .List(id) { vm.lists.get_cloned(id.to_u64()) ?? Vec.new() } else { Vec.new() }
+    if n > 0 && items.len() > 0 && n.to_u64() > 20_000_000 / items.len() {
+        fail make_err(CLS_MEMORY_ERROR, "repeated sequence is too long")
+    }
     let out: Vec<Value> = Vec.new()
     if n > 0 {
         for _ in 0..n.to_u64() {
@@ -1116,8 +1122,11 @@ fn list_repeat(mut vm: Vm, lval: Value, n: i64) -> Value {
     new_list(mut vm, move out)
 }
 
-fn tuple_repeat(mut vm: Vm, lval: Value, n: i64) -> Value {
+fn tuple_repeat(mut vm: Vm, lval: Value, n: i64) -> Value fails { PyErr } {
     let items = if lval is .Tuple(id) { vm.tuples.get_cloned(id.to_u64()) ?? Vec.new() } else { Vec.new() }
+    if n > 0 && items.len() > 0 && n.to_u64() > 20_000_000 / items.len() {
+        fail make_err(CLS_MEMORY_ERROR, "repeated sequence is too long")
+    }
     let out: Vec<Value> = Vec.new()
     if n > 0 {
         for _ in 0..n.to_u64() {
@@ -1127,10 +1136,13 @@ fn tuple_repeat(mut vm: Vm, lval: Value, n: i64) -> Value {
     new_tuple(mut vm, move out)
 }
 
-fn bytes_repeat(mut vm: Vm, lval: Value, n: i64) -> Value {
+fn bytes_repeat(mut vm: Vm, lval: Value, n: i64) -> Value fails { PyErr } {
     let items = match byteslike_id(vm, lval) {
         .Some(id) => vm.bytes_objs.get_cloned(id.to_u64()) ?? Vec.new(),
         .None => Vec.new(),
+    }
+    if n > 0 && items.len() > 0 && n.to_u64() > 20_000_000 / items.len() {
+        fail make_err(CLS_MEMORY_ERROR, "repeated sequence is too long")
     }
     let out: Vec<u8> = Vec.new()
     if n > 0 {

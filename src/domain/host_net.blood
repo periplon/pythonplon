@@ -14,6 +14,21 @@ fn net_arg_int(mut vm: Vm, args: [Value], idx: u64, fname: str) -> i64 fails { P
     as_int(args[idx]) ?? fail make_err(CLS_TYPE_ERROR, "${fname} expected int")
 }
 
+
+fn net_deadline_expired(mut vm: Vm) -> bool {
+    if vm.deadline_ns > 0 && std.perf.now_ns().to_i64() > vm.deadline_ns {
+        vm.limit_hit = true
+        true
+    } else {
+        false
+    }
+}
+
+fn net_deadline_wait(mut vm: Vm) needs { std.sys.Clock } fails { PyErr } {
+    if net_deadline_expired(mut vm) { fail make_err(CLS_TIMEOUT_ERROR, "execution timed out") }
+    std.sys.Clock.sleep(std.time.millis(2))
+}
+
 pub fn host_net_connect(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
@@ -21,7 +36,20 @@ pub fn host_net_connect(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec
     let port = net_arg_int(mut vm, args, 1, "net_connect")?
     let addr = std.sys.SocketAddr.parse_ip(host, port.to_u16()) catch { _ => fail make_err(CLS_VALUE_ERROR, "invalid host address") }
     if guard_denial(vm.guard_channel.clone(), "net.connect".clone(), socket_addr_text(addr), "connect".clone()) is .Some(e) { fail e }
-    let fd = std.sys.Net.connect(addr, Option.None) catch { e => fail host_io_error(e) }
+    let timeout_opt: Option<std.os.Timespec> = if vm.deadline_ns > 0 {
+        let rem = vm.deadline_ns - std.perf.now_ns().to_i64()
+        if rem <= 0 { vm.limit_hit = true; fail make_err(CLS_TIMEOUT_ERROR, "execution timed out") }
+        Option.Some(std.os.Timespec { sec: rem / 1_000_000_000, nsec: rem % 1_000_000_000 })
+    } else { Option.None }
+    let fd = std.sys.Net.connect(addr, timeout_opt) catch {
+        e => {
+            if e.kind is .TimedOut && vm.deadline_ns > 0 {
+                vm.limit_hit = true
+                fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
+            }
+            fail host_io_error(e)
+        }
+    }
     .Int(std.os.into_raw(fd).to_i64())
 }
 
@@ -47,6 +75,37 @@ pub fn host_net_accept(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<
     let raw = net_arg_int(mut vm, args, 0, "net_accept")?.to_i32()
     let lfd = std.os.from_raw(raw)
     if guard_denial(vm.guard_channel.clone(), "net.accept".clone(), "${raw}".clone(), "accept".clone()) is .Some(e) { let _ = std.os.into_raw(lfd); fail e }
+    if vm.deadline_ns > 0 {
+        std.sys.Net.set_nonblocking(lfd, true) catch { e => { let _ = std.os.into_raw(lfd); fail host_io_error(e) } }
+        loop {
+            let got: Option<i32> = try {
+                let cfd = std.sys.Net.accept_nonblocking(lfd)?
+                Option.Some(std.os.into_raw(cfd))
+            } catch {
+                e => {
+                    if e.kind is .WouldBlock { Option.None } else {
+                        let _ = std.sys.Net.set_nonblocking(lfd, false) catch { _ => () }
+                        let _ = std.os.into_raw(lfd)
+                        fail host_io_error(e)
+                    }
+                }
+            }
+            if got is .Some(v) {
+                let _ = std.sys.Net.set_nonblocking(lfd, false) catch { _ => () }
+                let cfd = std.os.from_raw(v)
+                std.sys.Net.set_nonblocking(cfd, false) catch { _ => () }
+                let _ = std.os.into_raw(lfd)
+                return .Int(std.os.into_raw(cfd).to_i64())
+            }
+            net_deadline_wait(mut vm) catch {
+                e => {
+                    let _ = std.sys.Net.set_nonblocking(lfd, false) catch { _ => () }
+                    let _ = std.os.into_raw(lfd)
+                    fail e
+                }
+            }
+        }
+    }
     let cfd = std.sys.Net.accept(lfd) catch { e => { let _ = std.os.into_raw(lfd); fail host_io_error(e) } }
     let _ = std.os.into_raw(lfd)
     .Int(std.os.into_raw(cfd).to_i64())
@@ -64,6 +123,46 @@ pub fn host_net_send(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     let n = data.len()
     let fd = std.os.from_raw(raw)
     if guard_denial(vm.guard_channel.clone(), "net.send".clone(), "${raw}".clone(), "${n} bytes".clone()) is .Some(e) { let _ = std.os.into_raw(fd); fail e }
+    if vm.deadline_ns > 0 && n > 0 {
+        std.sys.Net.set_nonblocking(fd, true) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
+        let tx = std.bytes.Bytes.new()
+        tx.push_bytes(data.clone())
+        let mut_off: u64 = 0
+        loop {
+            let sent: Option<u64> = try {
+                Option.Some(std.sys.Net.send_from(fd, tx.clone(), mut_off)?)
+            } catch {
+                e => {
+                    if e.kind is .WouldBlock { Option.None } else {
+                        let _ = std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+                        let _ = std.os.into_raw(fd)
+                        fail host_io_error(e)
+                    }
+                }
+            }
+            if sent is .Some(k) {
+                let kk = k
+                if kk == 0 {
+                    let _ = std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+                    let _ = std.os.into_raw(fd)
+                    fail make_err(CLS_OS_ERROR, "send failed")
+                }
+                mut_off += kk
+                if mut_off >= n {
+                    let _ = std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+                    let _ = std.os.into_raw(fd)
+                    return .Int(n.to_i64())
+                }
+            }
+            net_deadline_wait(mut vm) catch {
+                e => {
+                    let _ = std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+                    let _ = std.os.into_raw(fd)
+                    fail e
+                }
+            }
+        }
+    }
     std.sys.Net.send(fd, data) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
     let _ = std.os.into_raw(fd)
     .Int(n.to_i64())
@@ -76,6 +175,36 @@ pub fn host_net_recv(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     let want = net_arg_int(mut vm, args, 1, "net_recv")?.to_u64()
     let fd = std.os.from_raw(raw)
     if guard_denial(vm.guard_channel.clone(), "net.recv".clone(), "${raw}".clone(), "${want} bytes".clone()) is .Some(e) { let _ = std.os.into_raw(fd); fail e }
+    if vm.deadline_ns > 0 && want > 0 {
+        std.sys.Net.set_nonblocking(fd, true) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
+        loop {
+            let buf = std.bytes.Bytes.with_capacity(want)
+            let got_opt: Option<u64> = try {
+                Option.Some(std.sys.Net.recv_upto(fd, mut buf, want)?)
+            } catch {
+                e => {
+                    if e.kind is .WouldBlock { Option.None } else {
+                        let _ = std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+                        let _ = std.os.into_raw(fd)
+                        fail host_io_error(e)
+                    }
+                }
+            }
+            if got_opt is .Some(_) {
+                let _ = std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+                let _ = std.os.into_raw(fd)
+                let data = std.bytes.Bytes.into_vec(move buf)
+                return new_bytes(mut vm, move data)
+            }
+            net_deadline_wait(mut vm) catch {
+                e => {
+                    let _ = std.sys.Net.set_nonblocking(fd, false) catch { _ => () }
+                    let _ = std.os.into_raw(fd)
+                    fail e
+                }
+            }
+        }
+    }
     let buf = std.bytes.Bytes.with_capacity(want)
     let got = std.sys.Net.recv_upto(fd, mut buf, want) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
     let _ = std.os.into_raw(fd)

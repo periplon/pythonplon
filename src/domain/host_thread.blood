@@ -46,6 +46,8 @@ pub fn host_thread_start(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
     let pair_vals: Vec<Value> = [args[0], call_tuple]
     let pair = new_tuple(mut vm, move pair_vals)
     let tid = match pair { .Tuple(id) => id.to_u64(), _ => 0 }
+    let active_threads = std.sync.Shared.with_mutex(vm.thread_registry, |l| l.len())
+    if active_threads >= 64 { fail make_err(CLS_PERMISSION_ERROR, "thread limit reached (64)") }
     let holder_h = std.sync.Shared.share(vm.thread_holder)
     let job = HostThreadJob { holder: holder_h, prog: prog.clone(), task_id: tid }
     let res = std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, python_thread_entry)
@@ -73,6 +75,7 @@ pub fn host_thread_yield(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
     let ns: i64 = if args.len() > 0 { as_int(args[0]) ?? 0 } else { 0 }
     let deadline = vm.deadline_ns
     let max_steps = vm.max_steps
+    let base_steps = vm.steps
     let ph = vm_placeholder(vm)
     let real = std.mem.replace(mut vm, move ph)
     std.sync.Shared.with_mutex(vm.thread_holder, |mut opt| {
@@ -81,6 +84,7 @@ pub fn host_thread_yield(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
     })
     let start = std.perf.now_ns()
     let mut_timed_out = false
+    let mut_budget_exceeded = false
     if ns > 0 {
         let want = ns.to_u64()
         let limit = if want > std.u64.MAX - start { std.u64.MAX } else { start + want }
@@ -90,7 +94,15 @@ pub fn host_thread_yield(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
             if mut_cur >= limit { going = false } else if deadline > 0 && mut_cur.to_i64() > deadline {
                 mut_timed_out = true
                 going = false
-            } else {
+            } else if max_steps > 0 {
+                let so_far = mut_cur.wrapping_sub(start) / 100_000
+                let used = if so_far > std.u64.MAX - base_steps { std.u64.MAX } else { base_steps + so_far }
+                if used > max_steps {
+                    mut_budget_exceeded = true
+                    going = false
+                }
+            }
+            if going {
                 let rem = limit - mut_cur
                 let slice = if rem > 5_000_000 { 5_000_000 } else { rem }
                 std.sys.Clock.sleep(std.time.nanos(slice))
@@ -102,15 +114,17 @@ pub fn host_thread_yield(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
     let old_ph = std.mem.replace(mut vm, move back)
     vm_dispose_placeholder(move old_ph)
     if mut_timed_out || (deadline > 0 && std.perf.now_ns().to_i64() > deadline) {
+        vm.limit_hit = true
         fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
     }
     if ns > 0 {
         let steps = std.perf.now_ns().wrapping_sub(start) / 100_000
         if steps > 0 {
             if steps > std.u64.MAX - vm.steps { vm.steps = std.u64.MAX } else { vm.steps += steps }
-            if max_steps > 0 && vm.steps > max_steps {
-                fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
-            }
+        }
+        if mut_budget_exceeded || (max_steps > 0 && vm.steps > max_steps) {
+            vm.limit_hit = true
+            fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
         }
     }
     Value.None

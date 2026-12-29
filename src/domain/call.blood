@@ -244,9 +244,6 @@ fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Val
     let prev_env = vm.cur_env
     let prev_func = vm.cur_func
     let prev_owner = vm.cur_owner
-    vm.cur_env = env
-    vm.cur_func = fid
-    vm.cur_owner = vm.funcs[fid.to_u64()].owner_class
     let bound: Vec<bool> = Vec.filled(params.len(), false)
     let pos_indices: Vec<u64> = Vec.new()
     let mut_varargs_idx: i64 = -1
@@ -330,6 +327,9 @@ fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Val
             }
         }
     }
+    vm.cur_env = env
+    vm.cur_func = fid
+    vm.cur_owner = vm.funcs[fid.to_u64()].owner_class
     if vm.funcs[fid.to_u64()].is_gen {
         let code_id = ensure_func_code(prog, mut vm, fid)?
         let gid = vm.gens.len().to_u32()
