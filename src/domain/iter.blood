@@ -436,9 +436,17 @@ pub fn collect_iter(prog: Program, mut vm: Vm, v: Value) -> Vec<Value> needs {st
     let out: Vec<Value> = Vec.new()
     let it = py_iter(prog, mut vm, v)?
     let going = true
+    let seen: u64 = 0
     while going {
         match py_next(prog, mut vm, it)? {
-            .Some(x) => out.push(x)
+            .Some(x) => {
+                if out.len() >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "collection limit exceeded") }
+                if vm.max_steps != 0 || vm.deadline_ns != 0 {
+                    if (seen & 1023) == 0 { vm_tick(mut vm)? }
+                }
+                seen += 1
+                out.push(x)
+            }
             .None => going = false
         }
     }

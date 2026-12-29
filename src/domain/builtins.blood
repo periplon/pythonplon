@@ -539,7 +539,12 @@ fn builtin_sum(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
     if start is .Str(_) { fail make_err(CLS_TYPE_ERROR, "sum() can't sum strings [use ''.join(seq) instead]") }
     let items = collect_iter(prog, mut vm, args[0])?
     let acc = start
+    let seen: u64 = 0
     for x in items {
+        if vm.max_steps != 0 || vm.deadline_ns != 0 {
+            if (seen & 1023) == 0 { vm_tick(mut vm)? }
+        }
+        seen += 1
         acc = bin_op(prog, mut vm, .Add, acc, x)?
     }
     let _ = kwargs
@@ -727,9 +732,14 @@ fn builtin_any_all(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     need_count(if is_any { "any" } else { "all" }, args, 1, 1)?
     let it = py_iter(prog, mut vm, args[0])?
     let going = true
+    let seen: u64 = 0
     while going {
         match py_next(prog, mut vm, it)? {
             .Some(x) => {
+                if vm.max_steps != 0 || vm.deadline_ns != 0 {
+                    if (seen & 1023) == 0 { vm_tick(mut vm)? }
+                }
+                seen += 1
                 let t = truthy(prog, mut vm, x)?
                 if is_any && t { return .Bool(true) }
                 if !is_any && !t { return .Bool(false) }
