@@ -6,16 +6,19 @@ All evidence is reproducible from the repository root.
 
 ```sh
 blood test
-# ok listed=0 picked=55 executed=55 passed=55 failed=0 skipped=0 refused=0
+# ok listed=0 picked=70 executed=70 passed=70 failed=0 skipped=0 refused=0
 ```
 Covers lexer (15 tests), parser (17 tests), embedding/application API (including generator and
-contextlib programs), the embedding demo, and later language/async/complex/host-FS tests (55
-total). `blood check` passes; `blood lint` reports **0 errors, 0 warnings** (115 stylistic advice
-items, mostly `unmarked_copy` on plain data structs and `bool_param_flag` on internal helpers).
+contextlib programs), the embedding demo, later language/async/complex/host-FS tests, and 13 REPL
+tests (input-completeness policy, persistent session, expression display, errors, SystemExit,
+imports/eval-string sync, metadata/prompts, and CLI `Stdio.Capture` tests) — 70 total. `blood
+check` passes; `blood lint` reports **0 errors**; pre-existing warnings in recent HostGuard/host
+bridge files remain repo-wide, while the REPL files add none. The 115+ stylistic advice items are
+mostly `unmarked_copy` on plain data structs and `bool_param_flag` on internal helpers.
 
 ## 2. Differential conformance against CPython 3.9.6
 
-Corpus: 39 self-contained deterministic Python programs (~2571 `check(...)` assertions) under
+Corpus: 39 self-contained deterministic Python programs (~2575 `check(...)` assertions) under
 `tests/conformance/`, grouped in tiers:
 
 | Tier | Files | Content |
@@ -31,7 +34,7 @@ Latest measured result:
 
 ```
 $ python3 tests/tools/oracle.py --bin ./pythonplon
-SUMMARY mode=binary runner=.../pythonplon files_passed=39 files_failed=0 files_total=39 checks~2571
+SUMMARY mode=binary runner=.../pythonplon files_passed=39 files_failed=0 files_total=39 checks~2575
 ```
 
 - **All 15 t1 files pass**, **all 12 t2 files pass**, **all 12 t3 files pass**
@@ -40,7 +43,7 @@ SUMMARY mode=binary runner=.../pythonplon files_passed=39 files_failed=0 files_t
   `t3_async_await`, `t3_stdlib_and_language_gaps`, `t3_stdlib_os_io_re`).
 - Generators and `contextlib` were implemented after the initial 33/35 milestone; see section 7.
 
-Honest scope statement: this 39-file corpus (~2571 checks) is our standard-conformance gate and it
+Honest scope statement: this 39-file corpus (~2575 checks) is our standard-conformance gate and it
 fully passes. CPython's own `Lib/test` suite (thousands of files relying on C extensions, ctypes,
 the full stdlib, GC internals, complex numbers, async, etc.) cannot yet run; "all standard CPython
 tests pass" is therefore **not** claimed. The gap list is in the README and
@@ -642,3 +645,69 @@ Verification after this round: differential conformance **39 / 39** files (~2571
 `t3_stdlib_os_io_re.py` expanded from 92 to 118 checks for CSV/StringIO/regex/% edges), Blood tests
 **55 / 55**, CPython subset **15 / 15 files, 88 tests**, `blood check`/`blood build` pass, and
 workload outputs match CPython byte-for-byte.
+
+## 13. Interactive REPL (Python 3.9.6-style persistent session)
+
+Added `./pythonplon` interactive REPL with a persistent `Program` + `Vm` session:
+
+- **CLI modes** (`src/adapters/cli.blood`): no args starts the REPL when stdin is a TTY and reads
+  stdin as a `<stdin>` script when piped; `-i`/`--interactive` forces the REPL (including after a
+  script or `-c`, preserving globals), `-q` suppresses the banner, `-` reads stdin as a script;
+  `--max-steps`/`--timeout-ms` apply per interactive entry. Banner/prompts go to stderr; results
+  and program output go to stdout, matching CPython stream separation.
+- **Session** (`src/application/repl.blood`): `repl_open` registers all embedded shims before
+  `vm_init` (so host-bridge builtins exist), sets `__name__`, optional `__file__`, `sys.argv`,
+  `sys.ps1`/`sys.ps2`, limits, and the live `Program`/`Vm`; `repl_parse` dry-runs syntax on a
+  fresh program, aligns `Program` symbol/string/byte tables with the VM, parses incrementally into
+  the persistent arena, and mirrors new tables back; `repl_exec_block` syncs after module loading,
+  resets transient state and per-entry limits, executes in env 0 with `Vm.repl_echo` enabled when
+  displaying, drains output, and catches `PyErr` for recovery/SystemExit; `repl_close` disposes
+  the VM. `exec_program_block` + `Vm.repl_echo` display every top-level expression statement in
+  env 0 (suppressing `None`) and update `builtins._` (and a materialized `builtins` module).
+- **Input policy** (`src/domain/repl_input.blood`, `src/adapters/repl.blood`): compound statements
+  (`def`, `class`, `if`/`elif`/`else`, `for`, `while`, `try`/`except`/`else`/`finally`, `with`,
+  `async`, decorators) wait for an empty line (`\n`/`\r\n`; a spaces-only line does not
+  terminate) and reject an unindented second statement before that line, matching CPython 3.9.6
+  interactive single mode; open brackets, unterminated triple-quoted strings, and trailing
+  backslash continuations keep `... ` prompting; blank lines inside brackets/triple strings and
+  comment lines inside compound blocks do not terminate; invalid input fails immediately. Line
+  reading uses `Stdio.read_in` with a pending byte buffer and UTF-8-lossy decoding; EOF flushes
+  pending input, reports an error if incomplete and returns to the prompt, then exits 0 on the
+  next EOF.
+- **Modules/dynamic sync**: `load_module_tree_for_block` runs the stdlib BFS for each entry’s
+  static imports; `vm_align_program`/`vm_sync_program` are shared with `runtime_eval` and also fix
+  repeated `eval()` string/bytes pool IDs (`t3_stdlib_and_language_gaps.py` checks expanded from
+  76 to 80).
+- **Interactive conveniences**: `exit()`/`quit()` (optional positional or `code=` keyword,
+  rejecting extra arguments), `sys.exit(n)` (at most one positional, no keywords), SystemExit
+  messages/codes including large-int status 255, caught SystemExit, `help()`, `copyright`,
+  `credits`, `license`, custom `sys.ps1`/`sys.ps2`; `__file__` is omitted for bare REPL/`-c`, and
+  exists during `-i script.py` then is removed before the interactive loop. CLI module roots now
+  include `.` for relative scripts and `-c`, fixing cwd imports. `sys_prompt` reads module attrs
+  without cloning; `load_module_tree_for_block` only seeds the entry's imports (startup still
+  scans all known modules once).
+
+Verification:
+
+```sh
+python3 tests/tools/repl_conformance.py --bin ./pythonplon
+# SUMMARY passed=20 failed=0 total=20
+python3 tests/tools/repl_pty.py --bin ./pythonplon --visual-out docs/repl --png docs/repl/repl-session.png
+# PASS full_pty_visual session
+# PASS stream_tty_prompt_split
+# PASS eof_pty_exit
+```
+
+The PTY harness drives a real 100×30 PTY (waiting for each prompt and asserting the exact
+normalized transcript), verifies stdout/stderr split with a TTY stdin, checks Ctrl-D EOF exit 0,
+and captures `docs/repl/repl-session.{raw,txt,html,png}`. The raw PTY bytes carry no ANSI styles;
+the screenshot is a syntax-coloured rendering of the captured transcript. The visual session
+shows persistence, multiline `def`, expression display, `_`, custom `sys.ps1`, traceback
+recovery, and SystemExit. The pipe conformance suite now covers 34 scenarios including `-i` after
+script/`-c`, cwd imports, script-level `__file__` removal, exit keywords/arity, whitespace-only
+blank lines, dedent errors, and the original 20 core cases. Final gates: Blood tests **70 / 70**, oracle **39 / 39 files (~2575
+checks)**, CPython subset **15 / 15 files, 88 tests**, REPL conformance **34 / 34**, real-PTY
+checks **3 / 3**, `blood check`/`blood build` clean. Known limitations are documented in
+`docs/REPL.md` (no readline history/tab completion, `input()`/`sys.stdin.readline()` stub,
+no evaluation-time Ctrl-C hook, per-entry buffered output, single-frame tracebacks, stale
+Program snapshots for functions created by dynamic `exec()`/`eval()`).

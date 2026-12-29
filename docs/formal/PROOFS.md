@@ -592,5 +592,53 @@ remains future work.
   (f) **Evidence**: conformance was expanded with CSV writer types/escaping/dialects, unquoted and
   CRLF/blank-line reading, `QUOTE_NONNUMERIC`, StringIO branch writes/seek/closed error, regex fast
   groups/defaults/bytes fallback, and percent fast/fallback checks; final gates are 39/39 oracle
-  files (~2571 checks), 15/15 CPython files (88 tests), 55/55 Blood tests, and byte-identical
+  files (~2575 checks), 15/15 CPython files (88 tests), 70/70 Blood tests, and byte-identical
   realistic workload outputs.
+
+## Addendum: persistent interactive REPL (I26)
+
+- **I26 — Persistent REPL session invariants.**
+  (a) **Arena alignment**: before `repl_parse` appends AST via `parse_into`, `vm_align_program`
+  pads `Program.symbols`, `str_pool`, and `bytes_pool` to the lengths of `Vm.symbols`,
+  `Vm.const_strings`, and `Vm.const_bytes`, copying symbol names and string/bytes contents from
+  the VM so parser-assigned ids cannot collide with dynamic `eval`/`exec` or runtime-created
+  symbols/constants. Syntax is first dry-run with `parse_source` on a fresh program; a syntax
+  error returns without mutating the live arena. After `parse_into` (and after module loading or a
+  failed second parse), `vm_sync_program` appends new VM symbols and allocates new constant
+  strings/bytes in lockstep so AST symbol/constant ids equal VM table indices. The same helpers
+  back `eval_or_exec`, fixing repeated dynamic string/bytes constants.
+  (b) **State persistence and lifetimes**: one `Program` and one `Vm` live across entries;
+  functions/classes keep AST ids in the append-only arena and globals in `Vm.envs[0]`;
+  `repl_close` calls `vm_dispose` exactly once; the adapter loop wraps its body so an I/O failure
+  still disposes the session before propagating.
+  (c) **Expression display**: `Vm.repl_echo` is enabled only around `repl_exec_block`; `exec_stmt`
+  displays `.Expr` results only when `repl_echo && env == 0`, skipping `None`; top-level
+  expressions inside `if`/`for` stay in env 0 and display (CPython single mode), while function,
+  class, comprehension, and dynamic `eval`/`exec` environments have `env != 0` and do not display.
+  `exec_program_block` maps non-`Normal` flows to the same `SyntaxError`s as `exec_program`; `_` is
+  stored in `builtin_vars` and any materialized `builtins` module, and display `repr` failures
+  propagate to the entry error boundary.
+  (d) **Error/exit recovery**: each entry resets `cur_env`, transient depths, `exc_stack`,
+  per-entry step budget, and captures `PyErr`; only `SystemExit` (when `stop_on_exit` is true)
+  sets `stop` and extracts the exit code/message; `-i` after a script or `-c` runs the initial
+  block with `stop_on_exit=false`, prints its traceback, and continues into the REPL, matching
+  CPython. Output/error buffers are drained and cleared per entry; `TimeoutError` from
+  `--max-steps`/`--timeout-ms` returns to the prompt with a fresh budget.
+  (e) **Input completeness**: `repl_input_status` is pure and uses a dry-run parse to classify
+  empty/comment input, incomplete inputs (open brackets/triple-quoted strings/expected indented
+  block/trailing backslash), complete inputs, and invalid syntax. The adapter state machine waits
+  for an empty line (`\n`/`\r\n`) for compound statements, rejects unindented non-clause
+  statements before that empty line with a `SyntaxError` (CPython interactive single-mode rule),
+  preserves blank lines inside lexically open constructs, ignores top-level blank/comment lines,
+  flushes pending input at EOF (returning to the primary prompt for the next EOF), and never
+  mutates the live `Program` until the final complete parse. `exit()`/`quit()` accept one
+  positional or `code=` keyword and reject extras; `sys.exit` rejects keywords and extra args;
+  oversized integer exit codes map to 255 without a message; `__file__` is removed from env 0
+  after `-i script.py` before the interactive loop; module roots include `.` for relative script
+  and `-c` invocations.
+  (f) **Modules/effects**: all shims are registered before `vm_init` so `has_modules` registers
+  host bridge builtins; static imports in each entry run `load_module_tree_for_block` before
+  execution; `HostGuard` remains in every app/domain execution signature; `sys.ps1`/`sys.ps2` are
+  read from the live `sys` module each prompt; `-i`/`-q`/`-`/no-arg tty vs pipe routing is in the
+  CLI adapter only. Verified by 13 Blood tests, 24 differential REPL scenarios, 3 real-PTY checks,
+  the `docs/repl/` visual capture, and the full oracle/CPython gates.

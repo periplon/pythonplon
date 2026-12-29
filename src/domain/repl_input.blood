@@ -1,0 +1,121 @@
+/// Pure input-completeness policy for the interactive REPL.
+namespace pythonplon.domain
+
+@derive(Copy, std.Eq)
+pub enum ReplInputStatus {
+    Empty
+    Incomplete
+    Complete
+    Invalid
+}
+
+fn is_hspace(b: u8) -> bool {
+    b == 32 || b == 9 || b == 11 || b == 12 || b == 13
+}
+
+pub fn repl_is_blank(source: str) -> bool {
+    let n = source.len()
+    let mut_i: u64 = 0
+    while mut_i < n {
+        let b = source.byte(mut_i)
+        if b == 10 || is_hspace(b) {
+            mut_i += 1
+        } else if b == 35 {
+            while mut_i < n && source.byte(mut_i) != 10 { mut_i += 1 }
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+pub fn repl_trailing_backslash(source: str) -> bool {
+    let n = source.len()
+    if n == 0 { return false }
+    let mut_e = n
+    if mut_e > 0 && source.byte(mut_e - 1) == 10 { mut_e -= 1 }
+    if mut_e > 0 && source.byte(mut_e - 1) == 13 { mut_e -= 1 }
+    if mut_e == 0 || source.byte(mut_e - 1) != 92 { return false }
+    let mut_ls = mut_e
+    while mut_ls > 0 && source.byte(mut_ls - 1) != 10 { mut_ls -= 1 }
+    while mut_ls < mut_e && is_hspace(source.byte(mut_ls)) { mut_ls += 1 }
+    if mut_ls < mut_e && source.byte(mut_ls) == 35 { return false }
+    true
+}
+
+pub fn repl_starts_compound(source: str) -> bool {
+    let n = source.len()
+    let mut_i: u64 = 0
+    while mut_i < n {
+        let b = source.byte(mut_i)
+        if b == 10 || is_hspace(b) {
+            mut_i += 1
+        } else if b == 35 {
+            while mut_i < n && source.byte(mut_i) != 10 { mut_i += 1 }
+        } else {
+            break
+        }
+    }
+    if mut_i >= n { return false }
+    if source.byte(mut_i) == 64 { return true }
+    let start = mut_i
+    while mut_i < n {
+        let b = source.byte(mut_i)
+        let is_id = (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95 || (b >= 48 && b <= 57)
+        if is_id { mut_i += 1 } else { break }
+    }
+    if mut_i == start { return false }
+    let word: str = source[start..mut_i].clone()
+    word == "if" || word == "for" || word == "while" || word == "def" || word == "class" || word == "try" || word == "with" || word == "async"
+}
+
+fn is_incomplete_message(msg: str) -> bool {
+    msg == "unexpected EOF while parsing" || msg == "unterminated triple-quoted string literal" || msg == "expected an indented block"
+}
+
+fn parse_status(source: str) -> ReplInputStatus {
+    let mut_incomplete = false
+    let mut_invalid = false
+    let _ok: bool = try {
+        let _ = parse_source(source.clone(), "<stdin>")?
+        true
+    } catch {
+        e => {
+            if is_incomplete_message(e.msg) { mut_incomplete = true } else { mut_invalid = true }
+            false
+        }
+    }
+    if mut_incomplete { return ReplInputStatus.Incomplete }
+    if mut_invalid { return ReplInputStatus.Invalid }
+    ReplInputStatus.Complete
+}
+
+pub fn repl_input_status(source: str) -> ReplInputStatus {
+    if repl_is_blank(source) { return ReplInputStatus.Empty }
+    if repl_trailing_backslash(source) { return ReplInputStatus.Incomplete }
+    parse_status(source)
+}
+
+pub fn repl_lexically_open(source: str) -> bool {
+    if repl_trailing_backslash(source) { return true }
+    let mut_open = false
+    let _ok: bool = try {
+        let _ = parse_source(source.clone(), "<stdin>")?
+        true
+    } catch {
+        e => {
+            if e.msg == "unexpected EOF while parsing" || e.msg == "unterminated triple-quoted string literal" {
+                mut_open = true
+            }
+            false
+        }
+    }
+    mut_open
+}
+pub fn repl_line_blank(line: str) -> bool {
+    let n = line.len()
+    if n == 0 { return true }
+    if n == 1 { return line.byte(0) == 10 }
+    if n == 2 { return line.byte(0) == 13 && line.byte(1) == 10 }
+    false
+}

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>pythonplon interactive REPL</title>
+<style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #010409; padding: 24px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.terminal { background: #0d1117; border: 1px solid #30363d; border-radius: 12px; overflow: hidden; box-shadow: 0 18px 50px rgba(0,0,0,.45); margin: 0 auto; max-width: 1000px; }
+.bar { background: #161b22; border-bottom: 1px solid #30363d; padding: 10px 14px; display: flex; align-items: center; gap: 8px; color: #8b949e; font-size: 12px; }
+.dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.red { background:#ff5f56; } .yellow { background:#ffbd2e; } .green { background:#27c93f; }
+.bar .title { margin-left: 8px; }
+pre { margin: 0; padding: 18px 20px 22px; color: #e6edf3; font-family: inherit; font-size: 14px; line-height: 1.55; white-space: pre-wrap; }
+.line { min-height: 1.55em; }
+.prompt { color: #7ee787; font-weight: 600; }
+.input { color: #e6edf3; }
+.out { color: #79c0ff; }
+.err { color: #ff7b72; }
+</style></head>
+<body><div class="terminal">
+  <div class="bar"><span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span><span class="title">pythonplon — interactive REPL</span></div>
+  <pre><div class="line out">Python 3.9.6 (pythonplon)</div>
+<div class="line out">Type &quot;help&quot;, &quot;copyright&quot;, &quot;credits&quot; or &quot;license&quot; for more information.</div>
+<div class="line"><span class="prompt">&gt;&gt;&gt; </span><span class="input">1 + 2</span></div>
+<div class="line out">3</div>
+<div class="line"><span class="prompt">&gt;&gt;&gt; </span><span class="input">x = 10</span></div>
+<div class="line"><span class="prompt">&gt;&gt;&gt; </span><span class="input">x * 3</span></div>
+<div class="line out">30</div>
+<div class="line"><span class="prompt">&gt;&gt;&gt; </span><span class="input">def square(n):</span></div>
+<div class="line"><span class="prompt">... </span><span class="input">    return n * n</span></div>
+<div class="line"><span class="prompt">... </span><span class="input"></span></div>
+<div class="line"><span class="prompt">&gt;&gt;&gt; </span><span class="input">square(12)</span></div>
+<div class="line out">144</div>
+<div class="line"><span class="prompt">&gt;&gt;&gt; </span><span class="input">_ + 1</span></div>
+<div class="line out">145</div>
+<div class="line"><span class="prompt">&gt;&gt;&gt; </span><span class="input">import sys; sys.ps1 = &#x27;py&gt; &#x27;</span></div>
+<div class="line"><span class="prompt">py&gt; </span><span class="input">1 / 0</span></div>
+<div class="line err">Traceback (most recent call last):</div>
+<div class="line out">  File &quot;&lt;stdin&gt;&quot;, line 1, in &lt;module&gt;</div>
+<div class="line err">ZeroDivisionError: division by zero</div>
+<div class="line"><span class="prompt">py&gt; </span><span class="input">print(&#x27;still alive&#x27;, 6 * 7)</span></div>
+<div class="line out">still alive 42</div>
+<div class="line"><span class="prompt">py&gt; </span><span class="input">exit()</span></div>
+<div class="line">&nbsp;</div></pre>
+</div></body></html>

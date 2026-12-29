@@ -82,10 +82,7 @@ fn enqueue_block_imports(mut prog: pythonplon.domain.Program, block: pythonplon.
     }
 }
 
-pub fn load_module_tree(mut prog: pythonplon.domain.Program, roots: Vec<str>) needs { std.sys.Fs, pythonplon.ports.HostGuard } {
-    let queue: Vec<str> = Vec.new()
-    let queued: Map<str, bool> = Map.new()
-    enqueue_block_imports(mut prog, prog.body, "", mut queue, mut queued, 0)
+fn enqueue_known_imports(mut prog: pythonplon.domain.Program, mut queue: Vec<str>, mut queued: Map<str, bool>) {
     let n_known = prog.mod_infos.len()
     for mi in 0..n_known {
         let mname = prog.mod_infos[mi].name.clone()
@@ -93,6 +90,9 @@ pub fn load_module_tree(mut prog: pythonplon.domain.Program, roots: Vec<str>) ne
         let mpkg = if prog.mod_infos[mi].is_pkg { mname } else { pythonplon.domain.parent_name(prog.mod_infos[mi].name.clone()) }
         enqueue_block_imports(mut prog, mbody, mpkg, mut queue, mut queued, 1)
     }
+}
+
+fn drain_module_queue(mut prog: pythonplon.domain.Program, mut queue: Vec<str>, mut queued: Map<str, bool>, roots: Vec<str>) needs { std.sys.Fs, pythonplon.ports.HostGuard } {
     let qi: u64 = 0
     while qi < queue.len() {
         let name = queue[qi].clone()
@@ -152,4 +152,19 @@ pub fn load_module_tree(mut prog: pythonplon.domain.Program, roots: Vec<str>) ne
             }
         }
     }
+}
+
+pub fn load_module_tree(mut prog: pythonplon.domain.Program, roots: Vec<str>) needs { std.sys.Fs, pythonplon.ports.HostGuard } {
+    let queue: Vec<str> = Vec.new()
+    let queued: Map<str, bool> = Map.new()
+    enqueue_block_imports(mut prog, prog.body, "", mut queue, mut queued, 0)
+    enqueue_known_imports(mut prog, mut queue, mut queued)
+    drain_module_queue(mut prog, mut queue, mut queued, roots)
+}
+
+pub fn load_module_tree_for_block(mut prog: pythonplon.domain.Program, block: pythonplon.domain.Block, roots: Vec<str>) needs { std.sys.Fs, pythonplon.ports.HostGuard } {
+    let queue: Vec<str> = Vec.new()
+    let queued: Map<str, bool> = Map.new()
+    enqueue_block_imports(mut prog, block, "", mut queue, mut queued, 0)
+    drain_module_queue(mut prog, mut queue, mut queued, roots)
 }

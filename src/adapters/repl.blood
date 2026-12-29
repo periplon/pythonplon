@@ -1,0 +1,199 @@
+/// Interactive stdin/stdout loop for the pythonplon REPL.
+namespace pythonplon.adapters
+
+struct LineReader {
+    pending: std.bytes.Bytes
+    eof: bool
+}
+
+
+fn repl_ident_byte(b: u8) -> bool {
+    (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+fn line_starts_clause(line: str) -> bool {
+    let clauses: Vec<str> = ["elif", "else", "except", "finally"]
+    for w in clauses {
+        if line.starts_with(w) {
+            let n = w.len()
+            if line.len() == n || !repl_ident_byte(line.byte(n)) { return true }
+        }
+    }
+    false
+}
+
+fn count_newlines(s: str) -> u32 {
+    let mut_n: u32 = 0
+    let mut_i: u64 = 0
+    while mut_i < s.len() {
+        if s.byte(mut_i) == 10 { mut_n += 1 }
+        mut_i += 1
+    }
+    mut_n
+}
+
+fn next_line(mut r: LineReader) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let going = true
+    while going {
+        let n = r.pending.len()
+        let mut_i: u64 = 0
+        let mut_found: i64 = -1
+        while mut_i < n {
+            if r.pending.byte(mut_i) == 10 {
+                mut_found = mut_i.to_i64()
+                mut_i = n
+            } else {
+                mut_i += 1
+            }
+        }
+        if mut_found >= 0 {
+            let fi = mut_found.to_u64()
+            let line_v: Vec<u8> = Vec.with_capacity(fi + 1)
+            let mut_j: u64 = 0
+            while mut_j <= fi {
+                line_v.push(r.pending.byte(mut_j))
+                mut_j += 1
+            }
+            std.bytes.Bytes.consume(mut r.pending, fi + 1)
+            return .Some(std.text.from_utf8_lossy(line_v))
+        }
+        if r.eof {
+            if n == 0 { return .None }
+            let rest: Vec<u8> = Vec.with_capacity(n)
+            let mut_k: u64 = 0
+            while mut_k < n {
+                rest.push(r.pending.byte(mut_k))
+                mut_k += 1
+            }
+            r.pending.clear()
+            return .Some(std.text.from_utf8_lossy(rest))
+        }
+        let chunk = std.bytes.Bytes.with_capacity(4096)
+        let got = std.sys.Stdio.read_in(mut chunk)?
+        if got == 0 {
+            r.eof = true
+        } else {
+            r.pending.push_bytes(chunk.view_of())
+        }
+    }
+    .None
+}
+
+fn submit_snippet(mut session: pythonplon.app.ReplSession, source: str, roots: Vec<str>) -> pythonplon.app.ReplResult needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+    let pres = pythonplon.app.repl_parse(mut session, source)
+    if !pres.ok {
+        return pythonplon.app.ReplResult { stdout: "", stderr: pres.stderr, exit_code: 0, stop: false }
+    }
+    if pythonplon.domain.has_any_import(session.prog, pres.block) {
+        pythonplon.adapters.load_module_tree_for_block(mut session.prog, pres.block, roots)
+    }
+    pythonplon.app.repl_exec_block(mut session, pres.block, true)
+}
+
+fn repl_loop_inner(mut session: pythonplon.app.ReplSession, roots: Vec<str>, show_ui: bool, quiet: bool) -> u8 needs {std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { std.sys.IoError } {
+    if show_ui && !quiet {
+        std.sys.Stdio.write_err_bytes("Python 3.9.6 (pythonplon)\nType \"help\", \"copyright\", \"credits\" or \"license\" for more information.\n")?
+    }
+    let reader = LineReader { pending: std.bytes.Bytes.new(), eof: false }
+    let pending: str = ""
+    let in_compound = false
+    let continuation = false
+    let running = true
+    let exit_code: u8 = 0
+    while running {
+        if show_ui {
+            let p = pythonplon.domain.sys_prompt(session.vm, !continuation, if continuation { "... " } else { ">>> " })
+            std.sys.Stdio.write_err_bytes(p)?
+        }
+        let line_opt = next_line(mut reader)?
+        if line_opt is .None {
+            if pending.len() > 0 {
+                if show_ui { std.sys.Stdio.write_err_bytes("\n")? }
+                let res = submit_snippet(mut session, pending.clone(), roots)
+                pending = ""
+                in_compound = false
+                continuation = false
+                if res.stdout.len() > 0 { std.sys.Stdio.write_out(res.stdout)? }
+                if res.stderr.len() > 0 { std.sys.Stdio.write_err_bytes(res.stderr)? }
+                if res.stop {
+                    exit_code = res.exit_code
+                    running = false
+                }
+            } else {
+                if show_ui { std.sys.Stdio.write_err_bytes("\n")? }
+                running = false
+            }
+        } else {
+            let line = line_opt ?? ""
+            if in_compound {
+                if pythonplon.domain.repl_line_blank(line) && !pythonplon.domain.repl_lexically_open(pending) {
+                    let res = submit_snippet(mut session, pending.clone(), roots)
+                    pending = ""
+                    in_compound = false
+                    continuation = false
+                    if res.stdout.len() > 0 { std.sys.Stdio.write_out(res.stdout)? }
+                    if res.stderr.len() > 0 { std.sys.Stdio.write_err_bytes(res.stderr)? }
+                    if res.stop { exit_code = res.exit_code; running = false }
+                } else {
+                    let mut_reject = false
+                    if !pythonplon.domain.repl_lexically_open(pending) && line.len() > 0 {
+                        let b0 = line.byte(0)
+                        if b0 != 32 && b0 != 9 && b0 != 35 && b0 != 10 && b0 != 13 && !line_starts_clause(line) {
+                            mut_reject = true
+                        }
+                    }
+                    if mut_reject {
+                        let full = pending.clone()
+                        full.push(line.clone())
+                        let ln = count_newlines(pending) + 1
+                        let err = pythonplon.app.repl_syntax_error_text(full, ln, "invalid syntax")
+                        std.sys.Stdio.write_err_bytes(err)?
+                        pending = ""
+                        in_compound = false
+                        continuation = false
+                    } else {
+                        pending.push(line)
+                        continuation = true
+                    }
+                }
+            } else if pending.len() == 0 && pythonplon.domain.repl_is_blank(line) {
+                continuation = false
+            } else {
+                pending.push(line)
+                let status = pythonplon.domain.repl_input_status(pending)
+                if pythonplon.domain.repl_starts_compound(pending) {
+                    in_compound = true
+                    continuation = true
+                } else if status is .Incomplete {
+                    continuation = true
+                } else if status is .Empty {
+                    pending = ""
+                    continuation = false
+                } else {
+                    let res = submit_snippet(mut session, pending.clone(), roots)
+                    pending = ""
+                    continuation = false
+                    if res.stdout.len() > 0 { std.sys.Stdio.write_out(res.stdout)? }
+                    if res.stderr.len() > 0 { std.sys.Stdio.write_err_bytes(res.stderr)? }
+                    if res.stop { exit_code = res.exit_code; running = false }
+                }
+            }
+        }
+    }
+    exit_code
+}
+
+pub fn repl_loop(move session: pythonplon.app.ReplSession, roots: Vec<str>, show_ui: bool, quiet: bool) -> u8 needs {std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { std.sys.IoError } {
+    let mut_err: Option<std.sys.IoError> = .None
+    let res: Option<u8> = try {
+        .Some(repl_loop_inner(mut session, roots, show_ui, quiet)?)
+    } catch {
+        e => {
+            mut_err = .Some(e)
+            .None
+        }
+    }
+    pythonplon.app.repl_close(move session)
+    if mut_err is .Some(err) { fail err }
+    res ?? 0
+}

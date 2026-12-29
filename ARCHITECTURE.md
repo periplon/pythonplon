@@ -10,12 +10,12 @@ pythonplon is a Python 3 interpreter written in Blood. It follows **hexagonal ar
                                         | implements ports, calls
                                         v
                  +-----------------------------------------------+
-                 |  ports/  (traits: SourceLoader, Reporter)     |
+                 |  ports/  (services: SourceLoader, HostGuard) |
                  +----------------------+------------------------+
                                         | used by
                                         v
                  +-----------------------------------------------+
-                 |  application/  (Interpreter use case)         |
+                 |  application/  (Interpreter + ReplSession)    |
                  +----------------------+------------------------+
                                         | orchestrates
                                         v
@@ -40,13 +40,17 @@ Dependencies point **inward** only:
   `Vm.out`/`err_out`, errors are values (`PyErr`). Pure functions (`parse_source`, `vm_init`) stay
   service-free.
 - `application/` depends on `domain/` and exposes the embedding API (`Outcome`, `Binding`,
-  `run_source`, `run_string`, `run_embedded`, `run_with_bindings`), which requires
-  `std.sys.{Fs,Process,Net,Random,Threads}` for host access; a host `main` auto-wires the default layers
-  (see `docs/EMBEDDING.md`).
-- `ports/` contains narrow traits (`SourceLoader`) that the outside world implements.
+  `run_source`, `run_string`, `run_embedded`, `run_with_bindings`) and the persistent REPL session
+  (`ReplSession`, `repl_open`, `repl_parse`, `repl_exec_block`, `repl_close`), which requires
+  `std.sys.{Fs,Process,Net,Random,Threads}` plus `HostGuard` for host access; a host `main`
+  auto-wires the default layers (see `docs/EMBEDDING.md`, `docs/REPL.md`).
+- `ports/` contains narrow services (`SourceLoader`, `HostGuard`) that the outside world implements
+  or overrides.
 - `adapters/` touch `std.sys.{Fs, Stdio, Env, Clock, Process, Net}` and process exit codes; the
-  `os`/`io`/`subprocess`/`socket`/`os.environ`/`threading` shims sit on the host bridges in
-  `domain/host_*.blood`; the CLI snapshots `std.sys.Env` into `Program.env_vars` for `_vfs.environ`.
+  CLI (`cli.blood`) and REPL loop (`repl.blood`) drive `std.sys.Stdio` while keeping program output
+  on stdout and prompts/banner/errors on stderr; the `os`/`io`/`subprocess`/`socket`/`os.environ`/
+  `threading` shims sit on the host bridges in `domain/host_*.blood`; the CLI snapshots
+  `std.sys.Env` into `Program.env_vars` for `_vfs.environ`.
 
 ## Domain modules (single responsibility each)
 
@@ -74,7 +78,8 @@ Dependencies point **inward** only:
 | `domain/contextlib.blood` | `contextlib.contextmanager` decorator and `suppress` built-ins |
 | `domain/modules.blood` | pure built-in modules (`math`, `sys`, `builtins`), file-module importer (`__import__`, relative/star imports, live module envs, `sys.modules`) |
 | `domain/imports.blood` | pure AST walker collecting static imports; embedded shim module registry |
-| `domain/runtime_eval.blood` | runtime `eval`/`exec`: parses dynamic source into a cloned/extended program arena stored on `Vm` |
+| `domain/runtime_eval.blood` | runtime `eval`/`exec`: parses dynamic source into an aligned/extended program arena stored on `Vm` |
+| `domain/repl_input.blood` | pure REPL input-completeness policy (compound statements, brackets, triple strings, backslash, blank/comment lines) |
 | `domain/host_fs.blood` | `std.sys.Fs`-backed native filesystem builtins for `open`/`os`/`io` (`read/write/exists/list/stat/lstat/remove/rmdir/rename/mkdir/makedirs/resolve/readlink/symlink/utime`) |
 | `domain/host_proc.blood` | `std.sys.Process`-backed process execution builtins for `subprocess` and `os.getpid` |
 | `domain/host_env.blood` | `std.sys.Env`-backed environment enumeration for `os.environ` |
@@ -82,7 +87,8 @@ Dependencies point **inward** only:
 | `domain/host_random.blood` | `std.sys.Random`-backed cryptographic bytes for `os.urandom` |
 | `domain/host_thread.blood` | `std.sys.Threads`-backed real OS threads and VM GIL/handoff for `_thread`/`threading` |
 | `domain/shims.blood` | embedded Python sources for C-backed/standard shims (`itertools`, `re`, `io`, `os`/`posixpath`+host-backed `_vfs`, `socket`, `subprocess`, `sqlite3`, `hashlib`, `struct`, `array`, `zlib`, `csv`, `cmath`, `asyncio`, `unittest`, `logging`, `random`, `pathlib` deps, ...) |
-| `adapters/stdlib_loader.blood` | filesystem BFS loader that parses imported stdlib `.py` files into the `Program` arena |
+| `adapters/stdlib_loader.blood` | filesystem BFS loader that parses imported stdlib `.py` files into the `Program` arena (including per-REPL-entry blocks) |
+| `adapters/repl.blood` | interactive stdin line reader, prompt/banner loop, per-entry module loading, recovery/exit dispatch |
 
 ## Key design decisions
 
@@ -108,3 +114,5 @@ Dependencies point **inward** only:
 3. Benchmarks: `bench/` measures wall time / throughput against CPython; every optimization is
    kept only when the measured delta is beyond noise (see `docs/CONFORMANCE.md`).
 4. Formal invariants and proofs: `docs/formal/PROOFS.md`.
+5. Interactive REPL evidence: `tests/tools/repl_conformance.py` (differential pipe scenarios),
+   `tests/tools/repl_pty.py` (real PTY + stream-split checks and visual capture in `docs/repl/`).

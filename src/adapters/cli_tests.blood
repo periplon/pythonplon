@@ -1,0 +1,70 @@
+namespace pythonplon.cli
+
+test "repl cli -i pipe captures prompts and values" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("-i")
+        std.sys.Stdio.Capture.feed_text("x = 41\nx + 1\n")
+        let rc = main() catch { std.sys.IoError { .. } => 255 }
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out == "42\n"
+        let err = std.sys.Stdio.Capture.stderr_text() ?? ""
+        assert err.contains("Python 3.9.6 (pythonplon)")
+        assert err.contains(">>> ")
+    }
+}
+
+test "repl cli no args pipe runs script mode" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Env.Test.clear_args()
+        std.sys.Stdio.Capture.set_tty(false)
+        std.sys.Stdio.Capture.feed_text("print('hi')\n1 + 2\n")
+        let rc = main() catch { std.sys.IoError { .. } => 255 }
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out == "hi\n"
+        let err = std.sys.Stdio.Capture.stderr_text() ?? ""
+        assert err == ""
+    }
+}
+
+test "repl cli -q -i suppresses banner but keeps prompts" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("-q")
+        std.sys.Env.Test.push_arg("-i")
+        std.sys.Stdio.Capture.feed_text("1 + 1\n")
+        let rc = main() catch { std.sys.IoError { .. } => 255 }
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out == "2\n"
+        let err = std.sys.Stdio.Capture.stderr_text() ?? ""
+        assert !err.contains("Python 3.9.6 (pythonplon)")
+        assert err.contains(">>> ")
+    }
+}
+
+test "repl cli -i after -c preserves state" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("-i")
+        std.sys.Env.Test.push_arg("-c")
+        std.sys.Env.Test.push_arg("x = 5; print('cmd')")
+        std.sys.Stdio.Capture.feed_text("x + 1\n")
+        let rc = main() catch { std.sys.IoError { .. } => 255 }
+        assert rc == 0
+        let out = std.sys.Stdio.Capture.stdout_text() ?? ""
+        assert out == "cmd\n6\n"
+    }
+}
+
+test "repl cli interactive exit code" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow, pythonplon.adapters.loaders.SourceLoader.Live, std.sys.Clock.Live, std.sys.Stdio.Capture, std.sys.Env.Test } {
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("-i")
+        std.sys.Stdio.Capture.feed_text("import sys\nsys.exit(7)\n")
+        let rc = main() catch { std.sys.IoError { .. } => 255 }
+        assert rc == 7
+    }
+}

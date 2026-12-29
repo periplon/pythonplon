@@ -1,0 +1,27 @@
+namespace pythonplon.domain
+
+test "repl completeness classifies simple and compound input" {
+    assert repl_input_status("1 + 2\n") is .Complete
+    assert repl_input_status("def f():\n") is .Incomplete
+    assert repl_input_status("def f():\n    return 1\n") is .Complete
+    assert repl_input_status("(\n") is .Incomplete
+    assert repl_input_status("\"\"\"open\n") is .Incomplete
+    assert repl_input_status("1 + \\\n") is .Incomplete
+    assert repl_input_status("1 +\n") is .Invalid
+    assert repl_input_status("'unterminated\n") is .Invalid
+    assert repl_input_status("   \n# comment\n") is .Empty
+}
+
+test "repl compound and blank-line policy" {
+    assert repl_starts_compound("if True:\n")
+    assert repl_starts_compound("    def f():\n")
+    assert repl_starts_compound("@decorator\n")
+    assert repl_starts_compound("async def f():\n")
+    assert repl_starts_compound("x = 1\n") == false
+    assert repl_line_blank("\n")
+    assert repl_line_blank("\r\n")
+    assert repl_line_blank("   \r\n") == false
+    assert repl_line_blank("# comment\n") == false
+    assert repl_lexically_open("(\n")
+    assert repl_lexically_open("if True:\n    x = 1\n") == false
+}

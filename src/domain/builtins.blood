@@ -69,6 +69,11 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .CsvRow => builtin_csv_row(prog, mut vm, args, kwargs)?,
         .CsvParse => builtin_csv_parse(prog, mut vm, args, kwargs)?,
         .CsvWrite => builtin_csv_write(prog, mut vm, args, kwargs)?,
+        .ReplHelp => builtin_repl_help(mut vm, args, kwargs)?,
+        .ReplCopyright => builtin_repl_info(mut vm, args, kwargs, "Copyright (c) 2001-2021 Python Software Foundation.\nAll Rights Reserved.\n\nCopyright (c) 2000 BeOpen.com.\nAll Rights Reserved.\n\nCopyright (c) 1995-2001 Corporation for National Research Initiatives.\nAll Rights Reserved.\n\nCopyright (c) 1991-1995 Stichting Mathematisch Centrum, Amsterdam.\nAll Rights Reserved.\n")?,
+        .ReplCredits => builtin_repl_info(mut vm, args, kwargs, "Python was created by Guido van Rossum, and is maintained by the Python core team.\nThis build is pythonplon, a Python 3.9.6 interpreter written in Blood.\n")?,
+        .ReplLicense => builtin_repl_info(mut vm, args, kwargs, "Python is distributed under the Python Software Foundation License Version 2.\nSee https://docs.python.org/3/license.html for details.\n")?,
+        .ReplExit => builtin_repl_exit(mut vm, args, kwargs)?,
         .Len => {
             no_kwargs("len", kwargs)?
             need_count("len", args, 1, 1)?
@@ -1810,11 +1815,54 @@ fn builtin_stream_writelines(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs
     .None
 }
 
+fn builtin_repl_help(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    let _ = kwargs
+    if args.len() == 0 {
+        vm.out.push("Welcome to Python 3.9's help utility!\n\nType help(object) for information about an object.\n")
+    } else {
+        let tn = type_name(vm, args[0])
+        vm.out.push("Help on ${tn} object:\n\nType: ${tn}\n")
+    }
+    .None
+}
+
+fn builtin_repl_info(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, text: str) -> Value fails { PyErr } {
+    let _ = args
+    let _ = kwargs
+    vm.out.push(text)
+    .None
+}
+
 fn builtin_sys_exit(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let _ = prog
-    let _ = kwargs
+    no_kwargs("sys.exit", kwargs)?
+    if args.len() > 1 {
+        fail make_err(CLS_TYPE_ERROR, "exit expected at most 1 argument, got ${args.len()}")
+    }
     let inst_args: Vec<Value> = Vec.new()
     if args.len() > 0 { inst_args.push(args[0]) }
+    let inst = make_exc_instance(mut vm, CLS_SYSTEM_EXIT, move inst_args)
+    fail err_from_instance(mut vm, inst)
+}
+
+fn builtin_repl_exit(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+    if args.len() > 1 {
+        fail make_err(CLS_TYPE_ERROR, "__call__() takes from 1 to 2 positional arguments but ${args.len() + 1} were given")
+    }
+    let mut_code: Option<Value> = .None
+    if args.len() == 1 { mut_code = .Some(args[0]) }
+    for pair in kwargs {
+        if sym_is(vm, pair.0, "code") {
+            if args.len() == 1 {
+                fail make_err(CLS_TYPE_ERROR, "__call__() got multiple values for argument 'code'")
+            }
+            mut_code = .Some(pair.1)
+        } else {
+            fail make_err(CLS_TYPE_ERROR, "__call__() got an unexpected keyword argument '${sym_name(vm, pair.0)}'")
+        }
+    }
+    let inst_args: Vec<Value> = Vec.new()
+    if mut_code is .Some(cv) { inst_args.push(cv) }
     let inst = make_exc_instance(mut vm, CLS_SYSTEM_EXIT, move inst_args)
     fail err_from_instance(mut vm, inst)
 }

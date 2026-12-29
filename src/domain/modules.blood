@@ -525,6 +525,12 @@ fn build_sys_module(mut vm: Vm) -> Value {
     mod_attr(mut attrs, mut vm, "stderr", stderr_o)
     let stdin_o = new_instance_attrs_pub(mut vm, CLS_STDIN, Vec.new())
     mod_attr(mut attrs, mut vm, "stdin", stdin_o)
+    if vm.repl_mode {
+        let ps1v = new_str(mut vm, ">>> ")
+        mod_attr(mut attrs, mut vm, "ps1", ps1v)
+        let ps2v = new_str(mut vm, "... ")
+        mod_attr(mut attrs, mut vm, "ps2", ps2v)
+    }
     mod_attr(mut attrs, mut vm, "dont_write_bytecode", .Bool(true))
     let wo = new_list(mut vm, Vec.new())
     mod_attr(mut attrs, mut vm, "warnoptions", wo)
@@ -539,4 +545,27 @@ fn build_sys_module(mut vm: Vm) -> Value {
     let id = vm.modules.len().to_u32()
     vm.modules.push(ModuleObj { name: "sys", attrs, env: NO_ENV, path: "", ok: true })
     .Module(id)
+}
+
+pub fn sys_prompt(vm: Vm, primary: bool, fallback: str) -> str {
+    let target = if primary { "ps1" } else { "ps2" }
+    let mut_i: u64 = 0
+    while mut_i < vm.modules.len() {
+        if vm.modules[mut_i].ok && vm.modules[mut_i].name == "sys" {
+            let sym = sym_lookup(vm, target) ?? return fallback.clone()
+            let na = vm.modules[mut_i].attrs.len()
+            let mut_j: u64 = 0
+            while mut_j < na {
+                let pair = vm.modules[mut_i].attrs[mut_j]
+                if pair.0 == sym {
+                    if pair.1 is .Str(sid) { return str_content(vm, sid) }
+                    return fallback.clone()
+                }
+                mut_j += 1
+            }
+            return fallback.clone()
+        }
+        mut_i += 1
+    }
+    fallback.clone()
 }

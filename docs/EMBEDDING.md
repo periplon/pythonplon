@@ -162,3 +162,23 @@ the deterministic epoch-offset fallback).
 syntax errors, runtime errors with partial output, `sys.exit`, scalar bindings in and out,
 `sys.argv`, classes/exceptions/property definitions in embedded code, and float/bool round-trips.
 Run with `blood test`.
+
+## Persistent interactive sessions (`ReplSession`)
+
+Hosts that want a persistent interpreter session (for a REPL UI, notebook cell runner, or
+incremental tool) can use the session use case directly:
+
+```blood
+pub struct ReplSession { /* persistent Program + Vm */ }
+pub fn repl_open(move prog: Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> ReplSession
+pub fn repl_parse(mut s: ReplSession, source: str) -> ReplParseResult
+pub fn repl_exec_block(mut s: ReplSession, block: Block, display: bool) -> ReplResult
+pub fn repl_close(move s: ReplSession)
+```
+
+The host prepares `Program` (module paths, environment snapshot, wall clock) and owns the input
+loop/output streams. `repl_parse` appends a complete entry to the shared `Program` arena after
+dry-run syntax checking and symbol/constant alignment; `repl_exec_block` executes the returned
+`Block` against the persistent VM, returning captured stdout/stderr, an optional stop flag and
+`exit_code`. The CLI adapter in `src/adapters/repl.blood` is the reference line-oriented host;
+see [REPL.md](REPL.md) for behavior, limitations and evidence.

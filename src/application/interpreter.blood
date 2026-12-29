@@ -215,9 +215,9 @@ fn extract_globals(vm: pythonplon.domain.Vm) -> Vec<(str, Binding)> {
 
 fn format_uncaught(mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> str {
     let name = pythonplon.domain.class_name(vm, e.cls)
-    let out: str = ""
+    let out: str = "Traceback (most recent call last):\n"
     if e.line > 0 {
-        out.push("  File \"${vm.filename}\", line ${e.line}\n")
+        out.push("  File \"${vm.filename}\", line ${e.line}, in <module>\n")
     }
     out.push(name)
     if e.msg.len() > 0 {

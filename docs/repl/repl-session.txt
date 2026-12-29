@@ -1,0 +1,22 @@
+Python 3.9.6 (pythonplon)
+Type "help", "copyright", "credits" or "license" for more information.
+>>> 1 + 2
+3
+>>> x = 10
+>>> x * 3
+30
+>>> def square(n):
+...     return n * n
+... 
+>>> square(12)
+144
+>>> _ + 1
+145
+>>> import sys; sys.ps1 = 'py> '
+py> 1 / 0
+Traceback (most recent call last):
+  File "<stdin>", line 1, in <module>
+ZeroDivisionError: division by zero
+py> print('still alive', 6 * 7)
+still alive 42
+py> exit()

@@ -209,6 +209,8 @@ pub struct Vm {
     has_threads: bool
     checks_on: bool
     thread_quantum: u64
+    repl_echo: bool
+    repl_mode: bool
 }
 
 // ---- construction --------------------------------------------------------
@@ -289,6 +291,8 @@ pub fn vm_init(prog: Program) -> Vm {
         has_threads: false,
         checks_on: false,
         thread_quantum: 0,
+        repl_echo: false,
+        repl_mode: false,
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -421,6 +425,8 @@ pub fn vm_clone(vm: Vm) -> Vm {
         has_threads: false,
         checks_on: vm.max_steps != 0 || vm.deadline_ns != 0,
         thread_quantum: 0,
+        repl_echo: false,
+        repl_mode: false,
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -497,6 +503,8 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         has_threads: false,
         checks_on: false,
         thread_quantum: 0,
+        repl_echo: false,
+        repl_mode: false,
     }
 }
 
@@ -758,6 +766,12 @@ fn init_builtins(mut vm: Vm, has_modules: bool) {
     register_builtin(mut vm, "open", .Open)
     register_builtin(mut vm, "print", .Print)
     register_builtin(mut vm, "input", .Input)
+    register_builtin(mut vm, "exit", .ReplExit)
+    register_builtin(mut vm, "quit", .ReplExit)
+    register_builtin(mut vm, "help", .ReplHelp)
+    register_builtin(mut vm, "copyright", .ReplCopyright)
+    register_builtin(mut vm, "credits", .ReplCredits)
+    register_builtin(mut vm, "license", .ReplLicense)
     register_builtin(mut vm, "breakpoint", .Breakpoint)
     register_builtin(mut vm, "__import__", .ImportBuiltin)
     register_builtin(mut vm, "len", .Len)
@@ -892,6 +906,80 @@ pub fn vm_set_limits(mut vm: Vm, max_steps: u64, timeout_ms: u64) {
         vm.deadline_ns = 0
     }
     vm.checks_on = vm.max_steps != 0 || vm.deadline_ns != 0 || vm.has_threads
+}
+
+pub fn vm_set_repl_echo(mut vm: Vm, on: bool) {
+    vm.repl_echo = on
+}
+
+pub fn vm_set_repl_mode(mut vm: Vm, on: bool) {
+    vm.repl_mode = on
+}
+
+pub fn vm_reset_limits(mut vm: Vm, max_steps: u64, timeout_ms: u64) {
+    vm.steps = 0
+    vm_set_limits(mut vm, max_steps, timeout_ms)
+}
+
+pub fn vm_align_program(mut prog: Program, vm: Vm) {
+    while prog.symbols.len() < vm.symbols.len() {
+        let i = prog.symbols.len()
+        let nm = vm.symbols.get_cloned(i) ?? ""
+        prog.symbols.push(nm.clone())
+        prog.sym_map.insert(nm, i.to_u32())
+    }
+    while prog.str_pool.len() < vm.const_strings.len() {
+        let i = prog.str_pool.len()
+        let s = match vm.const_strings.get_cloned(i) ?? .None {
+            .Str(sid) => str_content(vm, sid),
+            _ => "",
+        }
+        prog.str_pool.push(s.clone())
+        if prog.str_map.lookup_str(s) is .None {
+            prog.str_map.insert(s, i.to_u32())
+        }
+    }
+    while prog.bytes_pool.len() < vm.const_bytes.len() {
+        let i = prog.bytes_pool.len()
+        let bs = match vm.const_bytes.get_cloned(i) ?? .None {
+            .Bytes(bid) => vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new(),
+            _ => Vec.new(),
+        }
+        prog.bytes_pool.push(move bs)
+    }
+}
+
+pub fn vm_sync_program(mut vm: Vm, prog: Program) {
+    while vm.symbols.len() < prog.symbols.len() {
+        let i = vm.symbols.len()
+        let nm = prog.symbols.get_cloned(i) ?? ""
+        vm.symbols.push(nm.clone())
+        vm.sym_map.insert(nm, i.to_u32())
+    }
+    while vm.const_strings.len() < prog.str_pool.len() {
+        let i = vm.const_strings.len()
+        let s = prog.str_pool.get_cloned(i) ?? ""
+        let v = new_str(mut vm, s)
+        vm.const_strings.push(v)
+    }
+    while vm.const_bytes.len() < prog.bytes_pool.len() {
+        let i = vm.const_bytes.len()
+        let bs = prog.bytes_pool.get_cloned(i) ?? Vec.new()
+        let v = new_bytes(mut vm, move bs)
+        vm.const_bytes.push(v)
+    }
+}
+
+pub fn repl_reset_state(mut vm: Vm) {
+    vm.cur_env = 0
+    vm.cur_func = std.u32.MAX
+    vm.cur_owner = NO_CLASS
+    vm.cur_dyn_prog = -1
+    vm.depth = 0
+    vm.expr_depth = 0
+    vm.repr_depth = 0
+    vm.eq_depth = 0
+    vm.exc_stack.clear()
 }
 
 pub fn vm_tick(mut vm: Vm) fails { PyErr } {

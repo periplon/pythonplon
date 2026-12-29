@@ -35,8 +35,8 @@ fn exec_block(prog: Program, mut vm: Vm, env: u32, block: Block) -> Flow needs {
 }
 
 /// Runs a parsed program's module body in the global environment.
-pub fn exec_program(prog: Program, mut vm: Vm) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
-    let f = exec_block(prog, mut vm, 0, prog.body)?
+pub fn exec_program_block(prog: Program, mut vm: Vm, block: Block) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+    let f = exec_block(prog, mut vm, 0, block)?
     match f {
         .Normal => f,
         .Return(_) => fail make_err(CLS_SYNTAX_ERROR, "'return' outside function"),
@@ -45,12 +45,32 @@ pub fn exec_program(prog: Program, mut vm: Vm) -> Flow needs {std.sys.Fs, std.sy
     }
 }
 
+pub fn exec_program(prog: Program, mut vm: Vm) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+    exec_program_block(prog, mut vm, prog.body)?
+}
+
 fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
     if vm.has_threads { vm_thread_checkpoint(prog, mut vm)? }
     if vm.max_steps != 0 || vm.deadline_ns != 0 { vm_tick(mut vm)? }
     match prog.stmts[sid.to_u64()].kind {
         .Expr(e) => {
-            let _ = eval_expr(prog, mut vm, env, e)?
+            let expr_v = eval_expr(prog, mut vm, env, e)?
+            if vm.repl_echo && env == 0 && !(expr_v is .None) {
+                let rep = py_repr(prog, mut vm, expr_v)?
+                vm.out.push(rep)
+                vm.out.push("\n")
+                let usym = vm_intern(mut vm, "_")
+                builtin_vars_set(mut vm, usym, expr_v)
+                let mut_mi: u64 = 0
+                while mut_mi < vm.modules.len() {
+                    if vm.modules[mut_mi].name == "builtins" {
+                        vars_set_pub(mut vm.modules[mut_mi].attrs, usym, expr_v)
+                        mut_mi = vm.modules.len()
+                    } else {
+                        mut_mi += 1
+                    }
+                }
+            }
             .Normal
         }
         .Assign { targets, value } => {
@@ -1423,6 +1443,11 @@ fn remove_var_from_frame(mut vm: Vm, frame_id: u32, sym: u32) -> bool {
 fn vec_has_u32(xs: Vec<u32>, item: u32) -> bool {
     for x in xs { if x == item { return true } }
     false
+}
+
+pub fn env_remove_name(mut vm: Vm, env: u32, name: str) -> bool {
+    let sym = sym_lookup(vm, name) ?? return false
+    remove_var_from_frame(mut vm, env, sym)
 }
 
 fn env_delete(mut vm: Vm, env: u32, sym: u32) -> bool {

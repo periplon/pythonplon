@@ -158,7 +158,19 @@ pub fn py_repr(prog: Program, mut vm: Vm, v: Value) -> str needs {std.sys.Fs, st
         .Dict(id) => dict_repr(prog, mut vm, id)?,
         .Set(id) => set_repr(prog, mut vm, id)?,
         .Func(id) => "<function ${vm.funcs[id.to_u64()].name}>",
-        .Builtin(b) => "<built-in function ${builtin_name(b)}>",
+        .Builtin(b) => {
+            if b == .ReplCopyright {
+                "Copyright (c) 2001-2021 Python Software Foundation.\nAll Rights Reserved.\n\nCopyright (c) 2000 BeOpen.com.\nAll Rights Reserved.\n\nCopyright (c) 1995-2001 Corporation for National Research Initiatives.\nAll Rights Reserved.\n\nCopyright (c) 1991-1995 Stichting Mathematisch Centrum, Amsterdam.\nAll Rights Reserved."
+            } else if b == .ReplCredits {
+                "Python was created by Guido van Rossum, and is maintained by the Python core team.\nThis build is pythonplon, a Python 3.9.6 interpreter written in Blood."
+            } else if b == .ReplLicense {
+                "Python is distributed under the Python Software Foundation License Version 2.\nSee https://docs.python.org/3/license.html for details."
+            } else if b == .ReplHelp {
+                "Type help() for interactive help, or help(object) for help about object."
+            } else {
+                "<built-in function ${builtin_name(b)}>"
+            }
+        },
         .Class(id) => {
             let cn = class_name(vm, id)
             if id < CLS_COUNT { "<class '${cn}'>" } else { "<class '__main__.${cn}'>" }

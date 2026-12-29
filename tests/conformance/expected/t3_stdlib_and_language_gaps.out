@@ -26,6 +26,10 @@ PASS time_asctime 'Thu Jan  1 00:00:00 1970'
 PASS fstring_nested_spec '    3'
 PASS augassign_once ([1], 1)
 PASS exec_module_scope 42
+PASS eval_string_pool_1 'aaa'
+PASS eval_string_pool_2 'bbb'
+PASS eval_string_pool_3 'cccc'
+PASS eval_bytes_pool b'zzz'
 PASS compile_eval (2, '<s>', '<module>')
 PASS compile_exec 5
 PASS enum_members ('Color.RED', 'GREEN', 1, 2)

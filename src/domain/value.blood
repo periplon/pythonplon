@@ -400,6 +400,11 @@ pub enum BuiltinId {
     CsvRow
     CsvParse
     CsvWrite
+    ReplHelp
+    ReplCopyright
+    ReplCredits
+    ReplLicense
+    ReplExit
     SysExit
 }
 

@@ -56,6 +56,10 @@ arr[idx()] += 1
 check("augassign_once", (arr, len(calls)), ([1], 1))
 exec("pp_exec_value = 42")
 check("exec_module_scope", pp_exec_value, 42)
+check("eval_string_pool_1", eval('"aaa"'), "aaa")
+check("eval_string_pool_2", eval('"bbb"'), "bbb")
+check("eval_string_pool_3", eval('"cccc"'), "cccc")
+check("eval_bytes_pool", eval('b"zzz"'), b"zzz")
 code = compile("1 + 1", "<s>", "eval")
 check("compile_eval", (eval(code), code.co_filename, code.co_name), (2, "<s>", "<module>"))
 ns = {}

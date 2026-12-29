@@ -40,37 +40,11 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
     if args.len() >= 3 && args[2] is .Dict(lid) { mut_locals = .Some(lid) }
     let wrapped = if mut_mode == "eval" { "__eval_result__ = (${mut_src})" } else { mut_src.clone() }
     let dp: Program = prog.clone()
-    // Align dynamic symbol ids with VM symbol ids so name lookup and env
-    // bindings share the same numeric ids.
-    let vsyms = vm.symbols.clone()
-    let base_len = dp.symbols.len()
-    while base_len < vsyms.len() {
-        let nm = vsyms[base_len].clone()
-        dp.symbols.push(nm.clone())
-        dp.sym_map.insert(nm, base_len.to_u32())
-        base_len += 1
-    }
+    // Align the dynamic program with the VM symbol/constant tables before
+    // parsing, then mirror new entries back into the VM.
+    vm_align_program(mut dp, vm)
     let body = parse_into(mut dp, wrapped, mut_fname)?
-    let mut_cs = vm.const_strings.len()
-    while mut_cs < dp.str_pool.len() {
-        let cs = dp.str_pool.get_cloned(mut_cs) ?? ""
-        let cv = new_str(mut vm, cs)
-        vm.const_strings.push(cv)
-        mut_cs += 1
-    }
-    let mut_cb = vm.const_bytes.len()
-    while mut_cb < dp.bytes_pool.len() {
-        let cb = dp.bytes_pool.get_cloned(mut_cb) ?? Vec.new()
-        let bv = new_bytes(mut vm, move cb)
-        vm.const_bytes.push(bv)
-        mut_cb += 1
-    }
-    let new_i = vsyms.len()
-    while new_i < dp.symbols.len() {
-        let nm2 = dp.symbols[new_i].clone()
-        let _ = vm_intern(mut vm, nm2)
-        new_i += 1
-    }
+    vm_sync_program(mut vm, dp)
     let dp_idx = vm.dyn_progs.len().to_i64()
     vm.dyn_progs.push(dp.clone())
     let mut_eid: u32 = NO_ID

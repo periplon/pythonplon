@@ -1,0 +1,398 @@
+<title>pythonplon interactive REPL</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="Visual evidence for the pythonplon interactive REPL: a real PTY transcript showing persistent state, multiline Python input, expression display with underscore, custom prompts, traceback recovery, and exit. Includes captured screenshot, test results, architecture, and known limits.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Terminal workbench: evidence capture + verification notes for pythonplon's REPL. */
+:root {
+  --bg: #eef1f4;
+  --surface: #ffffff;
+  --surface-2: #f7f9fb;
+  --ink: #17212b;
+  --muted: #566574;
+  --border: #d4dce5;
+  --accent: #0a7a5c;
+  --accent-ink: #ffffff;
+  --amber: #9a5808;
+  --shadow: 0 18px 45px rgba(23, 33, 43, .12);
+  --term-bg: #0d1319;
+  --term-bar: #151d26;
+  --term-border: #263241;
+  --term-ink: #e6edf3;
+  --term-dim: #8b98a8;
+  --term-prompt: #6ee7b7;
+  --term-out: #8cc8ff;
+  --term-err: #ff8b80;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #080d12;
+    --surface: #10171f;
+    --surface-2: #0c131a;
+    --ink: #e7eef5;
+    --muted: #9aa9b8;
+    --border: #243240;
+    --accent: #42dda0;
+    --accent-ink: #042016;
+    --amber: #f3b75e;
+    --shadow: 0 20px 55px rgba(0, 0, 0, .42);
+    --term-bg: #0a0f14;
+    --term-bar: #121a22;
+    --term-border: #263542;
+    --term-ink: #e6edf3;
+    --term-dim: #8b98a8;
+    --term-prompt: #6ee7b7;
+    --term-out: #8cc8ff;
+    --term-err: #ff8b80;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #080d12;
+  --surface: #10171f;
+  --surface-2: #0c131a;
+  --ink: #e7eef5;
+  --muted: #9aa9b8;
+  --border: #243240;
+  --accent: #42dda0;
+  --accent-ink: #042016;
+  --amber: #f3b75e;
+  --shadow: 0 20px 55px rgba(0, 0, 0, .42);
+  --term-bg: #0a0f14;
+  --term-bar: #121a22;
+  --term-border: #263542;
+  --term-ink: #e6edf3;
+  --term-dim: #8b98a8;
+  --term-prompt: #6ee7b7;
+  --term-out: #8cc8ff;
+  --term-err: #ff8b80;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.5;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 28px 52px;
+}
+.wrap { max-width: 1120px; margin: 0 auto; display: grid; gap: 26px; }
+.eyebrow {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin: 0 0 8px;
+}
+h1 {
+  font-size: clamp(32px, 5vw, 52px);
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+  margin: 0;
+  text-wrap: balance;
+  font-weight: 650;
+}
+.lede { margin: 14px 0 0; color: var(--muted); font-size: 17px; max-width: 68ch; }
+.header { display: grid; gap: 4px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.chip {
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  border-radius: 999px;
+  padding: 5px 10px;
+  white-space: nowrap;
+}
+.chip strong { color: var(--ink); font-weight: 600; }
+.layout { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(260px, .85fr); gap: 22px; align-items: start; }
+@media (max-width: 840px) { .layout { grid-template-columns: 1fr; } }
+.terminal-card {
+  background: var(--term-bg);
+  border: 1px solid var(--term-border);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: var(--shadow);
+  min-width: 0;
+}
+.terminal-bar {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--term-bar); border-bottom: 1px solid var(--term-border);
+  padding: 10px 14px; color: var(--term-dim);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+.dot.red { background: #ff5f56; } .dot.yellow { background: #ffbd2e; } .dot.green { background: #27c93f; }
+.terminal-bar .name { margin-left: 7px; }
+.terminal-card img { display: block; width: 100%; height: auto; }
+.caption {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
+  padding: 11px 14px; border-top: 1px solid var(--term-border);
+  background: var(--term-bar); color: var(--term-dim);
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+}
+.caption strong { color: var(--term-ink); font-weight: 500; }
+.side { display: grid; gap: 14px; min-width: 0; }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px;
+  min-width: 0;
+}
+.card h2, .section h2 {
+  font-size: 15px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 12px;
+  font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 500;
+}
+.metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.metric { background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 11px 12px; }
+.metric .num { font-size: 25px; line-height: 1.1; letter-spacing: -0.03em; font-weight: 650; font-variant-numeric: tabular-nums; }
+.metric .label { font-size: 12px; color: var(--muted); margin-top: 5px; }
+.facts { margin: 0; display: grid; gap: 8px; font-size: 13px; }
+.facts div { display: grid; grid-template-columns: 95px minmax(0, 1fr); gap: 8px; }
+.facts dt { color: var(--muted); font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+code, pre, .mono { font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+code { font-size: .92em; background: var(--surface-2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 5px; overflow-wrap: anywhere; }
+.section { display: grid; gap: 12px; min-width: 0; }
+.cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 680px) { .cards { grid-template-columns: 1fr; } }
+.behavior { background: var(--surface); border: 1px solid var(--border); border-radius: 11px; padding: 15px 15px 14px; min-width: 0; }
+.behavior .tag {
+  display: inline-block; font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--amber); margin-bottom: 7px;
+}
+.behavior h3 { margin: 0 0 6px; font-size: 16px; line-height: 1.25; font-weight: 600; }
+.behavior p { margin: 0; color: var(--muted); font-size: 13.5px; }
+.behavior pre {
+  margin: 10px 0 0; padding: 10px 11px; border-radius: 8px;
+  background: var(--term-bg); color: var(--term-ink); border: 1px solid var(--term-border);
+  font-size: 12px; line-height: 1.55; overflow-x: auto;
+}
+.behavior pre .p { color: var(--term-prompt); }
+.behavior pre .o { color: var(--term-out); }
+.behavior pre .e { color: var(--term-err); }
+.flow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: stretch; }
+@media (max-width: 680px) { .flow { grid-template-columns: 1fr; } }
+.node { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 13px; min-width: 0; position: relative; }
+.node .k { font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--accent); }
+.node h3 { margin: 4px 0 5px; font-size: 15px; }
+.node p { margin: 0; color: var(--muted); font-size: 13px; }
+.node p code { font-size: 11.5px; }
+.capture-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 14px; }
+@media (max-width: 760px) { .capture-grid { grid-template-columns: 1fr; } }
+.tablewrap { background: var(--surface); border: 1px solid var(--border); border-radius: 11px; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; min-width: 430px; }
+th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); font-weight: 500; background: var(--surface-2); }
+tr:last-child td { border-bottom: 0; }
+td.result { color: var(--accent); font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; white-space: nowrap; }
+.limits { background: var(--surface); border-left: 4px solid var(--amber); border-radius: 0 11px 11px 0; padding: 15px 16px; }
+.limits ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; color: var(--muted); font-size: 13.5px; }
+.limits li { padding-left: 2px; }
+details { background: var(--surface); border: 1px solid var(--border); border-radius: 11px; padding: 0; overflow: hidden; }
+summary { cursor: pointer; padding: 13px 15px; font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+details pre { margin: 0; padding: 0 15px 15px; font-size: 12px; line-height: 1.55; overflow-x: auto; color: var(--ink); }
+.footer { border-top: 1px solid var(--border); padding-top: 16px; color: var(--muted); font-size: 12.5px; display: grid; gap: 8px; }
+.footer code { font-size: 11.5px; }
+.commands { background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 11px 12px; overflow-x: auto; font-size: 12px; line-height: 1.6; color: var(--ink); }
+a { color: var(--accent); }
+@media (prefers-reduced-motion: no-preference) {
+  .terminal-card, .card, .behavior, .node { transition: border-color .16s ease; }
+  .terminal-card:hover { border-color: var(--accent); }
+}
+</style>
+
+<div class="wrap">
+  <header class="header">
+    <p class="eyebrow">Evidence capture · pythonplon 0.1.0 · Blood 0.0.25</p>
+    <h1>pythonplon interactive REPL</h1>
+    <p class="lede">A Python 3.9.6-style REPL that keeps one <code>Program</code> arena and one live <code>Vm</code> across entries. The raw PTY transcript behind this page is a real 100×30 terminal session, not a mock-up; the screenshot below is a syntax-coloured rendering of those captured bytes (the raw capture contains no ANSI styles).</p>
+    <div class="chips">
+      <span class="chip"><strong>real PTY</strong> 100×30</span>
+      <span class="chip"><strong>TERM</strong> xterm-256color</span>
+      <span class="chip"><strong>LC_ALL</strong> en_US.UTF-8</span>
+      <span class="chip"><strong>exit</strong> 0</span>
+      <span class="chip"><strong>raw capture</strong> 443 bytes</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <section class="terminal-card" aria-label="Captured REPL session">
+      <div class="terminal-bar"><span class="dot red"></span><span class="dot yellow"></span><span class="dot green"></span><span class="name">pythonplon — interactive REPL</span></div>
+      <img src="repl-session.png" width="1100" height="1100" alt="Real pythonplon REPL terminal transcript: prints 3, sets x=10, calculates x*3=30, defines square(n) across >>> and ... prompts, calls square(12)=144 and _+1=145, changes sys.ps1 to py&gt;, recovers from 1/0 ZeroDivisionError, prints still alive 42, and exits cleanly.">
+      <div class="caption"><span><strong>docs/repl/repl-session.png</strong> · syntax-coloured rendering of the raw PTY transcript</span><span>persistent state · multiline · recovery · custom prompt · exit</span></div>
+    </section>
+
+    <aside class="side">
+      <section class="card">
+        <h2>Verified by</h2>
+        <div class="metrics">
+          <div class="metric"><div class="num">70/70</div><div class="label">Blood unit tests</div></div>
+          <div class="metric"><div class="num">34/34</div><div class="label">REPL pipe scenarios</div></div>
+          <div class="metric"><div class="num">3/3</div><div class="label">real PTY checks</div></div>
+          <div class="metric"><div class="num">39/39</div><div class="label">oracle files · 2575 checks</div></div>
+        </div>
+      </section>
+      <section class="card">
+        <h2>Capture facts</h2>
+        <dl class="facts">
+          <div><dt>binary</dt><dd><code>./pythonplon</code> (native Blood build)</dd></div>
+          <div><dt>invocation</dt><dd>no arguments on a TTY</dd></div>
+          <div><dt>streams</dt><dd>results on stdout; banner, prompts, traceback on stderr</dd></div>
+          <div><dt>artifacts</dt><dd><code>raw</code>, <code>txt</code>, <code>html</code>, <code>png</code> under <code>docs/repl/</code></dd></div>
+          <div><dt>harness</dt><dd><code>tests/tools/repl_pty.py</code></dd></div>
+        </dl>
+      </section>
+      <section class="card">
+        <h2>Reproduce</h2>
+        <pre class="commands">blood build pythonplon.cli.main -o ./pythonplon
+python3 tests/tools/repl_conformance.py --bin ./pythonplon
+python3 tests/tools/repl_pty.py --bin ./pythonplon \
+  --visual-out docs/repl --png docs/repl/repl-session.png</pre>
+      </section>
+    </aside>
+  </div>
+
+  <section class="section">
+    <h2>What the capture shows</h2>
+    <div class="cards">
+      <article class="behavior">
+        <span class="tag">persistent state</span>
+        <h3>One namespace across entries</h3>
+        <p><code>x = 10</code> is assigned in one entry; the next entry computes <code>x * 3</code> without re-parsing or replaying any prior source.</p>
+        <pre><span class="p">&gt;&gt;&gt;</span> x = 10
+<span class="p">&gt;&gt;&gt;</span> x * 3
+<span class="o">30</span></pre>
+      </article>
+      <article class="behavior">
+        <span class="tag">multiline input</span>
+        <h3>Compound blocks wait for a blank line</h3>
+        <p>A <code>def</code> header switches the prompt from <code>&gt;&gt;&gt; </code> to <code>... </code>; the body and blank terminator are collected before parsing into the persistent arena.</p>
+        <pre><span class="p">&gt;&gt;&gt;</span> def square(n):
+<span class="p">... </span>    return n * n
+<span class="p">... </span>
+<span class="p">&gt;&gt;&gt;</span> square(12)
+<span class="o">144</span></pre>
+      </article>
+      <article class="behavior">
+        <span class="tag">display &amp; underscore</span>
+        <h3>Expression results and last value</h3>
+        <p>Top-level expression statements are rendered with <code>repr</code>; <code>_</code> is bound to the last displayed non-<code>None</code> value and resolves through builtins.</p>
+        <pre><span class="p">&gt;&gt;&gt;</span> square(12)
+<span class="o">144</span>
+<span class="p">&gt;&gt;&gt;</span> _ + 1
+<span class="o">145</span></pre>
+      </article>
+      <article class="behavior">
+        <span class="tag">errors &amp; prompts</span>
+        <h3>Recover without losing the session</h3>
+        <p><code>sys.ps1</code> changes the next prompt immediately. A <code>ZeroDivisionError</code> prints a traceback and returns to <code>py&gt; </code>; the next entry still runs in the same namespace.</p>
+        <pre><span class="p">&gt;&gt;&gt;</span> import sys; sys.ps1 = 'py&gt; '
+<span class="p">py&gt; </span>1 / 0
+<span class="e">Traceback (most recent call last):
+ZeroDivisionError: division by zero</span>
+<span class="p">py&gt; </span>print('still alive', 6 * 7)
+<span class="o">still alive 42</span></pre>
+      </article>
+    </div>
+  </section>
+
+  <section class="section capture-grid">
+    <div class="section">
+      <h2>Session shape</h2>
+      <div class="flow">
+        <div class="node">
+          <div class="k">adapter</div>
+          <h3>Stdin loop</h3>
+          <p><code>adapters/repl.blood</code> buffers bytes, emits prompts/banner to stderr, classifies multiline input, and flushes outputs.</p>
+        </div>
+        <div class="node">
+          <div class="k">application</div>
+          <h3>ReplSession</h3>
+          <p><code>application/repl.blood</code> owns the persistent <code>Program</code> + <code>Vm</code>, parses entries, syncs arena tables, displays results and catches errors.</p>
+        </div>
+        <div class="node">
+          <div class="k">domain</div>
+          <h3>Core semantics</h3>
+          <p><code>repl_input.blood</code> classifies completeness; <code>vm_align_program</code>/<code>vm_sync_program</code> keep symbols, strings and bytes aligned with the live VM.</p>
+        </div>
+      </div>
+    </div>
+    <div class="section">
+      <h2>Verification matrix</h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>Gate</th><th>Result</th><th>Coverage</th></tr></thead>
+          <tbody>
+            <tr><td>Blood unit tests</td><td class="result">70 / 70</td><td>13 new REPL tests</td></tr>
+            <tr><td>REPL conformance</td><td class="result">34 / 34</td><td>pipe/script scenarios vs CPython</td></tr>
+            <tr><td>Real PTY harness</td><td class="result">3 / 3</td><td>full PTY + stream split + EOF</td></tr>
+            <tr><td>Oracle corpus</td><td class="result">39 / 39</td><td>~2575 checks</td></tr>
+            <tr><td>CPython subset</td><td class="result">15 / 15</td><td>88 tests</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <h2>Known limits, stated plainly</h2>
+    <div class="limits">
+      <ul>
+        <li>No readline layer yet: OS canonical line editing works, but arrow-key history, cursor movement and tab completion are not implemented.</li>
+        <li><code>input()</code> and <code>sys.stdin.readline()</code> remain stubs in the core interpreter; the REPL line reader does not feed <code>sys.stdin</code>.</li>
+        <li>Ctrl-C is not intercepted while Python code evaluates; there is no evaluator cancel hook.</li>
+        <li>Output produced during one long-running entry is buffered in <code>vm.out</code> and flushed when the entry finishes.</li>
+        <li>Tracebacks are single-frame summaries (file, line, exception class/message); CPython’s source caret and multi-frame stack are not modeled.</li>
+        <li><code>sys.displayhook</code> overrides are ignored by the display path; <code>help(x)</code> is a minimal type stub; <code>sys.path[0]</code> is <code>.</code> in a bare REPL rather than <code>''</code>.</li>
+      </ul>
+    </div>
+  </section>
+
+  <details>
+    <summary>Plain-text PTY transcript (selectable)</summary>
+    <pre>Python 3.9.6 (pythonplon)
+Type &quot;help&quot;, &quot;copyright&quot;, &quot;credits&quot; or &quot;license&quot; for more information.
+&gt;&gt;&gt; 1 + 2
+3
+&gt;&gt;&gt; x = 10
+&gt;&gt;&gt; x * 3
+30
+&gt;&gt;&gt; def square(n):
+...     return n * n
+... 
+&gt;&gt;&gt; square(12)
+144
+&gt;&gt;&gt; _ + 1
+145
+&gt;&gt;&gt; import sys; sys.ps1 = &#x27;py&gt; &#x27;
+py&gt; 1 / 0
+Traceback (most recent call last):
+  File &quot;&lt;stdin&gt;&quot;, line 1, in &lt;module&gt;
+ZeroDivisionError: division by zero
+py&gt; print(&#x27;still alive&#x27;, 6 * 7)
+still alive 42
+py&gt; exit()
+</pre>
+  </details>
+
+  <footer class="footer">
+    <div><strong>Source:</strong> <code>docs/REPL.md</code> · <code>docs/repl/repl-session.raw</code> · <code>docs/repl/repl-session.txt</code> · <code>docs/repl/repl-session.html</code> · <code>tests/tools/repl_conformance.py</code> · <code>tests/tools/repl_pty.py</code></div>
+    <div><strong>Capture:</strong> pythonplon interactive loop on a real PTY, waiting for each prompt before sending input; exit status 0.</div>
+  </footer>
+</div>
