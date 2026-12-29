@@ -1,7 +1,7 @@
 namespace pythonplon.app
 
 test "embed run_string captures stdout" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let o = run_string("print('hello')\nprint(1 + 2)\n")
     assert o.exit_code == 0
     assert o.stdout == "hello\n3\n"
@@ -10,7 +10,7 @@ test "embed run_string captures stdout" {
 }
 
 test "embed syntax error reports failure" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let o = run_string("def broken(:\n")
     assert o.exit_code == 1
     assert o.stderr.contains("SyntaxError")
@@ -19,7 +19,7 @@ test "embed syntax error reports failure" {
 }
 
 test "embed runtime error reports failure" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let o = run_string("print('before')\nx = 1 / 0\n")
     assert o.exit_code == 1
     assert o.stdout == "before\n"
@@ -28,7 +28,7 @@ test "embed runtime error reports failure" {
 }
 
 test "embed sys.exit code" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let o = run_string("import sys\nprint('bye')\nsys.exit(3)\n")
     assert o.exit_code == 3
     assert o.stdout == "bye\n"
@@ -36,7 +36,7 @@ test "embed sys.exit code" {
 }
 
 test "embed bindings passed in and globals read out" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let bindings: Vec<(str, Binding)> = [("x", Binding.Int { value: 20 }), ("y", Binding.Int { value: 22 }), ("name", Binding.Str { value: "world" })]
     let r = run_embedded("print(name, x + y)\nresult = x * y\n", bindings)
     assert r.outcome.exit_code == 0
@@ -55,7 +55,7 @@ test "embed bindings passed in and globals read out" {
 }
 
 test "embed argv reaches sys.argv" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let r = run_with_bindings("import sys\nprint(sys.argv)\n", "script.py", ["script.py", "a", "b"], Vec.new())
     assert r.outcome.exit_code == 0
     assert r.outcome.stdout == "['script.py', 'a', 'b']\n"
@@ -63,7 +63,7 @@ test "embed argv reaches sys.argv" {
 }
 
 test "embed classes and exceptions work end to end" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 class Temperature:
     def __init__(self, celsius):
@@ -86,7 +86,7 @@ except ValueError as e:
 }
 
 test "embed floats and bools round-trip through bindings" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let bindings: Vec<(str, Binding)> = [("rate", Binding.Float { value: 2.5 }), ("enabled", Binding.Bool { value: true })]
     let r = run_embedded("out = rate * 2 if enabled else 0.0\nprint(out)\n", bindings)
     assert r.outcome.stdout == "5.0\n"
@@ -105,7 +105,7 @@ test "embed floats and bools round-trip through bindings" {
 }
 
 test "embed generators and send/throw/close work end to end" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 def counter(n):
     i = 0
@@ -133,7 +133,7 @@ except StopIteration as e:
 }
 
 test "embed contextlib contextmanager and suppress work" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 import contextlib
 
@@ -159,7 +159,7 @@ print("after")
 }
 
 test "embedded stdlib shims provide itertools and collections.namedtuple" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 from itertools import islice, chain
 from collections import namedtuple
@@ -177,7 +177,7 @@ print(p._replace(x=10))
 }
 
 test "eval and exec evaluate dynamic code with namespaces" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 print(eval("a * 3", {"a": 4}))
 g = {"a": 2}
@@ -192,7 +192,7 @@ print(eval("x + y", {"x": 1}, {"y": 2}))
 }
 
 test "compile raises SyntaxError and __import__ resolves loaded modules" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 try:
     compile("x, b += 3", "<test>", "exec")
@@ -211,7 +211,7 @@ print(sys.modules["itertools"] is itertools)
 }
 
 test "embedded complex numbers, arithmetic and cmath work" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 print(1j, 1 + 2j, -1j)
 print((1 + 2j) * (3 - 4j), (1 + 2j) / (3 - 4j))
@@ -228,7 +228,7 @@ print(cmath.sqrt(-1), cmath.phase(1j))
 }
 
 test "embedded async def/await, async generators and async with work" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 async def add(a, b):
     return a + b
@@ -264,7 +264,7 @@ except StopIteration as e:
 }
 
 test "embedded asyncio run/gather/sleep work" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 import asyncio
 
@@ -285,7 +285,7 @@ print(asyncio.iscoroutinefunction(work))
 }
 
 test "embedded asyncio event loop interleaves concurrent tasks" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 import asyncio
 
@@ -310,7 +310,7 @@ print(log)
 }
 
 test "embedded asyncio sleep advances real monotonic wall-clock time" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 import time, asyncio
 
@@ -330,7 +330,7 @@ print(asyncio.run(main()))
 }
 
 test "embedded time.time uses supplied real UTC wall clock" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     provide { std.sys.Clock.Live } {
         let expected = std.time.wall_ns()
         let src = "import time\nd = time.time_ns() - ${expected}\nprint(abs(d) < 500000000)\nprint(time.time() > 1600000000.0)\n"
@@ -342,7 +342,7 @@ test "embedded time.time uses supplied real UTC wall clock" {
 }
 
 test "embedded os, io and re modules work with virtual filesystem" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 import io, os, re
 
@@ -369,7 +369,7 @@ print(re.sub(r"a+", "A", "baaacaa"))
 }
 
 test "execution step budget and timeout limits" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let a = pythonplon.app.run_string_with_limits("while True:\n    pass\n", 5000, 0)
     assert a.exit_code == 1
     assert a.stderr.contains("TimeoutError: execution step budget exceeded")
@@ -383,7 +383,7 @@ test "execution step budget and timeout limits" {
 }
 
 test "embedded real OS threads run on distinct OS thread ids" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
     let src = """
 import _thread, time
 main_id = _thread.get_ident()
@@ -405,5 +405,60 @@ print(ids[0] != main_id, counter[0], _thread.get_ident())
     let o = run_string(src)
     assert o.exit_code == 0
     assert o.stdout.starts_with("True 100 ")
+    }
+}
+
+test "embedded os.getpid reports a sandbox-virtual pid" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let src = """
+import os, builtins, time
+print(os.getpid())
+print(os.getppid())
+try:
+    __pythonplon_proc_pid()
+    print('LEAKED')
+except NameError:
+    print('HIDDEN')
+print(hasattr(builtins, '__pythonplon_proc_pid'))
+print(time._sleep if hasattr(time, '_sleep') else 'NO_SLEEP_ATTR')
+"""
+        let o = run_string(src)
+        assert o.exit_code == 0
+        assert o.stdout == "1\n0\nHIDDEN\nFalse\nNO_SLEEP_ATTR\n"
+    }
+}
+
+test "time.sleep and asyncio sleep enforce deadline and step accounting" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let t0 = std.perf.now_ns()
+        let timed = run_string_with_limits("import time\ntime.sleep(5)\n", 0, 40)
+        let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
+        assert timed.exit_code == 1
+        assert timed.stderr.contains("TimeoutError: execution timed out")
+        assert elapsed_ms < 1500
+        let t1 = std.perf.now_ns()
+        let atimed = run_string_with_limits("import asyncio\nasyncio.run(asyncio.sleep(5))\n", 0, 40)
+        let aelapsed_ms = (std.perf.now_ns() - t1) / 1_000_000
+        assert atimed.exit_code == 1
+        assert atimed.stderr.contains("TimeoutError")
+        assert aelapsed_ms < 1500
+        let budget = run_string_with_limits("import time\ntime.sleep(0.2)\nprint('done')\n", 500, 0)
+        assert budget.exit_code == 1
+        assert budget.stderr.contains("TimeoutError: execution step budget exceeded")
+        let fine = run_string_with_limits("import time\ntime.sleep(0.05)\nprint('ok')\n", 100000, 0)
+        assert fine.exit_code == 0
+        assert fine.stdout == "ok\n"
+    }
+}
+
+test "threaded run honors deadline and joins worker threads" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let t0 = std.perf.now_ns()
+        let src = "import _thread\ndef spin():\n    x = 0\n    while True:\n        x += 1\n_thread.start_new_thread(spin, ())\nwhile True:\n    pass\n"
+        let o = run_string_with_limits(src, 0, 80)
+        let elapsed_ms = (std.perf.now_ns() - t0) / 1_000_000
+        assert o.exit_code == 1
+        assert o.stderr.contains("TimeoutError: execution timed out")
+        assert elapsed_ms < 2500
     }
 }

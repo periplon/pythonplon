@@ -29,7 +29,7 @@ layer Guard.DenyRules: pythonplon.ports.HostGuard {
 }
 
 test "host guard hook denies filtered file reads and allows other reads" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
         let root = std.r#test.TempDir.with_prefix("pythonplon-guard")?.keep()
         let dir = std.path.join(root, "t.txt".clone())
         let w = try { std.sys.Fs.write(dir.clone(), std.bytes.of_str("hello".clone()))? }
@@ -49,7 +49,7 @@ test "host guard hook denies filtered file reads and allows other reads" {
 }
 
 test "host guard hook filters process, network, env and threads" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
         let proc_src = "import subprocess\ntry:\n    subprocess.run(['rm', '-rf', '/tmp/nope'])\nexcept PermissionError:\n    print('PROC_DENIED')\nexcept OSError:\n    print('PROC_DENIED')\n"
         let p = pythonplon.app.run_string(proc_src)
         assert p.stdout.contains("PROC_DENIED".clone())
@@ -63,7 +63,7 @@ test "host guard hook filters process, network, env and threads" {
 }
 
 test "host guard resolves symlinks so allowed prefixes cannot alias denied targets" {
-    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
         let root = std.r#test.TempDir.with_prefix("pythonplon-guard-symlink")?.keep()
         let secret_dir = std.path.join(root, "secret_dir".clone())
         let _ = std.sys.Fs.make_dir_all(secret_dir.clone()) catch { _ => () }
@@ -77,5 +77,27 @@ test "host guard resolves symlinks so allowed prefixes cannot alias denied targe
         let kill_src = "import os\ntry:\n    os.kill(1, 0)\n    print('KILLED')\nexcept PermissionError:\n    print('KILL_DENIED')\n"
         let killed = pythonplon.app.run_string(kill_src)
         assert killed.stdout.contains("KILL_DENIED".clone()) || killed.stderr.contains("Permission".clone())
+    }
+}
+
+layer Guard.ChannelCheck: pythonplon.ports.HostGuard {
+    fn check(req: pythonplon.ports.GuardRequest) -> pythonplon.ports.GuardDecision {
+        if req.channel == "chan-ok".clone() {
+            .Allow
+        } else {
+            .Deny { reason: "unexpected guard channel '${req.channel}'".clone() }
+        }
+    }
+}
+
+test "guard channel token is carried to host ops and inherited by Python threads" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.ChannelCheck } {
+        let ok = pythonplon.app.run_source_with_limits_channel("import os\nprint(os.listdir('.'))\n", "<string>", ["<string>"], 0, 5000, "chan-ok".clone())
+        assert ok.exit_code == 0
+        let bad = pythonplon.app.run_string("import os\nos.listdir('.')\n")
+        assert bad.exit_code == 1
+        let threaded = pythonplon.app.run_source_with_limits_channel("import _thread, time, os\ndone = [False]\ndef worker():\n    os.listdir('.')\n    done[0] = True\n_thread.start_new_thread(worker, ())\nwhile not done[0]:\n    time.sleep(0.001)\nprint('ok')\n", "<string>", ["<string>"], 0, 5000, "chan-ok".clone())
+        assert threaded.exit_code == 0
+        assert threaded.stdout == "ok\n"
     }
 }

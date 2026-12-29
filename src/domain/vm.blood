@@ -203,6 +203,7 @@ pub struct Vm {
     steps: u64
     max_steps: u64
     deadline_ns: i64
+    guard_channel: str
     thread_holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>
     thread_registry: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Thread<u64>>>>
     env_vars: Vec<(str, str)>
@@ -289,6 +290,7 @@ pub fn vm_init(prog: Program) -> Vm {
         has_threads: false,
         checks_on: false,
         thread_quantum: 0,
+        guard_channel: "".clone(),
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -421,6 +423,7 @@ pub fn vm_clone(vm: Vm) -> Vm {
         has_threads: false,
         checks_on: vm.max_steps != 0 || vm.deadline_ns != 0,
         thread_quantum: 0,
+        guard_channel: vm.guard_channel.clone(),
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -497,6 +500,7 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         has_threads: false,
         checks_on: false,
         thread_quantum: 0,
+        guard_channel: "".clone(),
     }
 }
 
@@ -505,19 +509,17 @@ pub fn vm_dispose_placeholder(move vm: Vm) {
     std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
 }
 
-pub fn vm_take_blocking(holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>) -> Vm {
-    let taken = std.sync.Shared.with_mutex(holder, |mut opt| opt.take())
-    match taken {
-        .Some(v) => v,
-        .None => {
-            let t0 = std.perf.now_ns()
-            while std.perf.now_ns() - t0 < 500000 {}
-            vm_take_blocking(holder)
+pub fn vm_take_blocking(holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>) -> Vm needs { std.sys.Clock } {
+    loop {
+        let taken = std.sync.Shared.with_mutex(holder, |mut opt| opt.take())
+        match taken {
+            .Some(v) => break v,
+            .None => std.sys.Clock.sleep(std.time.millis(1)),
         }
     }
 }
 
-pub fn vm_dispose(move vm: Vm) {
+pub fn vm_dispose(move vm: Vm) needs { std.sys.Clock } {
     if !vm.has_threads {
         std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
         std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
@@ -892,6 +894,52 @@ pub fn vm_set_limits(mut vm: Vm, max_steps: u64, timeout_ms: u64) {
         vm.deadline_ns = 0
     }
     vm.checks_on = vm.max_steps != 0 || vm.deadline_ns != 0 || vm.has_threads
+}
+
+pub fn vm_set_guard_channel(mut vm: Vm, channel: str) {
+    vm.guard_channel = channel.clone()
+}
+
+/// Blocking sleep that sleeps in short OS slices (so the peer does not spin),
+/// checks the wall-clock deadline, and charges the step budget at 1 step per
+/// 100 microseconds of sleep so `max_steps` bounds sleeping scripts too.
+pub fn vm_sleep(mut vm: Vm, ns: u64) needs { std.sys.Clock } fails { PyErr } {
+    if ns == 0 { return }
+    let start = std.perf.now_ns()
+    let limit = if ns > std.u64.MAX - start { std.u64.MAX } else { start + ns }
+    let mut_last = start
+    let going = true
+    while going {
+        let cur = std.perf.now_ns()
+        if cur >= limit { going = false } else {
+            let elapsed = cur.wrapping_sub(mut_last)
+            mut_last = cur
+            let steps = elapsed / 100_000
+            if steps > 0 {
+                if steps > std.u64.MAX - vm.steps { vm.steps = std.u64.MAX } else { vm.steps += steps }
+                if vm.max_steps > 0 && vm.steps > vm.max_steps {
+                    fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
+                }
+            }
+            if vm.deadline_ns > 0 && cur.to_i64() > vm.deadline_ns {
+                fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
+            }
+            let rem = limit - cur
+            let slice = if rem > 5_000_000 { 5_000_000 } else { rem }
+            std.sys.Clock.sleep(std.time.nanos(slice))
+        }
+    }
+    let end = std.perf.now_ns()
+    if vm.deadline_ns > 0 && end.to_i64() > vm.deadline_ns {
+        fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
+    }
+    let tail_steps = end.wrapping_sub(mut_last) / 100_000
+    if tail_steps > 0 {
+        if tail_steps > std.u64.MAX - vm.steps { vm.steps = std.u64.MAX } else { vm.steps += tail_steps }
+        if vm.max_steps > 0 && vm.steps > vm.max_steps {
+            fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
+        }
+    }
 }
 
 pub fn vm_tick(mut vm: Vm) fails { PyErr } {
@@ -1678,9 +1726,34 @@ pub fn module_env_root(vm: Vm, env_id: u32) -> u32 {
     0
 }
 
+pub fn is_internal_builtin_name(nm: str) -> bool {
+    nm.starts_with("__pythonplon_".clone())
+}
+
+fn env_in_shim_module(vm: Vm, env_id: u32) -> bool {
+    let root = module_env_root(vm, env_id)
+    for m in vm.modules {
+        if m.env == root && m.path.starts_with("<shim:".clone()) { return true }
+    }
+    false
+}
+
+/// Builtin lookup for user code: internal `__pythonplon_*` helpers are only
+/// visible from shim module environments, never from user modules or eval.
+pub fn builtin_lookup_allowed(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
+    if builtin_vars_get(vm, sym) is .Some(v) {
+        let nm = sym_name(vm, sym)
+        if is_internal_builtin_name(nm.clone()) && !env_in_shim_module(vm, env_id) {
+            return .None
+        }
+        return .Some(v)
+    }
+    .None
+}
+
 /// Resolves a name in an environment chain, then the builtin namespace.
 pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
-    if env_id == NO_ENV { return builtin_vars_get(vm, sym) }
+    if env_id == NO_ENV { return builtin_lookup_allowed(vm, env_id, sym) }
     let mut_e = env_id
     let guard: u64 = 0
     while mut_e != NO_ENV && guard < 10000 {
@@ -1691,7 +1764,7 @@ pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
             for pair in glob.vars {
                 if pair.0 == sym { return .Some(pair.1) }
             }
-            return builtin_vars_get(vm, sym)
+            return builtin_lookup_allowed(vm, env_id, sym)
         }
         if frame.nonlocals_decl.len() > 0 && vec_has(frame.nonlocals_decl, sym) {
             return env_get_nonlocal(vm, frame.parent, sym)
@@ -1701,7 +1774,7 @@ pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
         }
         mut_e = frame.parent
     }
-    builtin_vars_get(vm, sym)
+    builtin_lookup_allowed(vm, env_id, sym)
 }
 
 fn env_get_nonlocal(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {

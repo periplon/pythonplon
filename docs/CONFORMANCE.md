@@ -427,7 +427,8 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   `gather` (all tasks started before awaiting, `return_exceptions`), `as_completed`, `wait`,
   `wait_for` (timeout cancels the task), `shield`, `Event`, `Lock`, `Semaphore`, `Queue`/
   `LifoQueue`/`PriorityQueue` (including `task_done`/`join`), and `Condition`. Timers advance
-  real elapsed time: `asyncio.sleep`/`time.sleep` wait for the requested real duration (via an
+  real elapsed time: `asyncio.sleep`/`time.sleep` wait for the requested real duration (via
+real OS sleep slices bounded by the VM deadline and step budget, instead of an
   in-process `now_ns` loop), and `_run_once` blocks on the earliest real timer deadline when no
   ready callbacks remain. The native `time` module also exposes UTC wall-clock
   `time.time()`/`time.time_ns()`: the CLI captures `std.time.wall_ns()` (Blood `Clock` service)
@@ -566,7 +567,8 @@ literal suffix parsing (as floats; complex arithmetic remains unsupported), and 
   thread-safe holder (`Shared<Mutex<Option<Vm>>>`) and thread-handle registry; a thread that
   blocks (`time.sleep`, `_Lock`/`_RLock` waits, Condition/Event/Semaphore/Barrier/Queue waits,
   `Thread.join`) swaps its stack `Vm` with an empty placeholder, publishes the live `Vm` into the
-  holder, sleeps/yields, then reacquires the live `Vm`. Thus one thread runs Python at a time
+  holder, sleeps/yields through real OS sleep slices with deadline/step checks, then reacquires
+  the live `Vm`. Thus one thread runs Python at a time
   (GIL-like, like CPython 3.9), while waiting threads run concurrently; `get_ident` returns
   `std.perf.thread_id()`, sentinel locks model thread lifetime for `join`, and
   `ThreadPoolExecutor` works. While threads are active, a periodic VM checkpoint

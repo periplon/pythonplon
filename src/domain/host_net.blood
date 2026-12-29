@@ -14,18 +14,18 @@ fn net_arg_int(mut vm: Vm, args: [Value], idx: u64, fname: str) -> i64 fails { P
     as_int(args[idx]) ?? fail make_err(CLS_TYPE_ERROR, "${fname} expected int")
 }
 
-pub fn host_net_connect(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_connect(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let host = net_arg_str(mut vm, args, 0, "net_connect")?
     let port = net_arg_int(mut vm, args, 1, "net_connect")?
     let addr = std.sys.SocketAddr.parse_ip(host, port.to_u16()) catch { _ => fail make_err(CLS_VALUE_ERROR, "invalid host address") }
-    if guard_denial("net.connect".clone(), socket_addr_text(addr), "connect".clone()) is .Some(e) { fail e }
+    if guard_denial(vm.guard_channel.clone(), "net.connect".clone(), socket_addr_text(addr), "connect".clone()) is .Some(e) { fail e }
     let fd = std.sys.Net.connect(addr, Option.None) catch { e => fail host_io_error(e) }
     .Int(std.os.into_raw(fd).to_i64())
 }
 
-pub fn host_net_listen(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_listen(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let host = net_arg_str(mut vm, args, 0, "net_listen")?
@@ -36,23 +36,23 @@ pub fn host_net_listen(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<
         std.sys.SocketAddr.parse_ip(host, port.to_u16()) catch { _ => fail make_err(CLS_VALUE_ERROR, "invalid bind address") }
     }
     let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 128, v6_only: Option.None }
-    if guard_denial("net.listen".clone(), socket_addr_text(addr), "listen".clone()) is .Some(e) { fail e }
+    if guard_denial(vm.guard_channel.clone(), "net.listen".clone(), socket_addr_text(addr), "listen".clone()) is .Some(e) { fail e }
     let fd = std.sys.Net.listen(addr, opts) catch { e => fail host_io_error(e) }
     .Int(std.os.into_raw(fd).to_i64())
 }
 
-pub fn host_net_accept(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_accept(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let raw = net_arg_int(mut vm, args, 0, "net_accept")?.to_i32()
     let lfd = std.os.from_raw(raw)
-    if guard_denial("net.accept".clone(), "${raw}".clone(), "accept".clone()) is .Some(e) { let _ = std.os.into_raw(lfd); fail e }
+    if guard_denial(vm.guard_channel.clone(), "net.accept".clone(), "${raw}".clone(), "accept".clone()) is .Some(e) { let _ = std.os.into_raw(lfd); fail e }
     let cfd = std.sys.Net.accept(lfd) catch { e => { let _ = std.os.into_raw(lfd); fail host_io_error(e) } }
     let _ = std.os.into_raw(lfd)
     .Int(std.os.into_raw(cfd).to_i64())
 }
 
-pub fn host_net_send(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_send(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let raw = net_arg_int(mut vm, args, 0, "net_send")?.to_i32()
@@ -63,19 +63,19 @@ pub fn host_net_send(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     let data = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
     let n = data.len()
     let fd = std.os.from_raw(raw)
-    if guard_denial("net.send".clone(), "${raw}".clone(), "${n} bytes".clone()) is .Some(e) { let _ = std.os.into_raw(fd); fail e }
+    if guard_denial(vm.guard_channel.clone(), "net.send".clone(), "${raw}".clone(), "${n} bytes".clone()) is .Some(e) { let _ = std.os.into_raw(fd); fail e }
     std.sys.Net.send(fd, data) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
     let _ = std.os.into_raw(fd)
     .Int(n.to_i64())
 }
 
-pub fn host_net_recv(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_recv(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let raw = net_arg_int(mut vm, args, 0, "net_recv")?.to_i32()
     let want = net_arg_int(mut vm, args, 1, "net_recv")?.to_u64()
     let fd = std.os.from_raw(raw)
-    if guard_denial("net.recv".clone(), "${raw}".clone(), "${want} bytes".clone()) is .Some(e) { let _ = std.os.into_raw(fd); fail e }
+    if guard_denial(vm.guard_channel.clone(), "net.recv".clone(), "${raw}".clone(), "${want} bytes".clone()) is .Some(e) { let _ = std.os.into_raw(fd); fail e }
     let buf = std.bytes.Bytes.with_capacity(want)
     let got = std.sys.Net.recv_upto(fd, mut buf, want) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
     let _ = std.os.into_raw(fd)
@@ -84,18 +84,18 @@ pub fn host_net_recv(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     new_bytes(mut vm, move data)
 }
 
-pub fn host_net_close(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_close(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = vm
     let _ = kwargs
     let raw = net_arg_int(mut vm, args, 0, "net_close")?.to_i32()
-    if guard_denial("net.close".clone(), "${raw}".clone(), "close".clone()) is .Some(e) { fail e }
+    if guard_denial(vm.guard_channel.clone(), "net.close".clone(), "${raw}".clone(), "close".clone()) is .Some(e) { fail e }
     let fd = std.os.from_raw(raw)
     std.sys.Net.close(move fd) catch { e => fail host_io_error(e) }
     .None
 }
 
-pub fn host_net_local_port(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_local_port(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let raw = net_arg_int(mut vm, args, 0, "net_local_port")?.to_i32()
@@ -105,11 +105,11 @@ pub fn host_net_local_port(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: 
     .Int(p.to_i64())
 }
 
-pub fn host_net_accept_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_accept_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let raw = net_arg_int(mut vm, args, 0, "net_accept_nonblock")?.to_i32()
-    if guard_denial("net.accept".clone(), "${raw}".clone(), "accept_nonblocking".clone()) is .Some(e) { fail e }
+    if guard_denial(vm.guard_channel.clone(), "net.accept".clone(), "${raw}".clone(), "accept_nonblocking".clone()) is .Some(e) { fail e }
     let lfd = std.os.from_raw(raw)
     let res: Option<i32> = try {
         let cfd = std.sys.Net.accept_nonblocking(lfd)?
@@ -124,24 +124,24 @@ pub fn host_net_accept_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwa
     }
 }
 
-pub fn host_net_set_nonblocking(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_set_nonblocking(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let raw = net_arg_int(mut vm, args, 0, "net_set_nonblocking")?.to_i32()
     let on = as_int(args[1]) ?? 0
-    if guard_denial("net.set_nonblocking".clone(), "${raw}".clone(), "set_nonblocking".clone()) is .Some(e) { fail e }
+    if guard_denial(vm.guard_channel.clone(), "net.set_nonblocking".clone(), "${raw}".clone(), "set_nonblocking".clone()) is .Some(e) { fail e }
     let fd = std.os.from_raw(raw)
     std.sys.Net.set_nonblocking(fd, on != 0) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
     let _ = std.os.into_raw(fd)
     Value.None
 }
 
-pub fn host_net_recv_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_net_recv_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     let raw = net_arg_int(mut vm, args, 0, "net_recv_nonblock")?.to_i32()
     let want = net_arg_int(mut vm, args, 1, "net_recv_nonblock")?.to_u64()
-    if guard_denial("net.recv".clone(), "${raw}".clone(), "recv_nonblocking".clone()) is .Some(e) { fail e }
+    if guard_denial(vm.guard_channel.clone(), "net.recv".clone(), "${raw}".clone(), "recv_nonblocking".clone()) is .Some(e) { fail e }
     let fd = std.os.from_raw(raw)
     std.sys.Net.set_nonblocking(fd, true) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
     let buf = std.bytes.Bytes.with_capacity(want)

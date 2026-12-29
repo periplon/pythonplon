@@ -1,13 +1,13 @@
 /// Cryptographic host randomness for `os.urandom` via `std.sys.Random`.
 namespace pythonplon.domain
 
-pub fn host_random_bytes(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Random, std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_random_bytes(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Random, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 1 { fail make_err(CLS_TYPE_ERROR, "random_bytes expected count") }
     let n = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "random_bytes expected int")
     if n < 0 { fail make_err(CLS_VALUE_ERROR, "negative argument not allowed") }
-    if guard_denial("random.bytes".clone(), "${n}".clone(), "".clone()) is .Some(e) { fail e }
+    if guard_denial(vm.guard_channel.clone(), "random.bytes".clone(), "${n}".clone(), "".clone()) is .Some(e) { fail e }
     let data = std.sys.Random.bytes(n.to_u64()) catch { _ => fail make_err(CLS_OS_ERROR, "system random unavailable") }
     new_bytes(mut vm, data)
 }

@@ -20,9 +20,14 @@ pub struct GuardRequest {
     pub target: str = ""
     /// Extra context (fd, size, ...); empty when not applicable.
     pub detail: str = ""
+    /// Per-invocation guard channel token (set by the embedding host when the
+    /// guard needs to associate an operation with one concurrent run/thread).
+    pub channel: str = ""
 }
 
 /// `shareable` so layers over `std.sys.{Fs,Net,Process,Random}` can consult it.
+/// `channel` is carried on every request and is inherited by Python child
+/// threads through the shared Vm.
 pub shareable service HostGuard default HostGuard.Allow {
     fn check(req: GuardRequest) -> GuardDecision;
 }

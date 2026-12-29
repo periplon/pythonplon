@@ -1,7 +1,7 @@
 /// Host process execution for `subprocess` via the `std.sys.Process` service.
 namespace pythonplon.domain
 
-pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = kwargs
     if args.len() < 1 {
         fail make_err(CLS_TYPE_ERROR, "proc_run expected argv list")
@@ -27,7 +27,7 @@ pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
         let cwd = str_content(vm, cwd_id)
         if cwd.len() > 0 { std.sys.in_dir(mut mut_cmd, cwd) }
     }
-    if guard_denial("process.run".clone(), cmd_text.clone(), "".clone()) is .Some(e) { fail e }
+    if guard_denial(vm.guard_channel.clone(), "process.run".clone(), cmd_text.clone(), "".clone()) is .Some(e) { fail e }
     let out = std.sys.Process.run_status(mut_cmd) catch {
         e => fail make_err(CLS_OS_ERROR, "process execution failed: ${e.path}")
     }
@@ -42,22 +42,23 @@ pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     new_tuple(mut vm, move tup)
 }
 
-pub fn host_proc_pid(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Process, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_proc_pid(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Process, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = vm
     let _ = args
     let _ = kwargs
-    .Int(std.sys.Process.pid().to_i64())
+    // Sandboxed interpreter never exposes the host PID to Python code.
+    .Int(1)
 }
 
-pub fn host_proc_kill(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Process, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_proc_kill(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Process, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 2 { fail make_err(CLS_TYPE_ERROR, "kill expected pid and signal") }
     let pidv = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "kill expected int pid")
     let sigv = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "kill expected int signal")
     if pidv < 0 { fail make_err(CLS_VALUE_ERROR, "negative pid") }
-    if guard_denial("process.kill".clone(), "${pidv}".clone(), "signal ${sigv}".clone()) is .Some(e) { fail e }
+    if guard_denial(vm.guard_channel.clone(), "process.kill".clone(), "${pidv}".clone(), "signal ${sigv}".clone()) is .Some(e) { fail e }
     std.sys.Process.kill(pidv.to_u64(), sigv.to_i32()) catch { _ => fail make_err(CLS_OS_ERROR, "kill failed") }
     Value.None
 }

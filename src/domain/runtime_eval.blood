@@ -11,12 +11,12 @@ for pair in _iattrs_1 {
     .None
 }
 
-fn dict_lookup_name(prog: Program, mut vm: Vm, did: u32, name: str) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+fn dict_lookup_name(prog: Program, mut vm: Vm, did: u32, name: str) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let k = new_str(mut vm, name)
     dict_get_with_key(prog, mut vm, did, k)?
 }
 
-pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Vec<(u32, Value)>, is_exec: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Vec<(u32, Value)>, is_exec: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = kwargs
     if args.len() < 1 {
         fail make_err(CLS_TYPE_ERROR, "eval/exec expected at least 1 argument")
@@ -107,7 +107,7 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
         }
         if mut_val is .None {
             let vsym2 = vm_intern(mut vm, nm.clone())
-            if builtin_vars_get(vm, vsym2) is .Some(bv) { mut_val = .Some(bv) }
+            if builtin_lookup_allowed(vm, call_env, vsym2) is .Some(bv) { mut_val = .Some(bv) }
         }
         if mut_val is .Some(v) { env_define(mut vm, env, i.to_u32(), v) }
     }

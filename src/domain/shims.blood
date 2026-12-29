@@ -9205,7 +9205,6 @@ _perf_ns = __pythonplon_time_perf_counter_ns
 _perf = __pythonplon_time_perf_counter
 _time_v = __pythonplon_time_time
 _time_ns_v = __pythonplon_time_time_ns
-_sleep = __pythonplon_time_sleep
 
 timezone = 0
 altzone = 0

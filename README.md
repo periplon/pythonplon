@@ -197,8 +197,9 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   cancellation and `iscoroutine*`). `inspect` and `cmath` shims are included as well.
   The loop uses a real monotonic clock (`std.perf.now_ns` through the native `time` module):
   `loop.time()` advances with real elapsed time, `asyncio.sleep(delay)` and `time.sleep(delay)`
-  really wait for that duration (in-process busy-wait), and timers fire in real deadline order
-  while other tasks continue to be scheduled cooperatively.
+  really wait for that duration using `std.sys.Clock.sleep` slices (checking the VM wall-clock
+  deadline and charging the step budget), and timers fire in real deadline order while other
+  tasks continue to be scheduled cooperatively.
 - The `time` shim provides real monotonic/perf-counter clocks (`std.perf.now_ns`), real sleeping
   (`time.sleep`), UTC wall-clock `time.time()`/`time.time_ns()`, and calendar functions
   (`gmtime`/`localtime`/`strftime`/`strptime`/`mktime`/`asctime`/`ctime`/`struct_time`/
@@ -225,8 +226,10 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   `os.lstat` does not; `OSError` carries `errno`/`filename`. `subprocess` runs real processes
   through `std.sys.Process` (`run`, `Popen`, `check_output`, `call`, `shell=True`) and `socket`
   supports real TCP via `std.sys.Net`, also backing `asyncio.open_connection`/`start_server`
-  stream reader/writer pairs. `os.urandom` uses `std.sys.Random`; `os.getpid`/`os.kill` use
-  `std.sys.Process`; `os.chmod`/`lchmod` invoke host chmod; `os.pipe` is an in-process byte
+  stream reader/writer pairs. `os.urandom` uses `std.sys.Random`; `os.getpid` reports a
+  sandbox-virtual pid (1) and `os.kill` uses the guarded `std.sys.Process`; internal
+  `__pythonplon_*` host builtins are hidden from user modules/`builtins`/eval (visible only to
+  shim modules); `os.chmod`/`lchmod` invoke host chmod; `os.pipe` is an in-process byte
   stream with real write/read/close semantics. `sqlite3` delegates SQL execution to the host
   `sqlite3` CLI. `ctypes` provides the data-model types (`sizeof`, `Structure`/`Union`, arrays,
   buffers, pointers) while `CDLL` reports dynamic loading unsupported. `os.times` and signal
