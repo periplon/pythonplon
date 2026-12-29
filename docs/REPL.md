@@ -39,8 +39,9 @@ application session in `src/application/repl.blood`.
   is piped the loop deliberately uses canonical OS line editing with the same I/O pump instead
   of raw ANSI rendering (no history/tab/paste editing), preserving byte-for-byte pipe transcripts.
   When stdin is a TTY but stderr is redirected, the raw editor renders through `/dev/tty` if a
-  controlling terminal is available and falls back to canonical editing otherwise, so redirected
-  logs never receive ANSI control sequences.
+  controlling terminal is available, otherwise through stdout when stdout is a TTY, and falls
+  back to canonical editing only when no terminal output sink exists; redirected logs never
+  receive ANSI control sequences.
 - **Expression display**: every top-level expression statement is displayed with `repr`, including
   multiple expressions on one line (`1; 2` prints `1` then `2`), `print(3); 4` (`3` then `4`), and
   expressions at top level inside `if`/`for` blocks. `None` is suppressed. Expressions inside
@@ -149,16 +150,16 @@ The interactive signal watcher (`src/adapters/repl_signals.blood`) is opened on 
 for each session and supplied as `pythonplon.ports.Interrupts.Watch`; non-interactive and worker
 paths use `Interrupts.Off` (worker threads are also skipped by the main-thread interrupt check).
 Stale signals are cleared when an entry is accepted and at session start, and interrupt polling
-only runs while a REPL entry is executing (`vm.interrupts_armed`). `vm_poll_builtin` checks the
+runs while an execution is armed (`vm.interrupts_armed`). `vm_poll_builtin` checks the
 deadline and consumes interrupts for long builtins (`vm_builtin_tick`/`vm.poll_ticks` throttle
 sort comparators and collection loops); `io_request_vm` waits on its reply channel in short
 slices, takes the interrupt, sets the shared `IoClient.cancel` flag and raises after the pump
 returns `IoStatus.Cancelled`. The pump (`PumpInput`) polls fd 0 with `std.sys.Poll` when stdin is
-interruptible (TTY/pipe/regular file), falling back to blocking reads for capture streams. CLI
-script/batch runs use `run_program_streamed` under an `Interrupts.Watch` signal layer and arm the
-VM, so Ctrl-C interrupts long loops and sliced builtins there as well; embedded capture runs
-preload `Vm.capture_stdin` automatically from ambient host `Stdio` (non-TTY) or through the
-`run_*_with_input` APIs.
+interruptible (TTY/pipe/regular file), falling back to blocking reads for capture streams. All
+run paths (interactive REPL, initial `-i` block, CLI script/batch, and embedded capture/stream
+runs) arm the VM for interrupt polling; CLI runs wrap execution in `Interrupts.Watch`.
+Embedded capture runs preload `Vm.capture_stdin` automatically from ambient host `Stdio` streams
+(Capture/pipe/redirect) or through the `run_*_with_input` APIs.
 
 ## Testing and visual evidence
 

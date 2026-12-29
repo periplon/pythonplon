@@ -49,10 +49,10 @@ Type "help", "copyright", "credits" or "license" for more information.
   for a blank line, brackets/triple strings/backslashes continue, errors recover without losing
   state, and imports/modules persist across entries. On a real TTY the prompt provides raw-mode
   history/cursor/grapheme editing, tab completion, bracketed multi-line paste and Ctrl-C prompt
-  cancel (rendering through `/dev/tty` when stderr is redirected); a scoped I/O pump streams
+  cancel (rendering through `/dev/tty` or stdout TTY when stderr is redirected); a scoped I/O pump streams
   output live and backs `input()`/`sys.stdin.read*` in the REPL, `-i` initial block, script/batch
-  modes, and embedded capture hosts (ambient `Stdio` or `run_*_with_input`); SIGINT during both
-  interactive sessions and script/batch runs at VM checkpoints and in sliced long
+  modes, and embedded capture hosts (ambient `Stdio` or `run_*_with_input`); SIGINT in
+  interactive, script/batch and embedded runs at VM checkpoints and in sliced long
   builtins (`time.sleep`, iteration/sort, file/FIFO/network I/O, blocked stdin reads) raises
   catchable `KeyboardInterrupt`; tracebacks carry the full call stack with
   file/line frames; syntax errors show source carets; `sys.displayhook` overrides, non-str
@@ -210,9 +210,9 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
   `asyncio` event loop), `t3_stdlib_and_language_gaps.py` (76 checks covering the stdlib,
   language and real OS-thread completion work), and `t3_stdlib_os_io_re.py` (118 checks covering
   os/io/re plus csv/StringIO fast-path edge cases and `%` formatting). The REPL additionally has
-  **48 / 48** differential pipe scenarios (`tests/tools/repl_conformance.py`) and **6 / 6** real-PTY
-  checks (`tests/tools/repl_pty.py`, including a full captured visual transcript, a redirected-
-  stderr raw-editor check, a script-mode SIGINT check, and an
+  **48 / 48** differential pipe scenarios (`tests/tools/repl_conformance.py`) and **7 / 7** real-PTY
+  checks (`tests/tools/repl_pty.py`, including a full captured visual transcript, redirected-
+  stderr raw-editor `/dev/tty` and stdout-fallback checks, a script-mode SIGINT check, and an
   editor/completion/paste/interrupt/input/streaming session).
 - Standard library: the CLI discovers the host Python 3.9 `Lib/` tree (or `PYTHONPLON_PATH` /
   `PYTHONPLON_STDLIB`), recursively parses imported `.py` files into the shared arena, and runs

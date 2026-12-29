@@ -13,6 +13,11 @@ pub enum LineOutcome {
 
 fn term_write(client: pythonplon.domain.IoClient, tty_raw: i32, s: str) needs { std.sys.Fs } {
     if s.len() == 0 { return () }
+    if tty_raw == -2 {
+        let rep = pythonplon.domain.io_request(client, .WriteOut, s.clone())
+        let _ = rep
+        return ()
+    }
     if tty_raw >= 0 {
         let wfd = std.os.from_raw(tty_raw)
         let payload = std.bytes.of_str(s)
@@ -360,8 +365,16 @@ pub fn read_line_editor(client: pythonplon.domain.IoClient, session: pythonplon.
         } catch {
             std.sys.IoError { .. } => .None
         }
-        let .Some(tfd) = opened else { return LineOutcome.Fallback }
-        tty_raw = std.os.into_raw(move tfd)
+        match opened {
+            .Some(tfd) => { tty_raw = std.os.into_raw(move tfd) }
+            .None => {
+                if std.sys.Stdio.is_tty(1) {
+                    tty_raw = -2
+                } else {
+                    return LineOutcome.Fallback
+                }
+            }
+        }
     }
     let fd = std.os.from_raw(0)
     let raw: Option<std.sys.TtyMode> = try {

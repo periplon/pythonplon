@@ -659,6 +659,70 @@ def redirected_stderr_editor_check(bin_path, timeout=10.0):
         os.close(master)
 
 
+def stdout_fallback_editor_check(bin_path, timeout=10.0):
+    """Raw editing with stderr redirected and no ctty falls back to stdout TTY."""
+    master, slave = pty.openpty()
+    set_winsize(slave, rows=30, cols=100)
+    env = dict(os.environ, TERM="xterm-256color", LC_ALL="en_US.UTF-8", PYTHONSTARTUP="")
+    proc = subprocess.Popen(
+        [bin_path, "-q"],
+        stdin=slave,
+        stdout=slave,
+        stderr=subprocess.PIPE,
+        close_fds=True,
+        start_new_session=True,
+        env=env,
+    )
+    os.close(slave)
+    os.set_blocking(master, False)
+    os.set_blocking(proc.stderr.fileno(), False)
+    tty_buf = b""
+    err_buf = b""
+
+    def pump(limit=0.2):
+        nonlocal tty_buf, err_buf
+        end = time.time() + limit
+        while time.time() < end:
+            r, _, _ = select.select([master, proc.stderr.fileno()], [], [], 0.02)
+            for fd in r:
+                try:
+                    data = os.read(fd, 65536)
+                except OSError:
+                    data = b""
+                if fd == master:
+                    tty_buf += data
+                else:
+                    err_buf += data
+
+    try:
+        deadline = time.time() + timeout
+        while b"\x1b[?2004h>>> " not in tty_buf and time.time() < deadline:
+            pump(0.1)
+        assert b"\x1b[?2004h>>> " in tty_buf, f"stdout raw prompt missing: {tty_buf!r}"
+        os.write(master, b"2+3\r")
+        deadline = time.time() + timeout
+        while b"5\r\n" not in tty_buf and time.time() < deadline:
+            pump(0.1)
+        assert b"5\r\n" in tty_buf, f"stdout fallback result missing: {tty_buf[-200:]!r}"
+        deadline = time.time() + timeout
+        while tty_buf.count(b"\x1b[?2004h>>> ") < 3 and time.time() < deadline:
+            pump(0.1)
+        assert b"\x1b[?2004h>>> " in tty_buf[-200:], f"next stdout prompt missing: {tty_buf[-200:]!r}"
+        os.write(master, b"\x04")
+        end = time.time() + timeout
+        while time.time() < end and proc.poll() is None:
+            pump(0.05)
+        assert proc.poll() is not None, "stdout fallback editor did not exit"
+        rc = proc.wait(timeout=1.0)
+        assert rc == 0, f"stdout fallback exit {rc}"
+        assert b">>>" not in err_buf and b"\x1b" not in err_buf, f"ANSI leaked to stderr pipe: {err_buf!r}"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        os.close(master)
+
+
 def script_interrupt_check(bin_path, timeout=10.0):
     """SIGINT interrupts a long builtin in a non-interactive script run."""
     proc = subprocess.Popen(
@@ -697,12 +761,14 @@ def main():
     assert b">>> " in raw_eof and b"Traceback" not in raw_eof
     editor_pty_checks(args.bin, args.timeout)
     redirected_stderr_editor_check(args.bin, args.timeout)
+    stdout_fallback_editor_check(args.bin, args.timeout)
     script_interrupt_check(args.bin, args.timeout)
     print("PASS full_pty_visual session")
     print("PASS stream_tty_prompt_split")
     print("PASS eof_pty_exit")
     print("PASS editor_completion_paste_interrupt_input_streaming")
     print("PASS redirected_stderr_raw_editor")
+    print("PASS stdout_fallback_raw_editor")
     print("PASS script_mode_sigint")
     if args.visual_out:
         out_dir = args.visual_out
@@ -736,7 +802,7 @@ def main():
                     check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
                 print(f"WROTE {args.png}")
-    print("SUMMARY passed=6 failed=0")
+    print("SUMMARY passed=7 failed=0")
 
 
 if __name__ == "__main__":
