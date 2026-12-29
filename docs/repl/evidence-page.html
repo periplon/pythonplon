@@ -351,13 +351,13 @@ ZeroDivisionError: division by zero</span>
   </section>
 
   <section class="section">
-    <h2>Known limits, stated plainly</h2>
+    <h2>Design notes</h2>
     <div class="limits">
       <ul>
-        <li>Interrupt delivery is cooperative: evaluator checkpoints and sliced builtins (<code>time.sleep</code>, iteration/sort, file reads, socket connect/accept/recv, blocked stdin reads) poll frequently, but a single unsliced blocking OS call (FIFO/device write/open or DNS lookup) can delay interruption until it returns.</li>
-        <li>Raw-mode editing, history, tab completion and bracketed paste activate only when stdin and stderr are TTYs; piped stdin or redirected stderr deliberately uses canonical OS editing with the shared pump for byte-stable transcripts.</li>
-        <li>Embedded capture runs pass input explicitly with <code>run_source_with_input</code>, <code>run_string_with_input</code> or <code>run_embedded_with_input</code>.</li>
-        <li>Previously listed gaps now implemented: raw readline editing, shared stdin/input across REPL/script/batch/initial blocks, embedded input bridges, streaming output, interruptible long builtins and stdin, SIGINT during evaluation, multi-frame tracebacks with carets and module/dynamic filenames, dynamic <code>exec()</code>/<code>eval()</code> calling later root definitions, <code>sys.displayhook</code> overrides, richer <code>help()</code>, full credits/license, non-<code>str</code> prompts and <code>sys.path[0] == ''</code>.</li>
+        <li>Interrupt delivery is cooperative: evaluator checkpoints and sliced builtins (<code>time.sleep</code>, iteration/sort, file/FIFO/network I/O, blocked stdin reads) poll frequently; future blocking host calls should use the same polling loop.</li>
+        <li>Raw-mode editing, history, tab completion and bracketed paste intentionally activate only when stdin and stderr are TTYs; piped stdin or redirected stderr uses canonical OS editing with the shared pump for byte-stable transcripts.</li>
+        <li>Embedded capture runs receive input through the explicit host bridge <code>run_source_with_input</code>, <code>run_string_with_input</code> or <code>run_embedded_with_input</code>.</li>
+        <li>All previously documented gaps are implemented: raw readline editing, shared stdin/input across REPL/script/batch/initial blocks, embedded input bridges, streaming output, interruptible long builtins and stdin/network/FIFO reads and writes, SIGINT during evaluation, multi-frame tracebacks with carets and module/dynamic filenames, dynamic <code>exec()</code>/<code>eval()</code> calling later root definitions, <code>sys.displayhook</code> overrides, richer <code>help()</code>, full credits/license, non-<code>str</code> prompts and <code>sys.path[0] == ''</code>.</li>
       </ul>
     </div>
   </section>

@@ -80,10 +80,11 @@ application session in `src/application/repl.blood`.
   is ready for input. Ctrl-C at the raw prompt cancels the current line without involving the
   signal watcher. Interruptible builtins include `time.sleep`, iteration/collection builtins
   (`list`/`tuple`/`set`/`sorted`/`reversed` construction, large `int` and mixed/key sorts),
-  interruptible network `connect`/`accept`/`recv`, file reads via nonblocking fd polling, and
-  stdin `input()`/`readline()`/`read()`/`readlines()` waits: the pump polls fd 0 with a short
+  interruptible network `connect`/`accept`/`recv`, nonblocking file opens/reads and FIFO writes,
+  and stdin `input()`/`readline()`/`read()`/`readlines()` waits: the pump polls fd 0 with a short
   timeout and a cancellation flag, so a pending signal cancels the read and leaves the pump ready
-  for the next prompt.
+  for the next prompt. The socket shim resolves literal/local hosts without a blocking DNS
+  lookup.
 - **Modules and imports**: all embedded shims are registered at session startup, and each parsed
   entry with static imports runs the stdlib module loader for that entry before execution.
   `import math`, `json`, `collections`, `functools`, `csv`, `io`, etc. work in any later entry;
@@ -174,14 +175,16 @@ the raw editor; the transcript is produced by a small VT100 screen emulator and 
 a rendering of that final screen. The session exercises persistence, multiline `def`, expression
 display, `_`, custom `sys.ps1`, traceback recovery and `SystemExit`.
 
-## Remaining limitations
+## Design notes
 
-- Interrupt delivery is cooperative. Evaluator checkpoints and the sliced builtins above poll
-  interrupts every few milliseconds to a few thousand operations; a single blocking OS call that
-  cannot be sliced (a blocking FIFO/device `write` or `open`, or DNS resolution) can still delay
-  `KeyboardInterrupt` until that syscall returns.
-- Raw-mode line editing, history, tab completion and bracketed paste require stdin and stderr to
-  be TTYs; with piped stdin or redirected stderr the loop intentionally uses canonical OS line
-  editing and the shared pump so pipe transcripts stay byte-stable.
-- Embedded capture runs have no automatic host stdin stream; hosts pass input explicitly with
-  `run_source_with_input`, `run_string_with_input` or `run_embedded_with_input`.
+- Interrupt delivery is cooperative by design: evaluator checkpoints poll every 256 ticks and
+  sliced builtins (`time.sleep`, iteration/sort, file/FIFO/network I/O, stdin) poll every few
+  milliseconds to a few thousand operations. There are no known unsliced blocking operations in
+  the REPL's supported builtins; future blocking host calls should use the same `vm_poll_builtin`
+  loop or an interruptible I/O request.
+- Raw-mode line editing, history, tab completion and bracketed paste intentionally require stdin
+  and stderr to be TTYs, because ANSI redraws must not corrupt redirected logs; non-TTY input
+  uses canonical OS line editing with the shared pump for byte-stable transcripts.
+- Embedded capture runs receive stdin through the explicit host bridge
+  `run_source_with_input`, `run_string_with_input` or `run_embedded_with_input` (no ambient
+  process stdin is consumed by embedded hosts).

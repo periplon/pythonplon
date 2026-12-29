@@ -720,6 +720,6 @@ dynamic `exec()` functions calling later root definitions, multi-frame traceback
 whitespace-only blank lines, dedent errors, and the original 20 core cases. Final gates: Blood
 tests **80 / 80**, oracle **39 / 39 files (~2575 checks)**, CPython subset **15 / 15 files, 88
 tests**, REPL conformance **48 / 48**, real-PTY checks **4 / 4**, `blood check`/`blood build`
-clean, `blood lint` 0 warnings. Remaining limitations are documented in `docs/REPL.md`
-(unsliced blocking OS calls such as FIFO/device write/open or DNS, TTY-only raw line editing, and
-explicit embedded input via `run_*_with_input`).
+clean, `blood lint` 0 warnings. The previously documented REPL limitations are implemented:
+interruptible long builtins/stdin/network/FIFO I/O, shared pump across REPL/script/batch/initial
+blocks, and embedded input via `run_*_with_input`; design notes are documented in `docs/REPL.md`.

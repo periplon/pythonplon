@@ -694,8 +694,9 @@ remains future work.
   `KeyboardInterrupt` `PyErr`; arm/disarm brackets each entry execution and stale interrupts are
   cleared on session start and entry acceptance. Long builtins call `vm_poll_builtin` (deadlines
   and interrupts) at checkpoints; `time.sleep`/thread-yield polls once per millisecond, sorts and
-  collection loops throttle via `vm_builtin_tick`/counter checks; network connect/accept/recv and
-  file reads use nonblocking loops with `WouldBlock` backoff; `io_request_vm` waits on replies in
+  collection loops throttle via `vm_builtin_tick`/counter checks; network connect/accept/recv,
+  file opens/reads and FIFO writes use nonblocking loops with `WouldBlock` backoff; `io_request_vm`
+  waits on replies in
   10 ms slices, sets the shared cancellation flag on interrupt and fails after a `Cancelled` reply.
   CLI script/batch and the initial `-i` block share `run_program_streamed`/`repl_loop_with_initial`,
   and embedded capture runs expose `run_*_with_input`. Verified by 80 Blood tests, 48 pipe

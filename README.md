@@ -51,8 +51,8 @@ Type "help", "copyright", "credits" or "license" for more information.
   history/cursor/grapheme editing, tab completion, bracketed multi-line paste and Ctrl-C prompt
   cancel; a scoped I/O pump streams output live and backs `input()`/`sys.stdin.read*` in the REPL,
   `-i` initial block, and script/batch modes; SIGINT at VM checkpoints and in sliced long
-  builtins (`time.sleep`, iteration/sort, file reads, socket connect/accept/recv, blocked stdin
-  reads) raises catchable `KeyboardInterrupt`; tracebacks carry the full call stack with
+  builtins (`time.sleep`, iteration/sort, file/FIFO/network I/O, blocked stdin reads) raises
+  catchable `KeyboardInterrupt`; tracebacks carry the full call stack with
   file/line frames; syntax errors show source carets; `sys.displayhook` overrides, non-str
   prompts, `sys.path[0] == ''`, fuller `help()` and full `credits`/`license` texts work;
   `exit()`/`quit()`/`sys.exit` status handling, `-q` quiet banner, per-entry

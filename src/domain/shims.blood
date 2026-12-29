@@ -4510,6 +4510,14 @@ def resolve(p, strict=False):
             raise
         return normpath(ap)
 
+def is_fifo(p):
+    try:
+        t = _stat_tuple(p)
+        mode = t[2]
+        return mode != 0 and (mode & 61440) == 4096
+    except OSError:
+        return False
+
 def read_file(p):
     data = __pythonplon_fs_read(abspath(p))
     return list(data)
@@ -4923,6 +4931,10 @@ def write(fd, data):
     vals = _vfs.to_bytes_list(data)
     p = _fds[fd][0]
     flags = _fds[fd][2]
+    if _vfs.is_fifo(p):
+        __pythonplon_fs_write(p, bytes(vals))
+        _fds[fd][1] = _fds[fd][1] + len(vals)
+        return len(vals)
     buf = _vfs.read_file(p)
     pos = _fds[fd][1]
     if (flags & O_APPEND) != 0:
@@ -5564,13 +5576,17 @@ class FileIO(RawIOBase):
         if "x" in mode and _vfs.exists(p):
             raise FileExistsError("File exists: " + p)
         if "w" in mode:
-            _vfs.write_file(p, [], False)
+            if not _vfs.is_fifo(p):
+                _vfs.write_file(p, [], False)
         elif "x" in mode:
-            _vfs.write_file(p, [], False)
+            if not _vfs.is_fifo(p):
+                _vfs.write_file(p, [], False)
         elif "a" in mode:
             if not _vfs.exists(p):
-                _vfs.write_file(p, [], False)
-            self._pos = len(_vfs.read_file(p))
+                if not _vfs.is_fifo(p):
+                    _vfs.write_file(p, [], False)
+            if not _vfs.is_fifo(p):
+                self._pos = len(_vfs.read_file(p))
         else:
             if _vfs.isdir(p):
                 raise IsADirectoryError("Is a directory: " + p)
@@ -5619,6 +5635,10 @@ class FileIO(RawIOBase):
         p = self._path
         if not _vfs.exists(p):
             _vfs.write_file(p, [], False)
+        if _vfs.is_fifo(p):
+            _vfs.write_file(p, vals, False)
+            self._pos = self._pos + len(vals)
+            return len(vals)
         if self._append:
             self._pos = len(_vfs.read_file(p))
         buf = _vfs.read_file(p)
