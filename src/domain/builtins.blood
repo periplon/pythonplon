@@ -2050,7 +2050,7 @@ fn math_round_like(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, kind
     let x = math_arg(args, 0, vm)?
     if std.f64.is_nan(x) { fail make_err(CLS_VALUE_ERROR, "cannot convert float NaN to integer") }
     if std.f64.is_infinite(x) { fail make_err(CLS_OVERFLOW_ERROR, "cannot convert float infinity to integer") }
-    let r: f64 = if kind is .Floor { std.f64.floor(x) } else if kind is .Ceil { std.f64.ceil(x) } else { if x >= 0.0 { std.f64.floor(x) } else { std.f64.ceil(x) } }
+    let r: f64 = if kind is .Floor { std.f64.floor(x) } else if kind is .Ceil { std.f64.ceil(x) } else { std.f64.trunc(x) }
     float_to_py_int(mut vm, r)?
 }
 
@@ -2061,7 +2061,7 @@ fn math_unary(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, kind: Mat
     let r: f64 = if kind is .Sqrt {
         if x < 0.0 { fail make_err(CLS_VALUE_ERROR, "math domain error") }
         std.f64.sqrt(x)
-    } else if kind is .Fabs { if x < 0.0 { - x } else { x } }
+    } else if kind is .Fabs { std.f64.abs(x) }
     else if kind is .Sin { std.f64.sin(x) }
     else if kind is .Cos { std.f64.cos(x) }
     else if kind is .Tan { std.f64.tan(x) }
@@ -2071,17 +2071,9 @@ fn math_unary(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, kind: Mat
     else if kind is .Exp { std.f64.exp(x) }
     else if kind is .Log2 { if x <= 0.0 { fail make_err(CLS_VALUE_ERROR, "math domain error") }; std.f64.log2(x) }
     else if kind is .Log10 { if x <= 0.0 { fail make_err(CLS_VALUE_ERROR, "math domain error") }; std.f64.log10(x) }
-    else if kind is .Sinh { (std.f64.exp(x) - std.f64.exp(- x)) * 0.5 }
-    else if kind is .Cosh { (std.f64.exp(x) + std.f64.exp(- x)) * 0.5 }
-    else if kind is .Tanh {
-        if x > 20.0 { 1.0 }
-        else if x < -20.0 { -1.0 }
-        else {
-            let ep = std.f64.exp(x)
-            let em = std.f64.exp(- x)
-            (ep - em) / (ep + em)
-        }
-    }
+    else if kind is .Sinh { std.f64.sinh(x) }
+    else if kind is .Cosh { std.f64.cosh(x) }
+    else if kind is .Tanh { std.f64.tanh(x) }
     else if kind is .Erf { std.f64.erf(x) }
     else if kind is .Erfc { std.f64.erfc(x) }
     else if kind is .Asinh {
@@ -2169,23 +2161,14 @@ fn math_frexp(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value 
         let sexp = ((sb >> 52) & 0x7FF).to_i64()
         let sfrac = sb & ((1u64 << 52) - 1)
         let mbits = (1022u64 << 52) | sfrac
-        (f64_from_bits(mbits), sexp - 1022 - 54)
+        (std.f64.from_bits(mbits), sexp - 1022 - 54)
     } else {
         let mbits = (1022u64 << 52) | frac
-        (f64_from_bits(mbits), exp - 1022)
+        (std.f64.from_bits(mbits), exp - 1022)
     }
     let mm = if neg { - mant } else { mant }
     let pair: Vec<Value> = [.Float(mm), .Int(e)]
     new_tuple(mut vm, move pair)
-}
-
-fn f64_from_bits(bits: u64) -> f64 {
-    // Construct via scale of 1.0 bits using powers; use math from bits not directly available.
-    let sign = if (bits >> 63) != 0 { -1.0 } else { 1.0 }
-    let exp = ((bits >> 52) & 0x7FF).to_i64() - 1023
-    let frac = bits & ((1u64 << 52) - 1)
-    let mant = 1.0 + frac.to_f64() / 4503599627370496.0
-    sign * mant * std.f64.exp2(exp.to_f64())
 }
 
 fn math_ulp(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {

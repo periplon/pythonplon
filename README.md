@@ -143,7 +143,7 @@ rules and key decisions.
 
 ## Development
 
-Requires Blood 0.0.25 (or compatible) and Clang 16+.
+Requires Blood 0.0.27 (or compatible) and Clang 16+.
 
 ```sh
 blood test                      # Blood unit tests (55 tests across lexer/parser/embedding/demo/language)
