@@ -10,8 +10,16 @@ fn mod_fn(mut attrs: Vec<(u32, Value)>, mut vm: Vm, name: str, id: BuiltinId) {
     mod_attr(mut attrs, mut vm, name, .Builtin(id))
 }
 
-pub fn import_module(prog: Program, mut vm: Vm, name: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn import_module(prog: Program, mut vm: Vm, name: str) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     import_module_scoped(prog, mut vm, name, 0, "")?
+}
+
+priv fn byte_slice(s: str, start: u64, end: u64) -> str {
+    let a = s.floor_char_boundary(start)
+    let b = s.floor_char_boundary(end)
+    if a >= b { return "" }
+    let v: view str = s[a..b]
+    v.to_owned()
 }
 
 fn last_dot(s: str) -> u64 {
@@ -20,27 +28,46 @@ fn last_dot(s: str) -> u64 {
 
 pub fn parent_name(s: str) -> str {
     let d = last_dot(s)
-    if d == std.u64.MAX { "" } else { str_char_slice(s, 0, d) }
+    if d == std.u64.MAX { "" } else { byte_slice(s, 0, d) }
 }
 
 fn resolve_relative_name(name: str, level: u32, package: str) -> str {
+    if package.len() == 0 { return "" }
     let base = package.clone()
     let mut_rounds: u32 = level - 1
     while mut_rounds > 0 {
         let d = last_dot(base)
-        if d == std.u64.MAX { base = "" } else { base = str_char_slice(base, 0, d) }
+        if d == std.u64.MAX {
+            if mut_rounds > 1 { return "" }
+            base = ""
+        } else {
+            base = byte_slice(base, 0, d)
+        }
         mut_rounds -= 1
     }
     if name.len() == 0 {
         base
     } else if base.len() == 0 {
-        name.clone()
+        ""
     } else {
         "${base}.${name}"
     }
 }
 
-fn find_loaded_module(vm: Vm, name: str) -> Option<Value> {
+fn find_loaded_module(prog: Program, mut vm: Vm, name: str) -> Option<Value> needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    if vm.sys_modules is .Dict(did) {
+        let k = new_str(mut vm, name)
+        if dict_get_with_key(prog, mut vm, did, k)? is .Some(v) {
+            if v is .None {
+                fail make_err(CLS_MODULE_NOT_FOUND_ERROR, "import of ${name} halted; None in sys.modules")
+            }
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+fn find_loaded_module_fast(vm: Vm, name: str) -> Option<Value> {
     for i in 0..vm.modules.len() {
         if vm.modules[i].ok && vm.modules[i].name == name {
             return .Some(.Module(i.to_u32()))
@@ -49,7 +76,7 @@ fn find_loaded_module(vm: Vm, name: str) -> Option<Value> {
     .None
 }
 
-fn register_loaded(prog: Program, mut vm: Vm, name: str, v: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+fn register_loaded(prog: Program, mut vm: Vm, name: str, v: Value) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } {
     if vm.sys_modules is .Dict(did) {
         let k = new_str(mut vm, name)
         dict_set(prog, mut vm, did, k, v) catch { PyErr { .. } => return false }
@@ -57,7 +84,7 @@ fn register_loaded(prog: Program, mut vm: Vm, name: str, v: Value) -> bool needs
     true
 }
 
-fn unregister_loaded(prog: Program, mut vm: Vm, name: str) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+fn unregister_loaded(prog: Program, mut vm: Vm, name: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } {
     if vm.sys_modules is .Dict(did) {
         let k = new_str(mut vm, name)
         return dict_delete(prog, mut vm, did, k) catch { PyErr { .. } => false }
@@ -67,7 +94,7 @@ fn unregister_loaded(prog: Program, mut vm: Vm, name: str) -> bool needs {std.sy
 
 fn path_parent(path: str) -> str {
     let d = path.rfind("/") ?? std.u64.MAX
-    if d == std.u64.MAX { "." } else { str_char_slice(path, 0, d) }
+    if d == std.u64.MAX { "." } else if d == 0 { "/" } else { byte_slice(path, 0, d) }
 }
 
 fn env_lookup_sym(vm: Vm, env: u32, sym: u32) -> Option<Value> {
@@ -79,21 +106,21 @@ fn env_lookup_sym(vm: Vm, env: u32, sym: u32) -> Option<Value> {
     .None
 }
 
-pub fn import_module_scoped(prog: Program, mut vm: Vm, name: str, level: u32, package: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn import_module_scoped(prog: Program, mut vm: Vm, name: str, level: u32, package: str) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let full = if level > 0 { resolve_relative_name(name, level, package) } else { name.clone() }
     if full.len() == 0 {
         fail make_err(CLS_IMPORT_ERROR, "attempted relative import with no known parent package")
     }
-    if find_loaded_module(vm, full.clone()) is .Some(m) { return m }
+    if find_loaded_module(prog, mut vm, full)? is .Some(m) { return m }
     // Import parent packages first (for dotted names).
     let dot = last_dot(full)
     if dot != std.u64.MAX {
-        let parent = str_char_slice(full, 0, dot)
+        let parent = byte_slice(full, 0, dot)
         let pm = import_module_scoped(prog, mut vm, parent, 0, "")?
         let _ = pm
-        if find_loaded_module(vm, full.clone()) is .Some(m) { return m }
+        if find_loaded_module(prog, mut vm, full)? is .Some(m) { return m }
     }
-    if full == "builtins" { return build_builtins_module(prog, mut vm)? }
+    if full == "builtins" { return build_builtins_module(prog, mut vm) }
     if full == "math" {
         let mm = build_math_module(mut vm)
         return finish_builtin(prog, mut vm, full, mm)
@@ -113,24 +140,25 @@ pub fn import_module_scoped(prog: Program, mut vm: Vm, name: str, level: u32, pa
     fail make_err(CLS_MODULE_NOT_FOUND_ERROR, "No module named '${full}'")
 }
 
-fn finish_builtin(prog: Program, mut vm: Vm, name: str, v: Value) -> Value  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+fn finish_builtin(prog: Program, mut vm: Vm, name: str, v: Value) -> Value  needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } {
     let _ = register_loaded(prog, mut vm, name, v)
     v
 }
 
-fn load_program_module(prog: Program, mut vm: Vm, idx: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn load_program_module(prog: Program, mut vm: Vm, idx: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let name = prog.mod_infos[idx.to_u64()].name.clone()
     let path = prog.mod_infos[idx.to_u64()].path.clone()
     let is_pkg = prog.mod_infos[idx.to_u64()].is_pkg
+    let is_shim = prog.mod_infos[idx.to_u64()].is_shim && name != "__main__"
     let body = prog.mod_infos[idx.to_u64()].body
     let env = new_env(mut vm, NO_ENV, .Module)
     let n_sym = vm_intern(mut vm, "__name__")
-    env_define(mut vm, env, n_sym, new_str(mut vm, name.clone()))
+    env_define(mut vm, env, n_sym, new_str(mut vm, name))
     let f_sym = vm_intern(mut vm, "__file__")
-    env_define(mut vm, env, f_sym, new_str(mut vm, path.clone()))
+    env_define(mut vm, env, f_sym, new_str(mut vm, path))
     let d_sym = vm_intern(mut vm, "__doc__")
     env_define(mut vm, env, d_sym, .None)
-    let pkg = if is_pkg { name.clone() } else { parent_name(name.clone()) }
+    let pkg = if is_pkg { name.clone() } else { parent_name(name) }
     let p_sym = vm_intern(mut vm, "__package__")
     env_define(mut vm, env, p_sym, new_str(mut vm, pkg))
     let l_sym = vm_intern(mut vm, "__loader__")
@@ -138,19 +166,25 @@ fn load_program_module(prog: Program, mut vm: Vm, idx: u32) -> Value needs {std.
     let s_sym = vm_intern(mut vm, "__spec__")
     env_define(mut vm, env, s_sym, .None)
     if is_pkg {
-        let dir = path_parent(path.clone())
+        let dir = path_parent(path)
         let items: Vec<Value> = [new_str(mut vm, dir)]
         let plist = new_list(mut vm, move items)
         let path_sym = vm_intern(mut vm, "__path__")
         env_define(mut vm, env, path_sym, plist)
     }
     let modid = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: name.clone(), attrs: Vec.new(), env, path: path.clone(), ok: true })
+    vm.modules.push(ModuleObj { name: name.clone(), attrs: Vec.new(), env, path: path.clone(), ok: true, is_shim })
     let mod_val: Value = .Module(modid)
-    let _ = register_loaded(prog, mut vm, name.clone(), mod_val)
+    let _ = register_loaded(prog, mut vm, name, mod_val)
     let prev_ce = vm.cur_env
+    let prev_cf = vm.cur_func
+    let prev_co = vm.cur_owner
+    let prev_fn = vm.filename.clone()
     vm.cur_env = env
     vm_frame_push_module_named(mut vm, path.clone())
+    vm.cur_func = std.u32.MAX
+    vm.cur_owner = NO_CLASS
+    vm.filename = path.clone()
     let res = exec_block(prog, mut vm, env, body) catch { e => {
         let final_err: PyErr = if e.trace.is_none() {
             let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone(), offset: e.offset, trace: e.trace.clone() }
@@ -160,20 +194,31 @@ fn load_program_module(prog: Program, mut vm: Vm, idx: u32) -> Value needs {std.
         }
         vm_frame_pop(mut vm)
         vm.cur_env = prev_ce
+        vm.cur_func = prev_cf
+        vm.cur_owner = prev_co
+        vm.filename = prev_fn
         vm.modules[modid.to_u64()].ok = false
-        let _ = unregister_loaded(prog, mut vm, name.clone())
+        let _ = unregister_loaded(prog, mut vm, name)
         fail final_err
     }}
     vm_frame_pop(mut vm)
     vm.cur_env = prev_ce
-    let _ = res
+    vm.cur_func = prev_cf
+    vm.cur_owner = prev_co
+    vm.filename = prev_fn
+    match res {
+        .Return(_) => fail syntax("'return' outside function", 0)
+        .Break => fail syntax("'break' outside loop", 0)
+        .Continue => fail syntax("'continue' not properly in loop", 0)
+        .Normal => {}
+    }
     // Attach submodule to its parent package.
     let pd = last_dot(name)
     if pd != std.u64.MAX {
-        let pn = str_char_slice(name, 0, pd)
-        let cn = str_char_slice(name, pd + 1, str_char_len(name))
+        let pn = byte_slice(name, 0, pd)
+        let cn = byte_slice(name, pd + 1, name.len())
         let csym = vm_intern(mut vm, cn)
-        if find_loaded_module(vm, pn) is .Some(.Module(pid)) {
+        if find_loaded_module_fast(vm, pn) is .Some(.Module(pid)) {
             let penv = vm.modules[pid.to_u64()].env
             if penv != NO_ENV {
                 env_define(mut vm, penv, csym, mod_val)
@@ -186,7 +231,7 @@ fn load_program_module(prog: Program, mut vm: Vm, idx: u32) -> Value needs {std.
 }
 
 /// Names exported by a module for `from mod import *`.
-pub fn module_star_names(prog: Program, mut vm: Vm, m: Value) -> Vec<(u32, Value)> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn module_star_names(prog: Program, mut vm: Vm, m: Value) -> Vec<(u32, Value)> needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let result: Vec<(u32, Value)> = Vec.new()
     let mid = match m { .Module(id) => id, _ => { fail make_err(CLS_TYPE_ERROR, "module expected") } }
     let menv = vm.modules[mid.to_u64()].env
@@ -206,9 +251,11 @@ pub fn module_star_names(prog: Program, mut vm: Vm, m: Value) -> Vec<(u32, Value
         for nmv in names {
             if nmv is .Str(sid) {
                 let nm = str_content(vm, sid)
-                let sym = vm_intern(mut vm, nm.clone())
+                let sym = vm_intern(mut vm, nm)
                 let v = get_attr(prog, mut vm, m, sym)?
                 result.push((sym, v))
+            } else {
+                fail make_err(CLS_TYPE_ERROR, "Item in __all__ must be str, not ${type_name(vm, nmv)}")
             }
         }
         return result
@@ -218,9 +265,11 @@ pub fn module_star_names(prog: Program, mut vm: Vm, m: Value) -> Vec<(u32, Value
         for nmv in names {
             if nmv is .Str(sid) {
                 let nm = str_content(vm, sid)
-                let sym = vm_intern(mut vm, nm.clone())
+                let sym = vm_intern(mut vm, nm)
                 let v = get_attr(prog, mut vm, m, sym)?
                 result.push((sym, v))
+            } else {
+                fail make_err(CLS_TYPE_ERROR, "Item in __all__ must be str, not ${type_name(vm, nmv)}")
             }
         }
         return result
@@ -248,8 +297,8 @@ pub fn current_package(mut vm: Vm, env: u32) -> str {
     ""
 }
 
-pub fn from_import_attr(prog: Program, mut vm: Vm, m: Value, modname: str, nm: str, level: u32, pkg: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
-    let sym = vm_intern(mut vm, nm.clone())
+pub fn from_import_attr(prog: Program, mut vm: Vm, m: Value, modname: str, nm: str, level: u32, pkg: str) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let sym = vm_intern(mut vm, nm)
     let got: Option<Value> = try {
         .Some(get_attr(prog, mut vm, m, sym)?)
     } catch {
@@ -258,7 +307,7 @@ pub fn from_import_attr(prog: Program, mut vm: Vm, m: Value, modname: str, nm: s
         }
     }
     if got is .Some(v) { return v }
-    let full = if level > 0 { resolve_relative_name(modname.clone(), level, pkg) } else { modname.clone() }
+    let full = if level > 0 { resolve_relative_name(modname, level, pkg) } else { modname.clone() }
     let sub = if full.len() == 0 { nm.clone() } else { "${full}.${nm}" }
     let sv: Option<Value> = try {
         .Some(import_module_scoped(prog, mut vm, sub, 0, "")?)
@@ -268,21 +317,21 @@ pub fn from_import_attr(prog: Program, mut vm: Vm, m: Value, modname: str, nm: s
         }
     }
     if sv is .Some(v2) { return v2 }
-    let disp = if full.len() == 0 { modname.clone() } else { full.clone() }
+    let disp = if full.len() == 0 { modname.clone() } else { full }
     fail make_err(CLS_IMPORT_ERROR, "cannot import name '${nm}' from '${disp}'")
 }
 
-pub fn register_main_module(prog: Program, mut vm: Vm, filename: str)  needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+pub fn register_main_module(prog: Program, mut vm: Vm, filename: str)  needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } {
     let mid = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "__main__", attrs: Vec.new(), env: 0, path: filename.clone(), ok: true })
+    vm.modules.push(ModuleObj { name: "__main__", attrs: Vec.new(), env: 0, path: filename.clone(), ok: true, is_shim: false })
     let v = Value.Module(mid)
     let _ = register_loaded(prog, mut vm, "__main__", v)
 }
 
-pub fn do_import_builtin(prog: Program, mut vm: Vm, name: str, fromlist: Vec<str>, level: u32, package: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn do_import_builtin(prog: Program, mut vm: Vm, name: str, fromlist: Vec<str>, level: u32, package: str) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     if fromlist.len() > 0 {
-        let full = import_module_scoped(prog, mut vm, name.clone(), level, package)?
-        let base = if level > 0 { resolve_relative_name(name.clone(), level, package) } else { name.clone() }
+        let full = import_module_scoped(prog, mut vm, name, level, package)?
+        let base = if level > 0 { resolve_relative_name(name, level, package) } else { name.clone() }
         for sub in fromlist {
             let cand = "${base}.${sub}"
             let _ = import_module_scoped(prog, mut vm, cand, 0, "") catch {
@@ -293,14 +342,14 @@ pub fn do_import_builtin(prog: Program, mut vm: Vm, name: str, fromlist: Vec<str
         }
         full
     } else if level > 0 {
-        import_module_scoped(prog, mut vm, name.clone(), level, package)?
+        import_module_scoped(prog, mut vm, name, level, package)?
     } else {
-        let m = import_module_scoped(prog, mut vm, name.clone(), 0, "")?
-        let d = last_dot(name)
+        let m = import_module_scoped(prog, mut vm, name, 0, "")?
+        let d = name.find(".") ?? std.u64.MAX
         if d == std.u64.MAX {
             m
         } else {
-            let top = str_char_slice(name, 0, d)
+            let top = byte_slice(name, 0, d)
             import_module_scoped(prog, mut vm, top, 0, "")?
         }
     }
@@ -310,13 +359,15 @@ pub fn new_instance_attrs_pub(mut vm: Vm, class: u32, move attrs: Vec<(u32, Valu
     push_instance_attrs(mut vm, class, move attrs)
 }
 
-fn build_builtins_module(prog: Program, mut vm: Vm) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn build_builtins_module(prog: Program, mut vm: Vm) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } {
     let attrs: Vec<(u32, Value)> = Vec.new()
     let n_syms = vm.symbols.len()
     for i in 0..n_syms {
         let sym = i.to_u32()
         if builtin_vars_get(vm, sym) is .Some(v) {
-            attrs.push((sym, v))
+            if !is_internal_builtin_name(sym_name(vm, sym)) {
+                attrs.push((sym, v))
+            }
         }
     }
     let nsym = vm_intern(mut vm, "__name__")
@@ -326,7 +377,7 @@ fn build_builtins_module(prog: Program, mut vm: Vm) -> Value needs {std.sys.Fs, 
     let psym = vm_intern(mut vm, "__package__")
     attrs.push((psym, new_str(mut vm, "")))
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "builtins", attrs, env: NO_ENV, path: "", ok: true })
+    vm.modules.push(ModuleObj { name: "builtins", attrs, env: NO_ENV, path: "", ok: true, is_shim: false })
     let v: Value = .Module(id)
     let _ = register_loaded(prog, mut vm, "builtins", v)
     v
@@ -346,7 +397,7 @@ fn build_time_module(mut vm: Vm) -> Value {
     mod_fn(mut attrs, mut vm, "thread_time", .TimeMonotonic)
     mod_fn(mut attrs, mut vm, "thread_time_ns", .TimeMonotonicNs)
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "time", attrs, env: NO_ENV, path: "", ok: true })
+    vm.modules.push(ModuleObj { name: "time", attrs, env: NO_ENV, path: "", ok: true, is_shim: false })
     .Module(id)
 }
 
@@ -408,7 +459,7 @@ fn build_math_module(mut vm: Vm) -> Value {
     mod_fn(mut attrs, mut vm, "erf", .MathErf)
     mod_fn(mut attrs, mut vm, "erfc", .MathErfc)
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "math", attrs, env: NO_ENV, path: "", ok: true })
+    vm.modules.push(ModuleObj { name: "math", attrs, env: NO_ENV, path: "", ok: true, is_shim: false })
     .Module(id)
 }
 
@@ -417,7 +468,7 @@ fn build_contextlib_module(mut vm: Vm) -> Value {
     mod_fn(mut attrs, mut vm, "contextmanager", .ContextManagerDeco)
     mod_fn(mut attrs, mut vm, "suppress", .SuppressCtor)
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "contextlib", attrs, env: NO_ENV, path: "", ok: true })
+    vm.modules.push(ModuleObj { name: "contextlib", attrs, env: NO_ENV, path: "", ok: true, is_shim: false })
     .Module(id)
 }
 
@@ -551,11 +602,11 @@ fn build_sys_module(mut vm: Vm) -> Value {
     let flags_o = new_instance_attrs_pub(mut vm, CLS_OBJECT, Vec.new())
     mod_attr(mut attrs, mut vm, "flags", flags_o)
     let id = vm.modules.len().to_u32()
-    vm.modules.push(ModuleObj { name: "sys", attrs, env: NO_ENV, path: "", ok: true })
+    vm.modules.push(ModuleObj { name: "sys", attrs, env: NO_ENV, path: "", ok: true, is_shim: false })
     .Module(id)
 }
 
-pub fn sys_prompt(prog: Program, mut vm: Vm, primary: bool, fallback: str) -> str needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+pub fn sys_prompt(prog: Program, mut vm: Vm, primary: bool, fallback: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } {
     let target = if primary { "ps1" } else { "ps2" }
     let mut_i: u64 = 0
     while mut_i < vm.modules.len() {

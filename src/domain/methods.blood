@@ -22,6 +22,8 @@ pub fn builtin_class_method(cid: u32, name: str) -> Option<BuiltinId> {
     if cid == CLS_STR && name == "maketrans" { return .Some(.StrMaketrans) }
     if cid == CLS_BYTES && name == "fromhex" { return .Some(.BytesFromHex) }
     if cid == CLS_BYTES && name == "maketrans" { return .Some(.BytesMaketrans) }
+    if cid == CLS_BYTEARRAY && name == "fromhex" { return .Some(.BytesFromHex) }
+    if cid == CLS_BYTEARRAY && name == "maketrans" { return .Some(.BytesMaketrans) }
     if cid == CLS_INT && name == "from_bytes" { return .Some(.IntFromBytes) }
     if cid == CLS_FLOAT && name == "fromhex" { return .Some(.FloatFromHex) }
     if cid == CLS_TYPE && name == "__new__" { return .Some(.TypeNew) }
@@ -83,7 +85,6 @@ fn str_method_id(name: str) -> Option<BuiltinId> {
     else if name == "expandtabs" { .Some(.StrExpandtabs) }
     else if name == "format_map" { .Some(.StrFormatMap) }
     else if name == "translate" { .Some(.StrTranslate) }
-    else if name == "decode" { .Some(.BytesDecode) }
     else { .None }
 }
 
@@ -130,7 +131,12 @@ fn bytes_method_id(name: str) -> Option<BuiltinId> {
     else if name == "isnumeric" { .Some(.BytesIsnumeric) }
     else if name == "istitle" { .Some(.BytesIstitle) }
     else if name == "swapcase" { .Some(.BytesSwapcase) }
-    else if name == "append" { .Some(.ByteArrayAppend) }
+    else { .None }
+}
+
+pub fn bytearray_method_id(name: str) -> Option<BuiltinId> {
+    if bytes_method_id(name) is .Some(b) { return .Some(b) }
+    if name == "append" { .Some(.ByteArrayAppend) }
     else if name == "extend" { .Some(.ByteArrayExtend) }
     else if name == "insert" { .Some(.ByteArrayInsert) }
     else if name == "pop" { .Some(.ByteArrayPop) }
@@ -223,7 +229,7 @@ fn range_method_id(name: str) -> Option<BuiltinId> {
 
 // ---- set operations ------------------------------------------------------
 
-pub fn set_union(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn set_union(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let out = new_set_empty(mut vm)
     if out is .Set(oid) {
         let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
@@ -234,7 +240,7 @@ pub fn set_union(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs {std.
     out
 }
 
-pub fn set_intersection(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn set_intersection(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let out = new_set_empty(mut vm)
     if out is .Set(oid) {
         let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
@@ -247,7 +253,7 @@ pub fn set_intersection(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value need
     out
 }
 
-pub fn set_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn set_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let out = new_set_empty(mut vm)
     if out is .Set(oid) {
         let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
@@ -260,7 +266,7 @@ pub fn set_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs 
     out
 }
 
-pub fn set_symmetric_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn set_symmetric_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let out = new_set_empty(mut vm)
     if out is .Set(oid) {
         let xs = vm.sets.get_cloned(a.to_u64()) ?? Vec.new()
@@ -279,7 +285,7 @@ pub fn set_symmetric_difference(prog: Program, mut vm: Vm, a: u32, b: u32) -> Va
     out
 }
 
-pub fn dict_merge(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn dict_merge(prog: Program, mut vm: Vm, a: u32, b: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let d = new_dict_empty(mut vm)
     if d is .Dict(did) {
         let ea = vm.dicts.get_cloned(a.to_u64()) ?? Vec.new()

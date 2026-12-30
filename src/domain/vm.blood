@@ -88,6 +88,7 @@ pub struct ModuleObj {
     env: u32
     path: str
     ok: bool
+    is_shim: bool
 }
 
 @derive(Copy)
@@ -198,6 +199,8 @@ pub struct Vm {
     expr_depth: u32
     repr_depth: u32
     eq_depth: u32
+    iter_depth: u32
+    repr_active: Vec<(u8, u32)>
     codes: Vec<GenCode>
     gens: Vec<GenObj>
     genexp_codes: Map<u64, u32>
@@ -212,6 +215,9 @@ pub struct Vm {
     steps: u64
     max_steps: u64
     deadline_ns: i64
+    limit_hit: bool
+    guard_channel: str
+    net_fds: Vec<Option<i32>>
     thread_holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>
     thread_registry: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Thread<u64>>>>
     env_vars: Vec<(str, str)>
@@ -288,6 +294,8 @@ pub fn vm_init(prog: Program) -> Vm {
         expr_depth: 0,
         repr_depth: 0,
         eq_depth: 0,
+        iter_depth: 0,
+        repr_active: Vec.new(),
         codes: Vec.new(),
         gens: Vec.new(),
         genexp_codes: Map.new(),
@@ -302,6 +310,7 @@ pub fn vm_init(prog: Program) -> Vm {
         steps: 0,
         max_steps: 0,
         deadline_ns: 0,
+        limit_hit: false,
         thread_holder: holder_vm,
         thread_registry: registry_vm,
         env_vars: Vec.new(),
@@ -317,6 +326,8 @@ pub fn vm_init(prog: Program) -> Vm {
         main_thread_id: std.perf.thread_id(),
         poll_ticks: 0,
         capture_stdin: "",
+        guard_channel: "",
+        net_fds: Vec.new(),
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -431,6 +442,8 @@ pub fn vm_clone(vm: Vm) -> Vm {
         expr_depth: 0,
         repr_depth: 0,
         eq_depth: 0,
+        iter_depth: 0,
+        repr_active: Vec.new(),
         codes: vm.codes.clone(),
         gens: vm.gens.clone(),
         genexp_codes: vm.genexp_codes.clone(),
@@ -442,9 +455,10 @@ pub fn vm_clone(vm: Vm) -> Vm {
         root_prog: vm.root_prog.clone(),
         wall_epoch_ns: vm.wall_epoch_ns,
         wall_perf_ns: vm.wall_perf_ns,
-        steps: 0,
+        steps: vm.steps,
         max_steps: vm.max_steps,
         deadline_ns: vm.deadline_ns,
+        limit_hit: vm.limit_hit,
         thread_holder: holder_vm,
         thread_registry: registry_vm,
         env_vars: vm.env_vars.clone(),
@@ -460,6 +474,8 @@ pub fn vm_clone(vm: Vm) -> Vm {
         main_thread_id: vm.main_thread_id,
         poll_ticks: vm.poll_ticks,
         capture_stdin: vm.capture_stdin.clone(),
+        guard_channel: vm.guard_channel.clone(),
+        net_fds: Vec.new(),
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -517,6 +533,8 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         expr_depth: 0,
         repr_depth: 0,
         eq_depth: 0,
+        iter_depth: 0,
+        repr_active: Vec.new(),
         codes: Vec.new(),
         gens: Vec.new(),
         genexp_codes: Map.new(),
@@ -531,6 +549,7 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         steps: 0,
         max_steps: 0,
         deadline_ns: 0,
+        limit_hit: false,
         thread_holder: hh,
         thread_registry: tr,
         env_vars: Vec.new(),
@@ -546,6 +565,8 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         main_thread_id: vm.main_thread_id,
         poll_ticks: vm.poll_ticks,
         capture_stdin: "",
+        guard_channel: "",
+        net_fds: Vec.new(),
     }
 }
 
@@ -555,20 +576,29 @@ pub fn vm_dispose_placeholder(move vm: Vm) {
     std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
 }
 
-pub fn vm_take_blocking(holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>) -> Vm {
-    let taken = std.sync.Shared.with_mutex(holder, |mut opt| opt.take())
-    match taken {
-        .Some(v) => v,
-        .None => {
-            let t0 = std.perf.now_ns()
-            while std.perf.now_ns() - t0 < 500000 {}
-            vm_take_blocking(holder)
+pub fn vm_take_blocking(holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>) -> Vm needs { std.sys.Clock } {
+    loop {
+        let taken = std.sync.Shared.with_mutex(holder, |mut opt| opt.take())
+        match taken {
+            .Some(v) => break v,
+            .None => std.sys.Clock.sleep(std.time.millis(1)),
         }
     }
 }
 
-pub fn vm_dispose(move vm: Vm) {
+fn close_vm_net_fds(mut vm: Vm) needs { std.sys.Net } {
+    for i in 0..vm.net_fds.len() {
+        if vm.net_fds[i] is .Some(raw) {
+            vm.net_fds[i] = .None
+            let fd = std.os.from_raw(raw)
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+}
+
+pub fn vm_dispose(move vm: Vm) needs { std.sys.Clock, std.sys.Net } {
     if !vm.has_threads {
+        close_vm_net_fds(mut vm)
         io_drop_vm_io(vm.io)
         std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
         std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
@@ -594,6 +624,7 @@ pub fn vm_dispose(move vm: Vm) {
     let back = vm_take_blocking(vm.thread_holder)
     let old = std.mem.replace(mut vm, move back)
     vm_dispose_placeholder(move old)
+    close_vm_net_fds(mut vm)
     io_drop_vm_io(vm.io)
     std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
@@ -725,6 +756,11 @@ fn init_classes(mut vm: Vm) {
     add_class(mut vm, "code", [CLS_OBJECT])
     add_class(mut vm, "member_descriptor", [CLS_OBJECT])
     add_exc_class(mut vm, "TimeoutError", CLS_OS_ERROR)
+    add_exc_class(mut vm, "BlockingIOError", CLS_OS_ERROR)
+    add_exc_class(mut vm, "ConnectionError", CLS_OS_ERROR)
+    add_exc_class(mut vm, "ConnectionRefusedError", CLS_CONNECTION_ERROR)
+    add_exc_class(mut vm, "ConnectionResetError", CLS_CONNECTION_ERROR)
+    add_exc_class(mut vm, "BrokenPipeError", CLS_CONNECTION_ERROR)
 }
 
 @inline
@@ -742,8 +778,11 @@ pub fn builtin_vars_has(vm: Vm, sym: u32) -> bool {
 
 pub fn builtin_vars_set(mut vm: Vm, sym: u32, v: Value) {
     let idx = sym.to_u64()
-    while vm.builtin_vars.len() <= idx {
-        vm.builtin_vars.push(Option.None)
+    if idx >= vm.builtin_vars.len() {
+        vm.builtin_vars.reserve(idx + 1 - vm.builtin_vars.len())
+        while vm.builtin_vars.len() <= idx {
+            vm.builtin_vars.push(Option.None)
+        }
     }
     vm.builtin_vars[idx] = .Some(v)
 }
@@ -934,6 +973,12 @@ fn init_builtins(mut vm: Vm, has_modules: bool) {
     register_class_name(mut vm, "DeprecationWarning", CLS_DEPRECATION_WARNING)
     register_class_name(mut vm, "MemoryError", CLS_MEMORY_ERROR)
     register_class_name(mut vm, "BufferError", CLS_BUFFER_ERROR)
+    register_class_name(mut vm, "TimeoutError", CLS_TIMEOUT_ERROR)
+    register_class_name(mut vm, "BlockingIOError", CLS_BLOCKING_IO_ERROR)
+    register_class_name(mut vm, "ConnectionError", CLS_CONNECTION_ERROR)
+    register_class_name(mut vm, "ConnectionRefusedError", CLS_CONNECTION_REFUSED_ERROR)
+    register_class_name(mut vm, "ConnectionResetError", CLS_CONNECTION_RESET_ERROR)
+    register_class_name(mut vm, "BrokenPipeError", CLS_BROKEN_PIPE_ERROR)
     let ni_sym = vm_intern(mut vm, "NotImplemented")
     builtin_vars_set(mut vm, ni_sym, .NotImplemented)
     let el_sym = vm_intern(mut vm, "Ellipsis")
@@ -944,8 +989,16 @@ fn init_builtins(mut vm: Vm, has_modules: bool) {
 
 pub fn vm_set_limits(mut vm: Vm, max_steps: u64, timeout_ms: u64) {
     vm.max_steps = max_steps
+    vm.limit_hit = false
     if timeout_ms > 0 {
-        vm.deadline_ns = std.perf.now_ns().to_i64().wrapping_add((timeout_ms * 1000000).to_i64())
+        let now = std.perf.now_ns().to_i64()
+        let headroom_ns: u64 = if now >= 0 { (std.i64.MAX - now).to_u64() } else { std.u64.MAX }
+        let max_ms = headroom_ns / 1_000_000
+        if timeout_ms >= max_ms {
+            vm.deadline_ns = std.i64.MAX
+        } else {
+            vm.deadline_ns = now.wrapping_add((timeout_ms * 1000000).to_i64())
+        }
     } else {
         vm.deadline_ns = 0
     }
@@ -965,17 +1018,76 @@ pub fn vm_set_interrupts_armed(mut vm: Vm, on: bool) {
     vm.checks_on = vm.max_steps != 0 || vm.deadline_ns != 0 || vm.has_threads || vm.interrupts_armed
 }
 
+pub fn vm_set_guard_channel(mut vm: Vm, channel: str) {
+    vm.guard_channel = channel.clone()
+}
+
 /// Polls host interrupts and wall-clock deadlines from long-running builtins.
 pub fn vm_poll_builtin(mut vm: Vm) needs { pythonplon.ports.Interrupts } fails { PyErr } {
+    if vm.limit_hit {
+        fail make_err(CLS_TIMEOUT_ERROR, "execution limit exceeded")
+    }
     if vm.deadline_ns > 0 {
         let now = std.perf.now_ns().to_i64()
         if now > vm.deadline_ns {
+            vm.limit_hit = true
             fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
         }
     }
     if vm.interrupts_armed && vm.main_thread_id == std.perf.thread_id() {
         if pythonplon.ports.Interrupts.take() {
             fail make_err(CLS_KEYBOARD_INTERRUPT, "")
+        }
+    }
+}
+
+/// Blocking sleep that sleeps in short OS slices (so the peer does not spin),
+/// checks the wall-clock deadline and interrupts, and charges the step budget at 1 step per
+/// 100 microseconds of sleep so `max_steps` bounds sleeping scripts too.
+pub fn vm_sleep(mut vm: Vm, ns: u64) needs { std.sys.Clock, pythonplon.ports.Interrupts } fails { PyErr } {
+    if ns == 0 { return }
+    let start = std.perf.now_ns()
+    let limit = if ns > std.u64.MAX - start { std.u64.MAX } else { start + ns }
+    let mut_last = start
+    let going = true
+    while going {
+        let cur = std.perf.now_ns()
+        if cur >= limit { going = false } else {
+            let elapsed = cur.wrapping_sub(mut_last)
+            mut_last = cur
+            let steps = elapsed / 100_000
+            if steps > 0 {
+                if steps > std.u64.MAX - vm.steps { vm.steps = std.u64.MAX } else { vm.steps += steps }
+                if vm.max_steps > 0 && vm.steps > vm.max_steps {
+                    vm.limit_hit = true
+                    fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
+                }
+            }
+            if vm.deadline_ns > 0 && cur.to_i64() > vm.deadline_ns {
+                vm.limit_hit = true
+                fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
+            }
+            if vm.interrupts_armed && vm.main_thread_id == std.perf.thread_id() {
+                if pythonplon.ports.Interrupts.take() {
+                    fail make_err(CLS_KEYBOARD_INTERRUPT, "")
+                }
+            }
+            let rem = limit - cur
+            let slice = if rem > 5_000_000 { 5_000_000 } else { rem }
+            std.sys.Clock.sleep(std.time.nanos(slice))
+        }
+    }
+    let end = std.perf.now_ns()
+    if vm.deadline_ns > 0 && end.to_i64() > vm.deadline_ns {
+        vm.limit_hit = true
+        fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
+    }
+    let tail_steps = end.wrapping_sub(mut_last) / 100_000
+    if tail_steps > 0 {
+        if tail_steps > std.u64.MAX - vm.steps { vm.steps = std.u64.MAX } else { vm.steps += tail_steps }
+        if vm.max_steps > 0 && vm.steps > vm.max_steps {
+            vm.limit_hit = true
+            fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
         }
     }
 }
@@ -989,6 +1101,7 @@ pub fn vm_builtin_tick(mut vm: Vm) needs { pythonplon.ports.Interrupts } fails {
 
 pub fn vm_reset_limits(mut vm: Vm, max_steps: u64, timeout_ms: u64) {
     vm.steps = 0
+    vm.limit_hit = false
     vm_set_limits(mut vm, max_steps, timeout_ms)
 }
 
@@ -1071,7 +1184,7 @@ fn sync_program_suffix(mut dst: Program, src: Program) {
         let mut_m = nmods
         while mut_m < src.mod_infos.len() {
             let mi = src.mod_infos[mut_m]
-            dst.mod_infos.push(ModuleInfo { name: mi.name.clone(), path: mi.path.clone(), is_pkg: mi.is_pkg, body: mi.body })
+            dst.mod_infos.push(ModuleInfo { name: mi.name.clone(), path: mi.path.clone(), is_pkg: mi.is_pkg, is_shim: mi.is_shim, body: mi.body })
             mut_m += 1
         }
     }
@@ -1120,17 +1233,25 @@ pub fn repl_reset_state(mut vm: Vm) {
     vm.expr_depth = 0
     vm.repr_depth = 0
     vm.eq_depth = 0
+    vm.iter_depth = 0
+    vm.limit_hit = false
+    vm.repr_active.clear()
     vm.exc_stack.clear()
 }
 
 pub fn vm_tick(mut vm: Vm) needs { pythonplon.ports.Interrupts } fails { PyErr } {
+    if vm.limit_hit {
+        fail make_err(CLS_TIMEOUT_ERROR, "execution limit exceeded")
+    }
     vm.steps += 1
     if vm.max_steps > 0 && vm.steps > vm.max_steps {
+        vm.limit_hit = true
         fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
     }
     if vm.deadline_ns > 0 && (vm.steps & 255) == 0 {
         let now = std.perf.now_ns().to_i64()
         if now > vm.deadline_ns {
+            vm.limit_hit = true
             fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
         }
     }
@@ -1259,9 +1380,9 @@ pub fn frozenset_id(vm: Vm, v: Value) -> Option<u32> {
     if v is .Instance(iid) {
         if inst_class(vm, iid.to_u64()) == CLS_FROZENSET {
             let _iattrs_1 = inst_attr_all(vm, iid)
-for pair in _iattrs_1 {
+            for pair in _iattrs_1 {
                 if sym_name(vm, pair.0) == "_set" {
-                    if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+                    if pair.1 is .Int(n) && n >= 0 && n.to_u64() < vm.sets.len() { return Option.Some(n.to_u32()) }
                 }
             }
         }
@@ -1287,9 +1408,9 @@ pub fn bytearray_id(vm: Vm, v: Value) -> Option<u32> {
     if v is .Instance(iid) {
         if inst_class(vm, iid.to_u64()) == CLS_BYTEARRAY {
             let _iattrs_2 = inst_attr_all(vm, iid)
-for pair in _iattrs_2 {
+            for pair in _iattrs_2 {
                 if sym_name(vm, pair.0) == "_bytes" {
-                    if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+                    if pair.1 is .Int(n) && n >= 0 && n.to_u64() < vm.bytes_objs.len() { return Option.Some(n.to_u32()) }
                 }
             }
         }
@@ -1300,8 +1421,11 @@ for pair in _iattrs_2 {
 pub fn inst_base_value(vm: Vm, v: Value) -> Option<Value> {
     if v is .Instance(iid) {
         let _iattrs_3 = inst_attr_all(vm, iid)
-for pair in _iattrs_3 {
-            if sym_name(vm, pair.0) == "_base" { return Option.Some(pair.1) }
+        for pair in _iattrs_3 {
+            if sym_name(vm, pair.0) == "_base" {
+                if pair.1 is .Instance(bi) && bi == iid { return Option.None }
+                return Option.Some(pair.1)
+            }
         }
     }
     Option.None
@@ -1328,9 +1452,9 @@ pub fn memoryview_id(vm: Vm, v: Value) -> Option<u32> {
     if v is .Instance(iid) {
         if inst_class(vm, iid.to_u64()) == CLS_MEMORYVIEW {
             let _iattrs_4 = inst_attr_all(vm, iid)
-for pair in _iattrs_4 {
+            for pair in _iattrs_4 {
                 if sym_name(vm, pair.0) == "_bytes" {
-                    if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+                    if pair.1 is .Int(n) && n >= 0 && n.to_u64() < vm.bytes_objs.len() { return Option.Some(n.to_u32()) }
                 }
             }
         }
@@ -1367,9 +1491,9 @@ pub fn new_dict_view(mut vm: Vm, cls: u32, did: u32) -> Value {
 
 pub fn dict_view_dict_id(vm: Vm, inst_id: u32) -> Option<u32> {
     let _iattrs_5 = inst_attr_all(vm, inst_id)
-for pair in _iattrs_5 {
+    for pair in _iattrs_5 {
         if sym_name(vm, pair.0) == "_dict" {
-            if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+            if pair.1 is .Int(n) && n >= 0 && n.to_u64() < vm.dicts.len() { return Option.Some(n.to_u32()) }
         }
     }
     Option.None
@@ -1389,7 +1513,8 @@ pub fn new_set_empty(mut vm: Vm) -> Value {
     .Set(id)
 }
 
-pub fn new_generic_alias(prog: Program, mut vm: Vm, origin: Value, args_val: Value) -> Value fails { PyErr } {
+pub fn new_generic_alias(prog: Program, mut vm: Vm, origin: Value, args_val: Value) -> Value {
+    let _ = prog
     let attrs: Vec<(u32, Value)> = Vec.new()
     let osym = vm_intern(mut vm, "__origin__")
     attrs.push((osym, origin))
@@ -1908,13 +2033,40 @@ pub fn module_env_root(vm: Vm, env_id: u32) -> u32 {
     while mut_e != NO_ENV && guard < 100000 {
         if vm.envs[mut_e.to_u64()].kind is .Module { return mut_e }
         mut_e = vm.envs[mut_e.to_u64()].parent
+        guard += 1
     }
     0
 }
 
+pub fn is_internal_builtin_name(nm: str) -> bool {
+    nm.starts_with("__pythonplon_")
+}
+
+fn env_in_shim_module(vm: Vm, env_id: u32) -> bool {
+    if env_id == NO_ENV { return false }
+    let root = module_env_root(vm, env_id)
+    for m in vm.modules {
+        if m.env == root && m.is_shim { return true }
+    }
+    false
+}
+
+/// Builtin lookup for user code: internal `__pythonplon_*` helpers are only
+/// visible from shim module environments, never from user modules or eval.
+pub fn builtin_lookup_allowed(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
+    if builtin_vars_get(vm, sym) is .Some(v) {
+        let nm = sym_name(vm, sym)
+        if is_internal_builtin_name(nm) && !env_in_shim_module(vm, env_id) {
+            return .None
+        }
+        return .Some(v)
+    }
+    .None
+}
+
 /// Resolves a name in an environment chain, then the builtin namespace.
 pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
-    if env_id == NO_ENV { return builtin_vars_get(vm, sym) }
+    if env_id == NO_ENV { return builtin_lookup_allowed(vm, env_id, sym) }
     let mut_e = env_id
     let guard: u64 = 0
     while mut_e != NO_ENV && guard < 10000 {
@@ -1925,7 +2077,7 @@ pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
             for pair in glob.vars {
                 if pair.0 == sym { return .Some(pair.1) }
             }
-            return builtin_vars_get(vm, sym)
+            return builtin_lookup_allowed(vm, env_id, sym)
         }
         if frame.nonlocals_decl.len() > 0 && vec_has(frame.nonlocals_decl, sym) {
             return env_get_nonlocal(vm, frame.parent, sym)
@@ -1934,8 +2086,9 @@ pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
             if pair.0 == sym { return .Some(pair.1) }
         }
         mut_e = frame.parent
+        guard += 1
     }
-    builtin_vars_get(vm, sym)
+    builtin_lookup_allowed(vm, env_id, sym)
 }
 
 fn env_get_nonlocal(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
@@ -2062,13 +2215,28 @@ pub fn type_name(vm: Vm, v: Value) -> str {
     class_name(vm, class_of(vm, v))
 }
 
-/// True when class `sub` is `sup` or derives from it (depth-first over bases).
+/// True when class `sub` is `sup` or derives from it (iterative, cycle-safe).
 pub fn is_subclass(vm: Vm, sub: u32, sup: u32) -> bool fails { PyErr } {
     if sub == sup { return true }
-    if sub.to_u64() >= vm.classes.len() { return false }
-    let bases = vm.classes[sub.to_u64()].bases.clone()
-    for b in bases {
-        if is_subclass(vm, b, sup)? { return true }
+    let stack: Vec<u32> = [sub]
+    let visited: Set<u32> = Set.new()
+    let steps: u64 = 0
+    while stack.len() > 0 {
+        let cur = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if cur == sup { return true }
+        if visited.contains(cur) { continue }
+        let _ = visited.insert(cur)
+        steps += 1
+        if steps > 10000 {
+            fail make_err(CLS_RECURSION_ERROR, "maximum class hierarchy depth exceeded")
+        }
+        if cur.to_u64() < vm.classes.len() {
+            for b in vm.classes[cur.to_u64()].bases {
+                if b == sup { return true }
+                if !visited.contains(b) { stack.push(b) }
+            }
+        }
     }
     false
 }
@@ -2173,14 +2341,14 @@ pub fn materialize_err(mut vm: Vm, e: PyErr) -> Value {
     if e.has_obj { return e.obj }
     let args: Vec<Value> = Vec.new()
     if e.msg.len() > 0 {
-        args.push(new_str(mut vm, e.msg.clone()))
+        args.push(new_str(mut vm, e.msg))
     }
     let inst = make_exc_instance(mut vm, e.cls, args)
     if e.err_no != 0 && inst is .Instance(iid) {
         let en_sym = vm_intern(mut vm, "errno")
         inst_attr_set(mut vm, iid, en_sym, .Int(e.err_no))
         let fn_sym = vm_intern(mut vm, "filename")
-        let fnv = new_str(mut vm, e.err_filename.clone())
+        let fnv = new_str(mut vm, e.err_filename)
         inst_attr_set(mut vm, iid, fn_sym, fnv)
     }
     inst
@@ -2218,6 +2386,7 @@ fn value_str_simple(vm: Vm, v: Value) -> str {
     match v {
         .Str(id) => str_content(vm, id)
         .Int(n) => std.text.show(n)
+        .Big(id) => big_to_str(vm.bigs.get_cloned(id.to_u64()) ?? big_zero())
         .Float(x) => std.text.show(x)
         .Bool(b) => if b { "True" } else { "False" }
         .None => "None"

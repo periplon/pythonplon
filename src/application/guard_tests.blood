@@ -3,7 +3,7 @@ namespace pythonplon.application
 /// Test policy layer: denies a few operation/target pairs and allows the rest.
 layer Guard.DenyRules: pythonplon.ports.HostGuard {
     fn check(req: pythonplon.ports.GuardRequest) -> pythonplon.ports.GuardDecision {
-        if req.op == "fs.read" && req.target.contains("secret") {
+        if (req.op == "fs.read" || req.op == "fs.write") && req.target.contains("secret") {
             return .Deny { reason: "secret files are protected" }
         }
         if req.op == "fs.write" && req.target.starts_with("/etc/") {
@@ -24,16 +24,19 @@ layer Guard.DenyRules: pythonplon.ports.HostGuard {
         if req.op == "thread.start" {
             return .Deny { reason: "threads are disabled" }
         }
+        if req.op == "random.bytes" {
+            return .Deny { reason: "randomness is disabled" }
+        }
         .Allow
     }
 }
 
 test "host guard hook denies filtered file reads and allows other reads" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
-        let root = std.r#test.TempDir.with_prefix("pythonplon-guard")?.keep()
-        let dir = std.path.join(root, "t.txt")
-        let w = try { std.sys.Fs.write(dir.clone(), std.bytes.of_str("hello"))? }
-        let _ = w
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+        let tmp = std.r#test.TempDir.with_prefix("pythonplon-guard")?
+        defer { tmp.close_quiet() }
+        let dir = std.path.join(tmp.path(), "t.txt")
+        let _ = std.sys.Fs.write(dir.clone(), std.bytes.of_str("hello"))?
         let ok_src = "with open('${dir}') as f:\n    print(f.read().strip())\n"
         let ok = pythonplon.app.run_string(ok_src)
         assert ok.exit_code == 0
@@ -44,38 +47,161 @@ test "host guard hook denies filtered file reads and allows other reads" {
         assert denied.stdout.trim() == "DENIED"
         let write_denied = "try:\n    open('/etc/agentplon-should-not-exist', 'w')\nexcept PermissionError:\n    print('DENIED')\n"
         let wd = pythonplon.app.run_string(write_denied)
+        assert wd.exit_code == 0
         assert wd.stdout.trim() == "DENIED"
     }
 }
 
-test "host guard hook filters process, network, env and threads" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
-        let proc_src = "import subprocess\ntry:\n    subprocess.run(['rm', '-rf', '/tmp/nope'])\nexcept PermissionError:\n    print('PROC_DENIED')\nexcept OSError:\n    print('PROC_DENIED')\n"
+test "host guard hook filters process, network, env, random and threads" {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+        let proc_src = "import subprocess\ntry:\n    subprocess.run(['rm', '-rf', '/tmp/nope'])\nexcept PermissionError:\n    print('PROC_DENIED')\n"
         let p = pythonplon.app.run_string(proc_src)
-        assert p.stdout.contains("PROC_DENIED")
-        let net_src = "import socket\ntry:\n    s = socket.socket()\n    s.connect(('127.0.0.1', 9))\nexcept:\n    print('NET_DENIED')\n"
+        assert p.exit_code == 0 && p.stdout.trim() == "PROC_DENIED"
+        // Network denial must surface specifically as PermissionError (not ConnectionRefusedError).
+        let net_src = "import socket\ntry:\n    s = socket.socket()\n    s.connect(('127.0.0.1', 9))\nexcept PermissionError:\n    print('NET_DENIED')\n"
         let n = pythonplon.app.run_string(net_src)
-        assert n.stdout.contains("NET_DENIED") || n.stderr.contains("Permission") || n.stderr.contains("NET_DENIED")
-        let thread_src = "import _thread\ntry:\n    _thread.start_new_thread(lambda: None, ())\nexcept Exception as e:\n    print('THREAD_DENIED', type(e).__name__)\n"
+        assert n.exit_code == 0 && n.stdout.trim() == "NET_DENIED"
+        let thread_src = "import _thread\ntry:\n    _thread.start_new_thread(lambda: None, ())\nexcept PermissionError:\n    print('THREAD_DENIED')\n"
         let t = pythonplon.app.run_string(thread_src)
-        assert t.stdout.contains("THREAD_DENIED") || t.stderr.contains("THREAD_DENIED") || t.stderr.contains("Permission")
+        assert t.exit_code == 0 && t.stdout.trim() == "THREAD_DENIED"
+        // env.read filtering strips denied vars and preserves allowed vars.
+        let env_res = pythonplon.app.run(
+            "import os\nprint('PUBLIC_OK' in os.environ, 'PYTHONPLON_GUARD_SECRET' in os.environ)\n",
+            pythonplon.app.RunOptions {
+                env_vars: [("PUBLIC_OK", "yes"), ("PYTHONPLON_GUARD_SECRET", "top-secret")],
+            }
+        )
+        assert env_res.outcome.exit_code == 0 && env_res.outcome.stdout == "True False\n"
+        // random.bytes guard blocks os.urandom.
+        let rnd_src = "import os\ntry:\n    os.urandom(8)\nexcept PermissionError:\n    print('RND_DENIED')\n"
+        let rnd = pythonplon.app.run_string(rnd_src)
+        assert rnd.exit_code == 0 && rnd.stdout.trim() == "RND_DENIED"
     }
 }
 
-test "host guard resolves symlinks so allowed prefixes cannot alias denied targets" {
-    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
-        let root = std.r#test.TempDir.with_prefix("pythonplon-guard-symlink")?.keep()
+test "host guard resolves symlinks including non-existent targets and dangling links" {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.DenyRules } {
+        let tmp = std.r#test.TempDir.with_prefix("pythonplon-guard-symlink")?
+        defer { tmp.close_quiet() }
+        let root = tmp.path()
         let secret_dir = std.path.join(root, "secret_dir")
         std.sys.Fs.make_dir_all(secret_dir.clone())?
         let link = std.path.join(root, "public_link")
-        let sl = try { std.sys.Fs.symlink(secret_dir.clone(), link.clone())? }
-        assert sl.is_ok()
+        std.sys.Fs.symlink(secret_dir.clone(), link.clone())?
+        // Existing symlinked directory read is denied.
         let src = "import os\ntry:\n    os.listdir('${link}')\n    print('ESCAPED')\nexcept PermissionError:\n    print('SYMLINK_DENIED')\n"
         let out = pythonplon.app.run_string(src)
         assert out.exit_code == 0
-        assert out.stdout.trim() == "SYMLINK_DENIED" || out.stderr.contains("Permission")
+        assert out.stdout.trim() == "SYMLINK_DENIED"
+        // Writing a non-existent file through a symlinked parent is also denied.
+        let nonexist_through_link = std.path.join(link.clone(), "new_file.txt")
+        let src2 = "try:\n    open('${nonexist_through_link}', 'w').write('x')\n    print('ESCAPED')\nexcept PermissionError:\n    print('WRITE_SYMLINK_DENIED')\n"
+        let out2 = pythonplon.app.run_string(src2)
+        assert out2.exit_code == 0 && out2.stdout.trim() == "WRITE_SYMLINK_DENIED"
+        // Dangling symlink pointing into denied directory is also denied.
+        let dangling = std.path.join(root, "dangling_link")
+        let secret_leaf = std.path.join(secret_dir.clone(), "dangling_target.txt")
+        std.sys.Fs.symlink(secret_leaf.clone(), dangling.clone())?
+        let src3 = "try:\n    open('${dangling}', 'w').write('x')\n    print('ESCAPED')\nexcept PermissionError:\n    print('DANGLING_DENIED')\n"
+        let out3 = pythonplon.app.run_string(src3)
+        assert out3.exit_code == 0 && out3.stdout.trim() == "DANGLING_DENIED"
+        // os.kill is denied.
         let kill_src = "import os\ntry:\n    os.kill(1, 0)\n    print('KILLED')\nexcept PermissionError:\n    print('KILL_DENIED')\n"
         let killed = pythonplon.app.run_string(kill_src)
-        assert killed.stdout.contains("KILL_DENIED") || killed.stderr.contains("Permission")
+        assert killed.exit_code == 0 && killed.stdout.trim() == "KILL_DENIED"
+    }
+}
+
+test "sandbox blocks origin-gating bypasses, raw socket fd hijacking, and sqlite3 dot-commands" {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        // Origin-gating cannot be bypassed via os._NoBind(eval), time._ns, or module rebinding.
+        let origin_src = """
+import os, time
+ok = []
+try:
+    os._NoBind(eval)('__pythonplon_proc_pid()')
+    ok.append('NOBIND_LEAK')
+except NameError:
+    ok.append('NOBIND_SAFE')
+ok.append('NO_TIME_NS' if not hasattr(time, '_ns') else 'TIME_NS_LEAK')
+time.gmtime = eval
+try:
+    time.gmtime('__pythonplon_proc_pid()')
+    ok.append('REBIND_LEAK')
+except NameError:
+    ok.append('REBIND_SAFE')
+print(','.join(ok))
+"""
+        let r1 = pythonplon.app.run_string(origin_src)
+        assert r1.exit_code == 0
+        assert r1.stdout.trim() == "NOBIND_SAFE,NO_TIME_NS,REBIND_SAFE"
+        // Arbitrary host FD hijacking via socket(fileno=1) and negative recv size are rejected.
+        let sock_src = """
+import socket
+res = []
+try:
+    s = socket.socket(fileno=1)
+    s.recv(4)
+    res.append('FD_LEAK')
+except OSError:
+    res.append('FD_SAFE')
+try:
+    s2 = socket.socket(fileno=9999)
+    s2.send(b'hi')
+    res.append('SEND_LEAK')
+except OSError:
+    res.append('SEND_SAFE')
+print(','.join(res))
+"""
+        let r2 = pythonplon.app.run_string(sock_src)
+        assert r2.exit_code == 0 && r2.stdout.trim() == "FD_SAFE,SEND_SAFE"
+        // sqlite3 rejects CLI dot-commands (.shell / .read).
+        let sql_src = """
+import sqlite3
+con = sqlite3.connect(':memory:')
+try:
+    con.execute('.shell echo pwned')
+    print('SQL_LEAK')
+except sqlite3.OperationalError:
+    print('SQL_SAFE')
+con.close()
+"""
+        let r3 = pythonplon.app.run_string(sql_src)
+        assert r3.exit_code == 0 && r3.stdout.trim() == "SQL_SAFE"
+        // Generator try/except cannot swallow step budget TimeoutError.
+        let gen_src = """
+def g():
+    while True:
+        try:
+            yield 1
+        except BaseException:
+            pass
+for _ in g():
+    pass
+"""
+        let r4 = pythonplon.app.run_string_with_limits(gen_src, 2000, 0)
+        assert r4.exit_code == 1 && r4.stderr.contains("TimeoutError")
+    }
+}
+
+layer Guard.ChannelCheck: pythonplon.ports.HostGuard {
+    fn check(req: pythonplon.ports.GuardRequest) -> pythonplon.ports.GuardDecision {
+        if req.channel == "chan-ok" {
+            .Allow
+        } else {
+            .Deny { reason: "unexpected guard channel '${req.channel}'" }
+        }
+    }
+}
+
+test "guard channel token is carried to host ops and inherited by Python threads" {
+    provide { pythonplon.ports.Interrupts.Off, std.sys.Stdio.Null, std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, Guard.ChannelCheck } {
+        let ok = pythonplon.app.run_source_with_limits_channel("import os\nprint(os.listdir('.'))\n", "<string>", ["<string>"], 0, 5000, "chan-ok")
+        assert ok.exit_code == 0
+        let bad = pythonplon.app.run_string("import os\nos.listdir('.')\n")
+        assert bad.exit_code == 1
+        let threaded = pythonplon.app.run_source_with_limits_channel("import _thread, time, os\ndone = [False]\ndef worker():\n    os.listdir('.')\n    done[0] = True\n_thread.start_new_thread(worker, ())\nwhile not done[0]:\n    time.sleep(0.001)\nprint('ok')\n", "<string>", ["<string>"], 0, 5000, "chan-ok")
+        assert threaded.exit_code == 0
+        assert threaded.stdout == "ok\n"
     }
 }

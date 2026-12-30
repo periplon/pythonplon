@@ -1,7 +1,9 @@
 /// Host process execution for `subprocess` via the `std.sys.Process` service.
 namespace pythonplon.domain
 
-pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+const MAX_PROC_OUTPUT_BYTES: u64 = 16_777_216
+
+pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let _ = kwargs
     if args.len() < 1 {
         fail make_err(CLS_TYPE_ERROR, "proc_run expected argv list")
@@ -15,39 +17,73 @@ pub fn host_proc_run(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
         .Str(sid) => { mut_prog = str_content(vm, sid) }
         _ => fail make_err(CLS_TYPE_ERROR, "argv entries must be str")
     }
-    let mut_cmd = std.sys.command(mut_prog.clone())
+    let mut_cmd = std.sys.command(mut_prog)
     let cmd_text = mut_prog.clone()
     for i in 1..argv.len() {
         match argv[i] {
-            .Str(sid) => { let a = str_content(vm, sid); cmd_text.push(" "); cmd_text.push(a.clone()); std.sys.arg(mut mut_cmd, a.clone()) }
+            .Str(sid) => { let a = str_content(vm, sid); cmd_text.push(" "); cmd_text.push(a); std.sys.arg(mut mut_cmd, a) }
             _ => fail make_err(CLS_TYPE_ERROR, "argv entries must be str")
         }
     }
+    let mut_cwd = ""
     if args.len() >= 2 && args[1] is .Str(cwd_id) {
-        let cwd = str_content(vm, cwd_id)
-        if cwd.len() > 0 { std.sys.in_dir(mut mut_cmd, cwd) }
+        mut_cwd = str_content(vm, cwd_id)
     }
-    if guard_denial("process.run", cmd_text.clone(), "") is .Some(e) { fail e }
+    if mut_cwd.len() > 0 {
+        if guard_fs_denial(vm.guard_channel, "fs.read", mut_cwd) is .Some(_e) {
+            fail make_err(CLS_PERMISSION_ERROR, "Permission denied: process cwd ${guard_target(mut_cwd)}")
+        }
+        std.sys.in_dir(mut mut_cmd, mut_cwd)
+    }
+    if guard_denial(vm.guard_channel, "process.run", cmd_text, if mut_cwd.len() > 0 { "cwd ${guard_target(mut_cwd)}" } else { "" }) is .Some(e) { fail e }
+    // Sanitize child environment: never inherit unguarded host env vars.
+    let child_env: Vec<str> = Vec.new()
+    if vm.env_vars.len() > 0 {
+        for pair in vm.env_vars {
+            if pair.0.len() == 0 || pair.0.contains("=") { continue }
+            if guard_denial(vm.guard_channel, "env.read", pair.0, "") is .None {
+                child_env.push("${pair.0}=${pair.1}")
+            }
+        }
+    } else if guard_denial(vm.guard_channel, "env.read", "PATH", "") is .None {
+        child_env.push("PATH=/usr/bin:/bin")
+    }
+    mut_cmd.env = Option.Some(child_env)
+    if vm.deadline_ns > 0 {
+        let rem = vm.deadline_ns - std.perf.now_ns().to_i64()
+        if rem <= 0 { vm.limit_hit = true; fail make_err(CLS_TIMEOUT_ERROR, "execution timed out") }
+        std.sys.timeout(mut mut_cmd, rem.to_u64())
+    }
     let out = std.sys.Process.run_status(mut_cmd) catch {
-        e => fail make_err(CLS_OS_ERROR, "process execution failed: ${e.path}")
+        e => {
+            if e.kind is .TimedOut && vm.deadline_ns > 0 {
+                vm.limit_hit = true
+                fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
+            }
+            fail make_err(CLS_OS_ERROR, "process execution failed: ${e.path}")
+        }
+    }
+    if out.stdout.len() > MAX_PROC_OUTPUT_BYTES || out.stderr.len() > MAX_PROC_OUTPUT_BYTES {
+        fail make_err(CLS_MEMORY_ERROR, "subprocess output exceeds limit")
     }
     let code: i64 = match out.status {
         .Code { code } => code.to_i64(),
         .Signal { number } => 0 - number.to_i64(),
         .Unknown => -1
     }
-    let stdout_v = new_str(mut vm, out.stdout.clone())
-    let stderr_v = new_str(mut vm, out.stderr.clone())
+    let stdout_v = new_str(mut vm, out.stdout)
+    let stderr_v = new_str(mut vm, out.stderr)
     let tup: Vec<Value> = [.Int(code), stdout_v, stderr_v]
     new_tuple(mut vm, move tup)
 }
 
-pub fn host_proc_pid(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Process, pythonplon.ports.HostGuard } fails { PyErr } {
+pub fn host_proc_pid(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value {
     let _ = prog
     let _ = vm
     let _ = args
     let _ = kwargs
-    .Int(std.sys.Process.pid().to_i64())
+    // Sandboxed interpreter never exposes the host PID to Python code.
+    .Int(1)
 }
 
 pub fn host_proc_kill(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Process, pythonplon.ports.HostGuard } fails { PyErr } {
@@ -57,7 +93,12 @@ pub fn host_proc_kill(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     let pidv = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "kill expected int pid")
     let sigv = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "kill expected int signal")
     if pidv < 0 { fail make_err(CLS_VALUE_ERROR, "negative pid") }
-    if guard_denial("process.kill", "${pidv}".clone(), "signal ${sigv}".clone()) is .Some(e) { fail e }
+    if guard_denial(vm.guard_channel, "process.kill", "${pidv}", "signal ${sigv}") is .Some(e) { fail e }
+    // Never forward the virtual sandbox pid (1) or process-group pid (0) to the host.
+    if pidv == 1 || pidv == 0 {
+        if sigv == 0 && pidv == 1 { return Value.None }
+        fail make_err(CLS_PERMISSION_ERROR, "signalling sandbox virtual/group pid is not permitted")
+    }
     std.sys.Process.kill(pidv.to_u64(), sigv.to_i32()) catch { _ => fail make_err(CLS_OS_ERROR, "kill failed") }
     Value.None
 }

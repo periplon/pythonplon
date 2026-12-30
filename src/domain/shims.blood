@@ -354,6 +354,8 @@ def cycle(iterable):
             yield element
 
 def islice(iterable, *args):
+    if len(args) == 0 or len(args) > 3:
+        raise TypeError("islice expected at most 3 arguments")
     if len(args) == 1:
         start = 0
         stop = args[0]
@@ -366,13 +368,25 @@ def islice(iterable, *args):
         start = args[0]
         stop = args[1]
         step = args[2]
+    if start is None:
+        start = 0
+    if step is None:
+        step = 1
+    if start < 0:
+        raise ValueError("Indices for islice() must be None or an integer: 0 <= x <= sys.maxsize.")
+    if stop is not None and stop < 0:
+        raise ValueError("Stop argument for islice() must be None or an integer: 0 <= x <= sys.maxsize.")
+    if step < 1:
+        raise ValueError("Step for islice() must be a positive integer or None.")
+    if stop is not None and stop <= start:
+        return
     i = 0
     for x in iterable:
-        if stop is not None and i >= stop:
-            break
         if i >= start and (i - start) % step == 0:
             yield x
         i += 1
+        if stop is not None and i >= stop:
+            break
 
 def starmap(function, iterable):
     for args in iterable:
@@ -437,7 +451,12 @@ def combinations(iterable, r):
 def combinations_with_replacement(iterable, r):
     pool = tuple(iterable)
     n = len(pool)
-    if r > n:
+    if r < 0:
+        raise ValueError("r must be non-negative")
+    if r == 0:
+        yield ()
+        return
+    if n == 0:
         return
     indices = [0] * r
     yield tuple(pool[i] for i in indices)
@@ -516,11 +535,11 @@ class groupby:
     def __init__(self, iterable, key=None):
         self._it = iter(iterable)
         self._key = key
-        self._cur = None
-        self._curkey = None
+        self._tgtkey = object()
+        self._curkey = self._tgtkey
         self._value = None
         self._exhausted = False
-        self._advance()
+        self._id = 0
     def _advance(self):
         try:
             self._value = next(self._it)
@@ -533,16 +552,18 @@ class groupby:
     def __iter__(self):
         return self
     def __next__(self):
+        self._id += 1
+        cur_id = self._id
+        while not self._exhausted and self._curkey == self._tgtkey:
+            self._advance()
         if self._exhausted:
             raise StopIteration
-        k = self._curkey
-        g = self._grouper(k)
-        return (k, g)
-    def _grouper(self, tgtkey):
-        while not self._exhausted and self._curkey == tgtkey:
-            v = self._value
+        self._tgtkey = self._curkey
+        return (self._curkey, self._grouper(self._tgtkey, cur_id))
+    def _grouper(self, tgtkey, gid):
+        while self._id == gid and not self._exhausted and self._curkey == tgtkey:
+            yield self._value
             self._advance()
-            yield v
 """))
     out.push(("collections", false, """
 try:
@@ -2270,12 +2291,12 @@ class Lock:
     def release(self):
         if not self._locked:
             raise RuntimeError("Lock is not acquired.")
-        if len(self._waiters) > 0:
+        while len(self._waiters) > 0:
             fut = self._waiters.pop(0)
             if not fut.done():
                 fut.set_result(True)
-        else:
-            self._locked = False
+                return
+        self._locked = False
 
     async def __aenter__(self):
         await self.acquire()
@@ -2404,6 +2425,15 @@ class Queue:
 
 
 class LifoQueue(Queue):
+    async def get(self):
+        while len(self._queue) == 0:
+            fut = self._loop.create_future()
+            self._getters.append(fut)
+            await fut
+        item = self._queue.pop()
+        self._wakeup_next(self._putters)
+        return item
+
     def get_nowait(self):
         if len(self._queue) == 0:
             raise QueueEmpty()
@@ -2413,6 +2443,16 @@ class LifoQueue(Queue):
 
 
 class PriorityQueue(Queue):
+    async def put(self, item):
+        while self.full():
+            fut = self._loop.create_future()
+            self._putters.append(fut)
+            await fut
+        self._queue.append(item)
+        self._queue.sort()
+        self._unfinished_tasks += 1
+        self._wakeup_next(self._getters)
+
     def put_nowait(self, item):
         if self.full():
             raise QueueFull()
@@ -2548,16 +2588,6 @@ class Condition:
 
     def notify_all(self):
         self.notify(len(self._waiters))
-
-    async def put(self, item):
-        while self.full():
-            fut = self._loop.create_future()
-            self._putters.append(fut)
-            await fut
-        self._queue.append(item)
-        self._queue.sort()
-        self._unfinished_tasks += 1
-        self._wakeup_next(self._getters)
 """))
     out.push(("inspect", false, """
 GEN_CREATED = "GEN_CREATED"
@@ -3500,17 +3530,44 @@ def _match_seq(items, idx, text, pos, caps, endpos, flags):
 
 
 def _match_repeat(child, mn, mx, greedy, count, text, pos, caps, endpos, flags):
-    if not greedy and count >= mn:
-        yield (pos, caps)
-    can_more = mx is None or count < mx
-    if can_more:
-        for (p2, c2) in _match_node(child, text, pos, caps, endpos, flags):
-            if p2 == pos:
+    # Iterative backtracking stack to avoid Python recursion limits on long inputs.
+    stack = [[count, pos, caps, None, False]]
+    while len(stack) > 0:
+        frame = stack[len(stack) - 1]
+        c = frame[0]
+        p = frame[1]
+        cp = frame[2]
+        it = frame[3]
+        yielded = frame[4]
+        if not greedy and not yielded:
+            frame[4] = True
+            if c >= mn:
+                yield (p, cp)
+            continue
+        if it is None:
+            can_more = mx is None or c < mx
+            if can_more:
+                it = iter(_match_node(child, text, p, cp, endpos, flags))
+                frame[3] = it
+            else:
+                stack.pop()
+                if greedy and c >= mn:
+                    yield (p, cp)
                 continue
-            for res in _match_repeat(child, mn, mx, greedy, count + 1, text, p2, c2, endpos, flags):
-                yield res
-    if greedy and count >= mn:
-        yield (pos, caps)
+        try:
+            nxt = next(it)
+            p2 = nxt[0]
+            c2 = nxt[1]
+            if p2 == p and c >= mn:
+                continue
+            if p2 == p and c < mn:
+                stack.append([mn, p2, c2, None, False])
+            else:
+                stack.append([c + 1, p2, c2, None, False])
+        except StopIteration:
+            stack.pop()
+            if greedy and c >= mn:
+                yield (p, cp)
 
 
 def _expand_template(template, match, as_bytes):
@@ -3779,6 +3836,8 @@ def _fast_seq(items, allow_anchors):
             litbuf = litbuf + it[1]
             continue
         if litbuf != "":
+            if not _fast_ok_lit(litbuf):
+                return None
             toks.append(("lit", litbuf))
             litbuf = ""
         if tag == "anchor":
@@ -3789,7 +3848,7 @@ def _fast_seq(items, allow_anchors):
             elif it[1] == "A":
                 toks.append(("anchor", "^"))
             elif it[1] == "Z":
-                toks.append(("anchor", "$"))
+                toks.append(("anchor", "Z"))
             else:
                 return None
         elif tag == "group":
@@ -3900,6 +3959,8 @@ def _fast_encode(toks, groups):
         elif k == "anchor":
             if tok[1] == "^":
                 parts.append(chr(11))
+            elif tok[1] == "Z":
+                parts.append(chr(13))
             else:
                 parts.append(chr(12))
     return "".join(parts)
@@ -3918,7 +3979,7 @@ def _fast_compile(node, flags, as_bytes, groups):
         if tok[0] == "anchor":
             if tok[1] == "^" and i != 0:
                 return None
-            if tok[1] == "$" and i != len(toks) - 1:
+            if (tok[1] == "$" or tok[1] == "Z") and i != len(toks) - 1:
                 return None
         elif tok[0] == "rep":
             kind = tok[1]
@@ -4218,11 +4279,6 @@ class Pattern:
                 gi = 1
                 while gi <= self.groups:
                     v = m.group(gi)
-                    if v is None:
-                        if self._is_bytes:
-                            v = b""
-                        else:
-                            v = ""
                     out.append(v)
                     gi += 1
             last = e0
@@ -4231,7 +4287,10 @@ class Pattern:
         if self._is_bytes:
             res = []
             for x in out:
-                res.append(_to_bytes_data(x))
+                if x is None or _is_bytes(x):
+                    res.append(x)
+                else:
+                    res.append(_to_bytes_data(x))
             return res
         return out
 
@@ -4350,6 +4409,8 @@ def compile(pattern, flags=0):
     node = parser.parse()
     final_flags = parser.flags
     p = Pattern(pattern, final_flags, node, parser.groups, parser.groupindex, as_bytes, pat_text)
+    if len(_cache) >= 512:
+        _cache.clear()
     _cache[key] = p
     return p
 
@@ -4410,7 +4471,11 @@ def escape(pattern):
     return out2
 """))
     out.push(("_vfs", false, """
-cwd = [__pythonplon_fs_resolve(".")]
+try:
+    _init_cwd = __pythonplon_fs_resolve(".")
+except OSError:
+    _init_cwd = "/"
+cwd = [_init_cwd]
 environ = {}
 for _epair in __pythonplon_env_vars():
     environ[_epair[0]] = _epair[1]
@@ -4845,8 +4910,10 @@ def walk(top, topdown=True, onerror=None, followlinks=False):
     if topdown:
         yield (top, dirs, nondirs)
     for d in dirs:
-        for x in walk(_vfs.join2(top, d), topdown, onerror, followlinks):
-            yield x
+        sub = _vfs.join2(top, d)
+        if followlinks or not _vfs.islink(sub):
+            for x in walk(sub, topdown, onerror, followlinks):
+                yield x
     if not topdown:
         yield (top, dirs, nondirs)
 
@@ -4940,6 +5007,8 @@ def write(fd, data):
     if (flags & O_APPEND) != 0:
         pos = len(buf)
     if pos > len(buf):
+        if pos - len(buf) > 67108864:
+            raise MemoryError("sparse write exceeds limit")
         buf = buf + [0] * (pos - len(buf))
     end = pos + len(vals)
     newbuf = buf[:pos] + vals + buf[end:]
@@ -4982,6 +5051,8 @@ def ftruncate(fd, length):
     if length < len(buf):
         _vfs.write_file(p, buf[:length], False)
     elif length > len(buf):
+        if length - len(buf) > 67108864:
+            raise MemoryError("truncate size exceeds limit")
         _vfs.write_file(p, buf + [0] * (length - len(buf)), False)
     return None
 
@@ -5012,16 +5083,18 @@ def symlink(src, dst, target_is_directory=False, dir_fd=None):
 
 def chmod(path, mode, dir_fd=None, follow_symlinks=True):
     p = _vfs.abspath(path)
+    _vfs._stat_tuple(p, follow_symlinks)
     m = format(mode & 4095, "o")
-    res = __pythonplon_proc_run(["/bin/chmod", m, p], "")
+    res = __pythonplon_proc_run(["/bin/chmod", "--", m, p], "")
     if res[0] != 0:
         raise OSError(res[2].strip() or "chmod failed")
     return None
 
 def lchmod(path, mode, dir_fd=None):
     p = _vfs.abspath(path)
+    _vfs._stat_tuple(p, False)
     m = format(mode & 4095, "o")
-    res = __pythonplon_proc_run(["/bin/chmod", "-h", m, p], "")
+    res = __pythonplon_proc_run(["/bin/chmod", "-h", "--", m, p], "")
     if res[0] != 0:
         raise OSError(res[2].strip() or "lchmod failed")
     return None
@@ -5564,6 +5637,12 @@ class FileIO(RawIOBase):
                 bad = True
         if bad:
             raise ValueError("invalid mode: " + mode)
+        rwax_cnt = 0
+        for c in "rwax":
+            if c in mode:
+                rwax_cnt += 1
+        if rwax_cnt > 1:
+            raise ValueError("must have exactly one of create/read/write/append mode")
         append = "a" in mode
         reading = ("r" in mode) or ("+" in mode)
         writing = ("w" in mode) or ("a" in mode) or ("x" in mode) or ("+" in mode)
@@ -5627,6 +5706,27 @@ class FileIO(RawIOBase):
     def read1(self, size=-1):
         return self.read(size)
 
+    def readline(self, size=-1):
+        self._check()
+        if not self._readable:
+            raise UnsupportedOperation("File not open for reading")
+        vals = _vfs.read_file(self._path)
+        start = self._pos
+        n = len(vals)
+        if start >= n:
+            return b""
+        limit = n
+        if size is not None and size >= 0 and start + size < limit:
+            limit = start + size
+        i = start
+        while i < limit:
+            if vals[i] == 10:
+                i += 1
+                break
+            i += 1
+        self._pos = i
+        return bytes(vals[start:i])
+
     def write(self, b):
         self._check()
         if not self._writable:
@@ -5644,6 +5744,8 @@ class FileIO(RawIOBase):
         buf = _vfs.read_file(p)
         pos = self._pos
         if pos > len(buf):
+            if pos - len(buf) > 67108864:
+                raise MemoryError("sparse write exceeds limit")
             buf = buf + [0] * (pos - len(buf))
         end = pos + len(vals)
         newbuf = buf[:pos] + vals + buf[end:]
@@ -5680,6 +5782,8 @@ class FileIO(RawIOBase):
         if size < len(buf):
             _vfs.write_file(self._path, buf[:size], False)
         elif size > len(buf):
+            if size - len(buf) > 67108864:
+                raise MemoryError("truncate size exceeds limit")
             _vfs.write_file(self._path, buf + [0] * (size - len(buf)), False)
         return size
 
@@ -5739,6 +5843,20 @@ class _BufferedBase(BufferedIOBase):
 
     def read1(self, size=-1):
         return self.read(size)
+
+    def readline(self, size=-1):
+        self._check()
+        return self.raw.readline(size)
+
+    def readlines(self, hint=-1):
+        self._check()
+        out = []
+        while True:
+            line = self.readline()
+            if not line:
+                break
+            out.append(line)
+        return out
 
     def write(self, b):
         self._check()
@@ -5839,6 +5957,18 @@ class TextIOWrapper(TextIOBase):
         self._pending = ""
         self._newlines = None
 
+    @property
+    def name(self):
+        if hasattr(self.buffer, "name"):
+            return self.buffer.name
+        return None
+
+    @property
+    def mode(self):
+        if hasattr(self.buffer, "mode"):
+            return self.buffer.mode
+        return None
+
     def readable(self):
         self._check()
         return self.buffer.readable()
@@ -5857,7 +5987,7 @@ class TextIOWrapper(TextIOBase):
             if isinstance(data, str):
                 text = data
             else:
-                text = bytes(data).decode(self._encoding)
+                text = bytes(data).decode(self._encoding, self._errors)
             if self._newline is None:
                 text = text.replace(CR + NL, NL)
                 text = text.replace(CR, NL)
@@ -5904,13 +6034,19 @@ class TextIOWrapper(TextIOBase):
             nl = LINESEP
         if nl != "" and nl != NL:
             s = s.replace(NL, nl)
-        data = s.encode(self._encoding)
+        data = s.encode(self._encoding, self._errors)
         self.buffer.write(data)
         if self._line_buffering and NL in s:
             self.flush()
         elif self._write_through:
             self.flush()
         return len(s)
+
+    def truncate(self, pos=None):
+        self._check()
+        self.flush()
+        self._pending = ""
+        return self.buffer.truncate(pos)
 
     def flush(self):
         self._check()
@@ -6455,12 +6591,14 @@ def _ncallbacks():
 import math as _math
 
 __doc__ = "_struct shim"
-error = Exception
+
+class error(Exception):
+    pass
 
 def _clearcache():
     return None
 
-_SIZES = {"x": 0, "c": 1, "b": 1, "B": 1, "?": 1, "h": 2, "H": 2, "i": 4, "I": 4, "l": 4, "L": 4, "q": 8, "Q": 8, "e": 2, "f": 4, "d": 8, "s": 1, "p": 1, "P": 8, "n": 8, "N": 8}
+_SIZES = {"x": 1, "c": 1, "b": 1, "B": 1, "?": 1, "h": 2, "H": 2, "i": 4, "I": 4, "l": 4, "L": 4, "q": 8, "Q": 8, "e": 2, "f": 4, "d": 8, "s": 1, "p": 1, "P": 8, "n": 8, "N": 8}
 _INT_CODES = "bBhHiIlLqQnNP"
 
 def _parse(fmt):
@@ -6524,7 +6662,7 @@ def _to_bytes(data):
 
 def pack(fmt, *args):
     endian, items = _parse(fmt)
-    little = endian in "<="
+    little = endian in "@<="
     out = bytearray()
     ai = 0
     for count, c in items:
@@ -6571,13 +6709,20 @@ def pack(fmt, *args):
                 signed = c in "bhiqnl"
                 size = _SIZES[c]
                 if isinstance(v, float):
-                    v = int(v)
-                if v < 0:
-                    v = v + (1 << (size * 8))
-                    signed = False
+                    raise error("required argument is not an integer")
+                v = int(v)
+                bits = size * 8
+                if signed:
+                    lo = -(1 << (bits - 1))
+                    hi = (1 << (bits - 1)) - 1
+                    if v < lo or v > hi:
+                        raise error("argument out of range")
+                else:
+                    if v < 0 or v >= (1 << bits):
+                        raise error("argument out of range")
                 order = "little" if little else "big"
                 try:
-                    raw = v.to_bytes(size, order, signed=False)
+                    raw = v.to_bytes(size, order, signed=signed)
                 except OverflowError:
                     raise error("argument out of range")
                 out.extend(raw)
@@ -6593,23 +6738,27 @@ def pack(fmt, *args):
     return bytes(out)
 
 def _pack_f32(x, little):
-    b = bytearray(4)
     sign = 1 if x < 0 or (x == 0.0 and str(x)[0] == "-") else 0
     if x != x:
         return bytes([0, 0, 0xC0, 0x7F]) if little else bytes([0x7F, 0xC0, 0, 0])
+    if x == _math.inf:
+        return (0x7F800000).to_bytes(4, "little" if little else "big")
+    if x == -_math.inf:
+        return (0xFF800000).to_bytes(4, "little" if little else "big")
     if x == 0.0:
-        return b
+        return (sign << 31).to_bytes(4, "little" if little else "big")
     ax = abs(x)
     m, e = _math.frexp(ax)
     exp = e + 126
     if exp <= 0:
         exp = 0
         mant = int(ax / (2.0 ** -126) * (1 << 23) + 0.5)
+    elif exp >= 255:
+        raise OverflowError("float too large to pack with f format")
     else:
         mant = int((m * 2.0 - 1.0) * (1 << 23) + 0.5)
     val = (sign << 31) | (exp << 23) | (mant & 0x7FFFFF)
-    raw = val.to_bytes(4, "little" if little else "big")
-    return raw
+    return val.to_bytes(4, "little" if little else "big")
 
 def _pack_f64(x, little):
     if x == 0.0:
@@ -6636,8 +6785,11 @@ def _pack_f64(x, little):
     return val.to_bytes(8, "little" if little else "big")
 
 def _pack_f16(x, little):
+    if x != x:
+        val = 0x7E00
+        return val.to_bytes(2, "little" if little else "big")
     ax = abs(x)
-    sign = 1 if x < 0 else 0
+    sign = 1 if x < 0 or (x == 0.0 and str(x)[0] == "-") else 0
     if ax == 0:
         val = sign << 15
     elif ax == _math.inf:
@@ -6648,6 +6800,8 @@ def _pack_f16(x, little):
         if exp <= 0:
             exp = 0
             mant = int(ax / (2.0 ** -14) * 1024 + 0.5)
+        elif exp >= 31:
+            raise OverflowError("float too large to pack with e format")
         else:
             mant = int((m * 2.0 - 1.0) * 1024 + 0.5)
         val = (sign << 15) | (exp << 10) | (mant & 0x3FF)
@@ -6699,17 +6853,21 @@ def _unpack_f16(raw, little):
     return sign * (1.0 + mant / 1024.0) * (2.0 ** (exp - 15))
 
 def unpack(fmt, data):
-    endian, items = _parse(fmt)
     need = calcsize(fmt)
     raw_all = _to_bytes(data)
-    if len(raw_all) < need:
+    if len(raw_all) != need:
         raise error("unpack requires a buffer of " + str(need) + " bytes")
     return unpack_from(fmt, raw_all, 0)
 
 def unpack_from(fmt, data, offset=0):
     endian, items = _parse(fmt)
-    little = endian in "<="
+    little = endian in "@<="
     raw_all = _to_bytes(data)
+    need = calcsize(fmt)
+    if offset < 0:
+        offset = len(raw_all) + offset
+    if offset < 0 or offset + need > len(raw_all):
+        raise error("unpack_from requires a buffer of at least " + str(need) + " bytes")
     pos = offset
     out = []
     for count, c in items:
@@ -6719,7 +6877,7 @@ def unpack_from(fmt, data, offset=0):
         if c == "s":
             part = raw_all[pos:pos + count]
             pos += count
-            out.append(bytes(part).rstrip(bytes([0])))
+            out.append(bytes(part))
             continue
         if c == "p":
             n = raw_all[pos]
@@ -6756,12 +6914,20 @@ def unpack_from(fmt, data, offset=0):
 
 def pack_into(fmt, buf, offset, *args):
     raw = pack(fmt, *args)
+    if offset < 0:
+        offset = len(buf) + offset
+    if offset < 0 or offset + len(raw) > len(buf):
+        raise error("pack_into requires a buffer of at least " + str(len(raw)) + " bytes")
     for i in range(len(raw)):
         buf[offset + i] = raw[i]
 
 def iter_unpack(fmt, data):
     size = calcsize(fmt)
+    if size == 0:
+        raise error("cannot iteratively unpack with a struct of length 0")
     raw = _to_bytes(data)
+    if len(raw) % size != 0:
+        raise error("iterative unpacking requires a buffer of a multiple of " + str(size) + " bytes")
     pos = 0
     out = []
     while pos + size <= len(raw):
@@ -6973,7 +7139,7 @@ class Random:
         self._state[0] = state[1][0]
 """))
     out.push(("hashlib", false, """
-import struct as _struct
+import _struct
 
 algorithms_guaranteed = {"md5", "sha1", "sha224", "sha256", "sha384", "sha512"}
 algorithms_available = set(algorithms_guaranteed)
@@ -7202,6 +7368,12 @@ class _SHA224(_SHA256):
         self._h = [0xc1059ed8,0x367cd507,0x3070dd17,0xf70e5939,0xffc00b31,0x68581511,0x64f98fa7,0xbefa4fa4]
         if data:
             self.update(data)
+    def copy(self):
+        c = _SHA224()
+        c._buf = bytearray(self._buf)
+        c._count = self._count
+        c._h = list(self._h)
+        return c
     def digest(self):
         return _SHA256.digest(self)[:28]
 
@@ -7300,6 +7472,12 @@ class _SHA384(_SHA512):
                    0x67332667ffc00b31,0x8eb44a8768581511,0xdb0c2e0d64f98fa7,0x47b5481dbefa4fa4]
         if data:
             self.update(data)
+    def copy(self):
+        c = _SHA384()
+        c._buf = bytearray(self._buf)
+        c._count = self._count
+        c._h = list(self._h)
+        return c
     def digest(self):
         return _SHA512.digest(self)[:48]
 
@@ -7330,10 +7508,10 @@ def sha512(data=b"", **kwargs):
     return _SHA512(data)
 
 def pbkdf2_hmac(hash_name, password, salt, iterations, dklen=None):
-    import hashlib as _unused
-    blocksize = 64
+    if iterations <= 0:
+        raise ValueError("iteration value must be greater than 0")
     inner = new(hash_name)
-    outer = new(hash_name)
+    blocksize = inner.block_size
     if len(password) > blocksize:
         password = new(hash_name, password).digest()
     password = password + bytes([0]) * (blocksize - len(password))
@@ -7374,6 +7552,8 @@ from os import *
 name = "posix"
 """))
     out.push(("contextvars", false, """
+import _thread
+
 _NO_DEFAULT = object()
 
 class Token:
@@ -7388,8 +7568,7 @@ class ContextVar:
         self._default = default
         self._local = {}
     def get(self, default=_NO_DEFAULT):
-        import threading
-        key = threading.get_ident()
+        key = _thread.get_ident()
         if key in self._local:
             return self._local[key]
         if default is not _NO_DEFAULT:
@@ -7398,19 +7577,17 @@ class ContextVar:
             return self._default
         raise LookupError("no value for context variable")
     def set(self, value):
-        import threading
-        key = threading.get_ident()
+        key = _thread.get_ident()
         had = key in self._local
         old = self._local[key] if had else _NO_DEFAULT
         self._local[key] = value
         t = Token(self, old)
         return t
     def reset(self, token):
-        import threading
         if token._used:
             raise RuntimeError("Token has already been used once")
         token._used = True
-        key = threading.get_ident()
+        key = _thread.get_ident()
         if token.old_value is _NO_DEFAULT:
             if key in self._local:
                 del self._local[key]
@@ -7425,21 +7602,22 @@ class Context:
             return self._vars[id(var)]
         return default
     def run(self, func, *args, **kwargs):
+        tid = _thread.get_ident()
         old = {}
         for k, v in self._vars.items():
             cv = v[0]
-            old[k] = cv._local.get(1, _NO_DEFAULT)
-            cv._local[1] = v[1]
+            old[k] = cv._local.get(tid, _NO_DEFAULT)
+            cv._local[tid] = v[1]
         try:
             return func(*args, **kwargs)
         finally:
             for k, x in old.items():
                 cv = self._vars[k][0]
                 if x is _NO_DEFAULT:
-                    if 1 in cv._local:
-                        del cv._local[1]
+                    if tid in cv._local:
+                        del cv._local[tid]
                 else:
-                    cv._local[1] = x
+                    cv._local[tid] = x
 
 def copy_context():
     return Context()
@@ -7530,7 +7708,7 @@ ITIMER_VIRTUAL = 1
 ITIMER_PROF = 2
 """))
     out.push(("array", false, """
-import struct as _struct
+import _struct
 
 typecodes = "bBuhHiIlLqQfd"
 
@@ -7696,7 +7874,8 @@ def compress(data, level=-1, wbits=MAX_WBITS):
         out.append(nln & 255)
         out.append((nln >> 8) & 255)
         out.extend(chunk)
-    out.extend(adler32(raw).to_bytes(4, "big"))
+    if wbits > 0:
+        out.extend(adler32(raw).to_bytes(4, "big"))
     return bytes(out)
 
 def _inflate_stored(raw):
@@ -7709,8 +7888,15 @@ def _inflate_stored(raw):
         btype = (hdr >> 1) & 3
         if btype != 0:
             raise error("unsupported compression method")
+        if pos + 4 > len(raw):
+            raise error("incomplete or truncated stream")
         ln = raw[pos] | (raw[pos + 1] << 8)
+        nln = raw[pos + 2] | (raw[pos + 3] << 8)
+        if ln != ((~nln) & 0xFFFF):
+            raise error("invalid stored block lengths")
         pos += 4
+        if pos + ln > len(raw):
+            raise error("incomplete or truncated stream")
         out.extend(raw[pos:pos + ln])
         pos += ln
         if bfinal:
@@ -7720,7 +7906,11 @@ def _inflate_stored(raw):
 def decompress(data, wbits=MAX_WBITS, bufsize=16384):
     raw = bytes(data)
     pos = 0
-    if wbits > 0:
+    if wbits >= 16:
+        if len(raw) < 18 or raw[0] != 31 or raw[1] != 139:
+            raise error("incorrect header check")
+        pos = 10
+    elif wbits > 0:
         if len(raw) < 2:
             raise error("incomplete or truncated stream")
         cmf = raw[0]
@@ -7732,14 +7922,7 @@ def decompress(data, wbits=MAX_WBITS, bufsize=16384):
         pos = 2
         if flg & 32:
             pos += 4
-    elif wbits >= 16:
-        if len(raw) < 18 or raw[0] != 31 or raw[1] != 139:
-            raise error("incorrect header check")
-        pos = 10
     out = _inflate_stored(raw[pos:])
-    if wbits > 0:
-        if len(out) > 0:
-            pass
     return bytes(out)
 
 class compressobj:
@@ -7848,12 +8031,23 @@ class reader:
         self._rows = None
         self._iter = None
     def _parse(self):
-        text = self._file.read()
+        if hasattr(self._file, "read"):
+            text = self._file.read()
+        else:
+            chunks = []
+            for ln in self._file:
+                if not isinstance(ln, str):
+                    raise Error("iterator should return strings, not " + type(ln).__name__)
+                if len(ln) > 0 and (ln[-1] == chr(10) or ln[-1] == chr(13)):
+                    chunks.append(ln)
+                else:
+                    chunks.append(ln + chr(10))
+            text = "".join(chunks)
         d = self._dialect
         delim = d.delimiter
-        quote = d.quotechar
+        quote = None if d.quoting == QUOTE_NONE else d.quotechar
         rows = []
-        if quote not in text and d.escapechar is None and d.quoting != QUOTE_ALL:
+        if (quote is None or quote not in text) and d.escapechar is None and d.quoting != QUOTE_ALL:
             fast_rows = __pythonplon_csv_parse(text, delim, d.skipinitialspace)
             if fast_rows is not None:
                 if d.quoting == QUOTE_NONNUMERIC:
@@ -7924,7 +8118,7 @@ class reader:
                 field += c
                 i += 1
                 continue
-            if c == quote and at_field_start:
+            if quote is not None and c == quote and at_field_start:
                 in_quotes = True
                 at_field_start = False
                 i += 1
@@ -8014,12 +8208,12 @@ class writer:
             elif quoting == QUOTE_NONNUMERIC and not isinstance(item, (int, float)):
                 must_quote = True
             elif quoting == QUOTE_MINIMAL:
-                if delim in s or quotechar in s or chr(10) in s or chr(13) in s:
+                if delim in s or (quotechar is not None and quotechar in s) or chr(10) in s or chr(13) in s:
                     if escapechar is not None:
                         esc = escapechar
                         out_s = ""
                         for ch in s:
-                            if ch == delim or ch == quotechar or ch == chr(10) or ch == chr(13) or ch == esc:
+                            if ch == delim or (quotechar is not None and ch == quotechar) or ch == chr(10) or ch == chr(13) or ch == esc:
                                 out_s += esc + ch
                             else:
                                 out_s += ch
@@ -8027,6 +8221,8 @@ class writer:
                         continue
                     must_quote = True
             if must_quote:
+                if quotechar is None:
+                    raise Error("need to escape, but no escapechar set")
                 q = quotechar
                 s = q + s.replace(q, q + q) + q
             out.append(s)
@@ -8163,7 +8359,7 @@ class Popen:
         self.args = args
         self.pid = 1
         self.returncode = None
-        self._text = bool(text or universal_newlines)
+        self._text = bool(text or universal_newlines or encoding is not None or errors is not None)
         self._encoding = encoding
         self._errors = errors
         self._want_stdout = stdout == PIPE or stdout == STDOUT
@@ -8230,11 +8426,14 @@ def check_output(args, **kwargs):
     return run(args, **kwargs).stdout
 
 def getoutput(cmd, *, encoding=None, errors=None):
-    return run(cmd, shell=True, stdout=PIPE, encoding=encoding or "utf-8", errors=errors).stdout
+    return getstatusoutput(cmd, encoding=encoding, errors=errors)[1]
 
 def getstatusoutput(cmd, *, encoding=None, errors=None):
     r = run(cmd, shell=True, stdout=PIPE, stderr=STDOUT, encoding=encoding or "utf-8", errors=errors)
-    return (r.returncode, r.stdout)
+    out = r.stdout
+    if out is not None and out.endswith(chr(10)):
+        out = out[:len(out) - 1]
+    return (r.returncode, out)
 
 def list2cmdline(seq):
     out = []
@@ -8303,6 +8502,9 @@ class _SocketIO:
     def read(self, size=-1):
         if size is None or size < 0:
             chunks = []
+            if len(self._buf) > 0:
+                chunks.append(self._buf)
+                self._buf = b""
             while True:
                 d = self._sock.recv(65536)
                 if not d:
@@ -8321,18 +8523,26 @@ class _SocketIO:
             return data
         return data.decode("utf-8")
     def readline(self, size=-1):
-        while chr(10) not in self._buf:
+        nl = bytes([10])
+        while nl not in self._buf:
             d = self._sock.recv(4096)
             if not d:
                 break
             self._buf += d
-        idx = self._buf.find(chr(10).encode("ascii"))
+        idx = self._buf.find(nl)
         if idx >= 0:
-            line = self._buf[:idx + 1]
-            self._buf = self._buf[idx + 1:]
+            end = idx + 1
+            if size is not None and size >= 0 and size < end:
+                end = size
+            line = self._buf[:end]
+            self._buf = self._buf[end:]
         else:
-            line = self._buf
-            self._buf = b""
+            if size is not None and size >= 0 and size < len(self._buf):
+                line = self._buf[:size]
+                self._buf = self._buf[size:]
+            else:
+                line = self._buf
+                self._buf = b""
         if "b" in self.mode:
             return line
         return line.decode("utf-8")
@@ -8416,6 +8626,8 @@ class socket:
             host = "127.0.0.1"
         try:
             self._fd = __pythonplon_net_listen(host, port)
+        except (PermissionError, TimeoutError):
+            raise
         except OSError as e:
             raise OSError(e.errno if hasattr(e, "errno") else 0, str(e))
         return None
@@ -8426,6 +8638,8 @@ class socket:
             host = "127.0.0.1"
         try:
             self._fd = __pythonplon_net_connect(host, port)
+        except (PermissionError, TimeoutError):
+            raise
         except OSError as e:
             raise ConnectionRefusedError(str(e))
         return None
@@ -8433,6 +8647,8 @@ class socket:
         try:
             self.connect(address)
             return 0
+        except (PermissionError, TimeoutError):
+            raise
         except OSError:
             return 111
     def accept_nonblock(self):
@@ -8444,6 +8660,8 @@ class socket:
     def accept(self):
         try:
             cfd = __pythonplon_net_accept(self._fd)
+        except (PermissionError, TimeoutError):
+            raise
         except OSError as e:
             raise OSError(e.errno if hasattr(e, "errno") else 0, str(e))
         conn = socket(self.family, self.type, self.proto, fileno=cfd)
@@ -8453,6 +8671,8 @@ class socket:
             data = data.encode("utf-8")
         try:
             return __pythonplon_net_send(self._fd, bytes(data))
+        except (PermissionError, TimeoutError):
+            raise
         except OSError as e:
             raise OSError(e.errno if hasattr(e, "errno") else 0, str(e))
     def sendall(self, data, flags=0):
@@ -8467,6 +8687,8 @@ class socket:
     def recv(self, bufsize, flags=0):
         try:
             return __pythonplon_net_recv(self._fd, bufsize)
+        except (PermissionError, TimeoutError):
+            raise
         except OSError as e:
             raise OSError(e.errno if hasattr(e, "errno") else 0, str(e))
     def recv_nonblock(self, bufsize):
@@ -8598,8 +8820,6 @@ def has_ipv6():
 """))
     out.push(("sqlite3", false, """
 import subprocess as _subprocess
-import json as _json
-import tempfile as _tempfile
 import os as _os
 
 apilevel = "2.0"
@@ -8659,50 +8879,100 @@ def _literal(v):
 def _subst(sql, params):
     if params is None:
         return sql
-    if isinstance(params, dict):
-        out = ""
-        i = 0
-        n = len(sql)
-        while i < n:
-            c = sql[i]
-            if c == ":" and i + 1 < n and (sql[i + 1].isalpha() or sql[i + 1] == "_"):
-                j = i + 1
-                while j < n and (sql[j].isalnum() or sql[j] == "_"):
-                    j += 1
-                name = sql[i + 1:j]
-                if name in params:
-                    out += _literal(params[name])
-                else:
-                    out += sql[i:j]
-                i = j
-            else:
-                out += c
-                i += 1
-        return out
-    if not isinstance(params, (tuple, list)):
+    is_dict = isinstance(params, dict)
+    if not is_dict and not isinstance(params, (tuple, list)):
         params = (params,)
-    out = ""
+    out = []
+    i = 0
     pi = 0
-    for c in sql:
-        if c == "?":
+    n = len(sql)
+    while i < n:
+        c = sql[i]
+        # Skip single-quoted SQL string literals ('' escaped).
+        if c == "'":
+            start = i
+            i += 1
+            while i < n:
+                if sql[i] == "'":
+                    i += 1
+                    if i < n and sql[i] == "'":
+                        i += 1
+                    else:
+                        break
+                else:
+                    i += 1
+            out.append(sql[start:i])
+            continue
+        # Skip double-quoted identifiers.
+        if c == '"':
+            start = i
+            i += 1
+            while i < n:
+                if sql[i] == '"':
+                    i += 1
+                    if i < n and sql[i] == '"':
+                        i += 1
+                    else:
+                        break
+                else:
+                    i += 1
+            out.append(sql[start:i])
+            continue
+        # Skip -- line comments.
+        if c == "-" and i + 1 < n and sql[i + 1] == "-":
+            start = i
+            while i < n and sql[i] != chr(10):
+                i += 1
+            out.append(sql[start:i])
+            continue
+        # Skip /* ... */ block comments.
+        if c == "/" and i + 1 < n and sql[i + 1] == "*":
+            start = i
+            i += 2
+            while i + 1 < n and not (sql[i] == "*" and sql[i + 1] == "/"):
+                i += 1
+            i = i + 2 if i + 1 < n else n
+            out.append(sql[start:i])
+            continue
+        if is_dict and c == ":" and i + 1 < n and (sql[i + 1].isalpha() or sql[i + 1] == "_"):
+            j = i + 1
+            while j < n and (sql[j].isalnum() or sql[j] == "_"):
+                j += 1
+            name = sql[i + 1:j]
+            if name in params:
+                out.append(_literal(params[name]))
+            else:
+                raise ProgrammingError("You did not supply a value for binding parameter :" + name)
+            i = j
+            continue
+        if not is_dict and c == "?":
             if pi < len(params):
-                out += _literal(params[pi])
+                out.append(_literal(params[pi]))
                 pi += 1
             else:
-                out += "NULL"
-        else:
-            out += c
-    return out
+                raise ProgrammingError("Incorrect number of bindings supplied")
+            i += 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 def _run_sql(dbpath, sql, want_rows):
+    for ln in sql.splitlines():
+        if ln.lstrip().startswith("."):
+            raise OperationalError("sqlite3 CLI dot-commands are not permitted")
+    ap = _os.path.abspath(dbpath)
+    # Enforce HostGuard FS check on the database path before spawning sqlite3.
+    try:
+        __pythonplon_fs_stat(ap)
+    except FileNotFoundError:
+        pass
     argv = ["/usr/bin/sqlite3"]
     if want_rows:
         argv.append("-json")
-    argv.append(dbpath)
+    argv.append(ap)
     argv.append(sql)
     r = _subprocess.run(argv, stdout=_subprocess.PIPE, stderr=_subprocess.PIPE, text=True)
-    if r.returncode != 0:
-        raise OperationalError(r.stderr.strip())
     if r.returncode != 0:
         raise OperationalError(r.stderr.strip())
     return r
@@ -8733,6 +9003,7 @@ class Cursor:
         if want_rows:
             text = r.stdout.strip()
             if text:
+                import json as _json
                 data = _json.loads(text)
                 if isinstance(data, list):
                     if len(data) > 0 and isinstance(data[0], dict):
@@ -8797,8 +9068,12 @@ class Connection:
         self.in_transaction = False
         self._temp_path = None
         if database == ":memory:" or database == "":
-            fd, path = _tempfile.mkstemp(prefix="pp_sqlite_")
-            _os.close(fd)
+            try:
+                import tempfile as _tempfile
+                fd, path = _tempfile.mkstemp(prefix="pp_sqlite_")
+                _os.close(fd)
+            except ModuleNotFoundError:
+                path = "/tmp/pp_sqlite_" + _os.urandom(8).hex() + ".db"
             self._temp_path = path
             self._path = path
         elif isinstance(database, str) and database.startswith("file:"):
@@ -9219,14 +9494,6 @@ def _check_size(t):
     out.push(("time", false, """
 import sys as _sys
 
-_ns = __pythonplon_time_monotonic_ns
-_mns = __pythonplon_time_monotonic
-_perf_ns = __pythonplon_time_perf_counter_ns
-_perf = __pythonplon_time_perf_counter
-_time_v = __pythonplon_time_time
-_time_ns_v = __pythonplon_time_time_ns
-_sleep = __pythonplon_time_sleep
-
 timezone = 0
 altzone = 0
 daylight = 0
@@ -9238,38 +9505,43 @@ CLOCK_PROCESS_CPUTIME_ID = 2
 CLOCK_THREAD_CPUTIME_ID = 3
 
 def time():
-    return _time_v()
+    return __pythonplon_time_time()
 
 def time_ns():
-    return _time_ns_v()
+    return __pythonplon_time_time_ns()
 
 def monotonic():
-    return _mns()
+    return __pythonplon_time_monotonic()
 
 def monotonic_ns():
-    return _ns()
+    return __pythonplon_time_monotonic_ns()
 
 def perf_counter():
-    return _perf()
+    return __pythonplon_time_perf_counter()
 
 def perf_counter_ns():
-    return _perf_ns()
+    return __pythonplon_time_perf_counter_ns()
 
 def process_time():
-    return _mns()
+    return __pythonplon_time_monotonic()
 
 def process_time_ns():
-    return _ns()
+    return __pythonplon_time_monotonic_ns()
 
 def thread_time():
-    return _mns()
+    return __pythonplon_time_monotonic()
 
 def thread_time_ns():
-    return _ns()
+    return __pythonplon_time_monotonic_ns()
 
 def sleep(secs):
+    if secs < 0:
+        raise ValueError("sleep length must be non-negative")
     if secs > 0:
-        __pythonplon_thread_yield(int(secs * 1000000000.0))
+        ns = int(secs * 1000000000.0)
+        if ns > 9223372036854775807:
+            ns = 9223372036854775807
+        __pythonplon_thread_yield(ns)
     else:
         __pythonplon_thread_yield(0)
     return None
@@ -9458,7 +9730,7 @@ def strftime(fmt, t=None):
         elif d == "n": out.append(chr(10))
         elif d == "t": out.append(chr(9))
         elif d == "%": out.append("%")
-        elif d == "c": out.append(asctime(t)[:24] + str(y))
+        elif d == "c": out.append(asctime(t))
         elif d == "x": out.append(_pad2(mo) + "/" + _pad2(da) + "/" + _pad2(y % 100))
         elif d == "X": out.append(_pad2(hh) + ":" + _pad2(mi) + ":" + _pad2(ss))
         else:
@@ -9557,15 +9829,13 @@ def strptime(string, fmt):
 
 def clock_gettime(clk_id):
     if clk_id == CLOCK_REALTIME:
-        ns = _time_ns_v()
-        return (ns // 1000000000, ns % 1000000000)
-    ns = _ns()
-    return (ns // 1000000000, ns % 1000000000)
+        return __pythonplon_time_time_ns() / 1000000000.0
+    return __pythonplon_time_monotonic_ns() / 1000000000.0
 
 def clock_gettime_ns(clk_id):
     if clk_id == CLOCK_REALTIME:
-        return _time_ns_v()
-    return _ns()
+        return __pythonplon_time_time_ns()
+    return __pythonplon_time_monotonic_ns()
 
 def clock_getres(clk_id):
     return (0, 1)
@@ -9736,7 +10006,11 @@ def exists(path):
     return _vfs.exists(path)
 
 def lexists(path):
-    return exists(path)
+    try:
+        _vfs._stat_tuple(path, False)
+        return True
+    except OSError:
+        return False
 
 def isfile(path):
     return _vfs.isfile(path)

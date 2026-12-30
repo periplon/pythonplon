@@ -149,6 +149,28 @@ fn parse_into_stmts(mut prog: Program, mut p: Parser, mut stmts: Vec<u32>) -> Bl
     make_block(mut prog, stmts)
 }
 
+/// Parses a single Python expression (for `eval()` mode), ensuring no trailing
+/// statements or extra tokens follow.
+pub fn parse_eval_into(mut prog: Program, source: str, filename: str) -> u32 fails { PyErr } {
+    let _ = filename
+    let trimmed = source.trim()
+    if trimmed.len() == 0 {
+        fail syntax("unexpected EOF while parsing", 1)
+    }
+    let lx = lex(trimmed)?
+    let p = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0, in_async: false }
+    while cur_kind(p) == .Newline { advance(mut p) }
+    if cur_kind(p) == .Eof {
+        fail syntax("unexpected EOF while parsing", 1)
+    }
+    let expr = parse_expr_list(mut prog, mut p)?
+    while cur_kind(p) == .Newline { advance(mut p) }
+    if cur_kind(p) != .Eof {
+        fail syntax("invalid syntax", cur(p).line)
+    }
+    expr
+}
+
 // ---- statements ----------------------------------------------------------
 
 
@@ -257,6 +279,7 @@ fn parse_decorated(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     if k == .KwDef { parse_def(mut prog, mut p, move decorators, false)? }
     else if k == .KwAsync {
         advance(mut p)
+        if cur_kind(p) != .KwDef { fail syntax("invalid syntax", cur(p).line) }
         parse_def(mut prog, mut p, move decorators, true)?
     }
     else if k == .KwClass { parse_class(mut prog, mut p, move decorators)? }
@@ -265,23 +288,41 @@ fn parse_decorated(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
 }
 
 fn parse_if(mut prog: Program, mut p: Parser, is_elif: bool) -> u32 fails { PyErr } {
-    let line = cur(p).line
+    let _ = is_elif
+    let branches: Vec<(u32, Block, u32)> = Vec.new()
+    let line0 = cur(p).line
     advance(mut p)
-    let cond = parse_test(mut prog, mut p)?
+    let cond0 = parse_test(mut prog, mut p)?
     expect(mut p, .Colon)?
-    let body = parse_suite_body(mut prog, mut p)?
-    let orelse: Block = if cur_kind(p) == .KwElif {
-        let nested = parse_if(mut prog, mut p, true)?
-        let one: Vec<u32> = [nested]
-        make_block(mut prog, one)
-    } else if cur_kind(p) == .KwElse {
+    let body0 = parse_suite_body(mut prog, mut p)?
+    branches.push((cond0, body0, line0))
+    while cur_kind(p) == .KwElif {
+        let eline = cur(p).line
+        advance(mut p)
+        let econd = parse_test(mut prog, mut p)?
+        expect(mut p, .Colon)?
+        let ebody = parse_suite_body(mut prog, mut p)?
+        branches.push((econd, ebody, eline))
+    }
+    let mut_else: Block = if cur_kind(p) == .KwElse {
         advance(mut p)
         expect(mut p, .Colon)?
         parse_suite_body(mut prog, mut p)?
     } else {
         empty_block()
     }
-    add_stmt(mut prog, move StmtKind.If { cond, body, orelse }, line)
+    let idx = branches.len()
+    let mut_node: u32 = NO_ID
+    while idx > 0 {
+        idx -= 1
+        let (c, b, l) = branches[idx]
+        mut_node = add_stmt(mut prog, move StmtKind.If { cond: c, body: b, orelse: mut_else }, l)
+        if idx > 0 {
+            let one: Vec<u32> = [mut_node]
+            mut_else = make_block(mut prog, one)
+        }
+    }
+    mut_node
 }
 
 fn parse_while(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
@@ -437,9 +478,12 @@ fn parse_class(mut prog: Program, mut p: Parser, move decorators: Vec<u32>) -> u
 }
 
 fn parse_suite_body(mut prog: Program, mut p: Parser) -> Block fails { PyErr } {
-    if cur_kind(p) == .Newline {
+    p.depth += 1
+    if p.depth > 200 { p.depth -= 1; fail syntax("too many statically nested blocks", cur(p).line) }
+    let res = if cur_kind(p) == .Newline {
         advance(mut p)
         if cur_kind(p) != .Indent {
+            p.depth -= 1
             fail syntax_at("expected an indented block", cur(p).line, cur(p).col + 1)
         }
         advance(mut p)
@@ -448,15 +492,17 @@ fn parse_suite_body(mut prog: Program, mut p: Parser) -> Block fails { PyErr } {
             if cur_kind(p) == .Newline {
                 advance(mut p)
             } else {
-                parse_statement_into(mut prog, mut p, mut stmts)?
+                parse_statement_into(mut prog, mut p, mut stmts) catch { e => { p.depth -= 1; fail e } }
             }
         }
         if cur_kind(p) == .Dedent { advance(mut p) }
         make_block(mut prog, stmts)
     } else {
-        let stmts = parse_simple_line(mut prog, mut p)?
+        let stmts = parse_simple_line(mut prog, mut p) catch { e => { p.depth -= 1; fail e } }
         make_block(mut prog, stmts)
     }
+    p.depth -= 1
+    res
 }
 
 /// Parses one or more `;`-separated simple statements up to and including the
@@ -708,12 +754,20 @@ fn parse_params(mut prog: Program, mut p: Parser, allow_annotations: bool, close
             if cur_kind(p) == .Name {
                 let nt = advance(mut p)
                 let name = symbol_id(mut prog, tok_text(p, nt))
+                if allow_annotations && cur_kind(p) == .Colon {
+                    advance(mut p)
+                    let _ann = parse_test(mut prog, mut p)?
+                }
                 params.push(Param { name, kind: .VarArgs, default: NO_ID })
             }
         } else if k == .StarStar {
             advance(mut p)
             let nt = expect_name(mut p)?
             let name = symbol_id(mut prog, tok_text(p, nt))
+            if allow_annotations && cur_kind(p) == .Colon {
+                advance(mut p)
+                let _ann = parse_test(mut prog, mut p)?
+            }
             params.push(Param { name, kind: .KwArgs, default: NO_ID })
         } else if k == .Name {
             let nt = advance(mut p)
@@ -750,7 +804,10 @@ fn parse_target_single(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } 
     if cur_kind(p) == .Star {
         let line = cur(p).line
         advance(mut p)
-        let inner = parse_target_single(mut prog, mut p)?
+        p.depth += 1
+        if p.depth > 300 { p.depth -= 1; fail syntax("too many nested expressions", line) }
+        let inner = parse_target_single(mut prog, mut p) catch { e => { p.depth -= 1; fail e } }
+        p.depth -= 1
         return add_expr(mut prog, move ExprKind.Starred(inner), line)
     }
     parse_atom_expr(mut prog, mut p)?
@@ -907,13 +964,19 @@ fn parse_and(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
 }
 
 fn parse_not(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
-    if cur_kind(p) == .KwNot {
-        let line = cur(p).line
+    let not_lines: Vec<u32> = Vec.new()
+    while cur_kind(p) == .KwNot {
+        not_lines.push(cur(p).line)
+        if not_lines.len() > 300 { fail syntax("too many nested operators", cur(p).line) }
         advance(mut p)
-        let operand = parse_not(mut prog, mut p)?
-        return add_expr(mut prog, move ExprKind.Unary { op: .Not, operand }, line)
     }
-    parse_comparison(mut prog, mut p)?
+    let mut_e = parse_comparison(mut prog, mut p)?
+    let i = not_lines.len()
+    while i > 0 {
+        i -= 1
+        mut_e = add_expr(mut prog, move ExprKind.Unary { op: .Not, operand: mut_e }, not_lines[i])
+    }
+    mut_e
 }
 
 fn parse_comparison(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
@@ -1067,7 +1130,10 @@ fn parse_power(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     let base = parse_atom_expr(mut prog, mut p)?
     if cur_kind(p) == .StarStar {
         advance(mut p)
-        let exp = parse_factor(mut prog, mut p)?
+        p.depth += 1
+        if p.depth > 300 { p.depth -= 1; fail syntax("too many nested operators", line) }
+        let exp = parse_factor(mut prog, mut p) catch { e => { p.depth -= 1; fail e } }
+        p.depth -= 1
         return add_expr(mut prog, move ExprKind.Bin { op: .Pow, left: base, right: exp }, line)
     }
     base
@@ -1324,7 +1390,10 @@ fn parse_atom(mut prog: Program, mut p: Parser) -> u32 fails { PyErr } {
     if k == .KwAwait {
         if !p.in_async { fail syntax("'await' outside async function", line) }
         advance(mut p)
-        let inner = parse_atom_expr(mut prog, mut p)?
+        p.depth += 1
+        if p.depth > 300 { p.depth -= 1; fail syntax("too many nested expressions", line) }
+        let inner = parse_atom_expr(mut prog, mut p) catch { e => { p.depth -= 1; fail e } }
+        p.depth -= 1
         return add_expr(mut prog, move ExprKind.Await(inner), line)
     }
     fail syntax("invalid syntax", line)
@@ -1498,7 +1567,7 @@ fn parse_string_literal(mut prog: Program, mut p: Parser) -> u32 fails { PyErr }
                 mode = 3
             }
             let raw = tok_text(p, t)
-            let parts = parse_fstring_parts(mut prog, raw, t.flags, t.line)?
+            let parts = parse_fstring_parts(mut prog, raw, t.flags, t.line, p.depth + 1)?
             for part in parts { fparts.push(part) }
         } else {
             more = false
@@ -1553,6 +1622,11 @@ fn decode_fstr_literal(text: str, raw: bool, line: u32) -> str fails { PyErr } {
                 else if e == '\\' { out.push("\\"); i += 1 }
                 else if e == '\'' { out.push("'"); i += 1 }
                 else if e == '"' { out.push("\""); i += 1 }
+                else if e == '\n' { i += 1 }
+                else if e == '\r' {
+                    i += 1
+                    if i < text.len() && text.byte(i) == '\n' { i += 1 }
+                }
                 else if e == '0' || (e >= '1' && e <= '7') {
                     let val: u32 = 0
                     let n: u32 = 0
@@ -1576,14 +1650,28 @@ fn decode_fstr_literal(text: str, raw: bool, line: u32) -> str fails { PyErr } {
                     i += 1
                     for _ in 0..want {
                         if i >= text.len() { fail syntax("truncated escape sequence", line) }
-                        cp = cp * 16 + hex_digit_small(text.byte(i))
+                        let hb = text.byte(i)
+                        if !((hb >= '0' && hb <= '9') || (hb >= 'a' && hb <= 'f') || (hb >= 'A' && hb <= 'F')) {
+                            fail syntax("truncated escape sequence", line)
+                        }
+                        cp = cp * 16 + hex_digit_small(hb)
                         i += 1
+                    }
+                    if cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF) {
+                        fail syntax("illegal Unicode character", line)
                     }
                     out.push_scalar(cp)
                 } else {
                     out.push("\\")
-                    out.push_scalar(e.to_u32())
-                    i += 1
+                    let w: u64 = if e < 128 { 1 }
+                        else if (e & 0xE0) == 0xC0 { 2 }
+                        else if (e & 0xF0) == 0xE0 { 3 }
+                        else if (e & 0xF8) == 0xF0 { 4 }
+                        else { 1 }
+                    let stop = if i + w <= text.len() { i + w } else { text.len() }
+                    let piece: view str = text[i..stop]
+                    out.push(piece)
+                    i = stop
                 }
             }
         }
@@ -1598,7 +1686,8 @@ fn hex_digit_small(c: u8) -> u32 {
     else { 0 }
 }
 
-fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32) -> Vec<FPart> fails { PyErr } {
+fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32, fdepth: u32) -> Vec<FPart> fails { PyErr } {
+    if fdepth > 100 { fail syntax("f-string expression nesting too deep", line) }
     let is_raw = (flags & FLAG_RAW) != 0
     let parts: Vec<FPart> = Vec.new()
     let lit_run: str = ""
@@ -1673,7 +1762,7 @@ fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32) 
                 let spec: u32 = NO_ID
                 if has_spec {
                     let spec_text = slice_owned(raw_text, spec_pos + 1, j)
-                    let spec_parts = parse_fstring_parts(mut prog, spec_text, 0, line)?
+                    let spec_parts = parse_fstring_parts(mut prog, spec_text, flags & FLAG_RAW, line, fdepth + 1)?
                     spec = add_expr(mut prog, ExprKind.FStr(spec_parts), line)
                     if has_conv && conv_pos < spec_pos {
                         expr_end = conv_pos
@@ -1707,7 +1796,7 @@ fn parse_fstring_parts(mut prog: Program, raw_text: str, flags: u32, line: u32) 
                 let expr_src = slice_owned(raw_text, expr_start, expr_end).trim()
                 // Parse the embedded expression with a fresh sub-parser sharing the program.
                 let lx = lex(expr_src)?
-                let sp = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: 0, in_async: false }
+                let sp = Parser { pos: 0, toks: lx.tokens, lex_strings: lx.strings, lex_bytes: lx.byte_pools, depth: fdepth, in_async: false }
                 let eid = parse_test(mut prog, mut sp)?
                 if cur_kind(sp) == .Newline { advance(mut sp) }
                 if cur_kind(sp) != .Eof {

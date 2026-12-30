@@ -1,0 +1,28 @@
+# Allowlist-only Docker build context: ignore everything by default so local
+# binaries, .git, .blood, docs, tests, and benchmarks never inflate context or
+# invalidate Docker build caches. Parent directories are explicitly unignored
+# for full compatibility across BuildKit, Podman, Buildah, and Kaniko.
+*
+
+# Required Blood package manifest and sources
+!package.blood
+!src/
+!src/**
+
+# Pinned Blood toolchain manifest and hardened installer
+!scripts/
+scripts/*
+!scripts/blood-toolchain.env
+!scripts/install-blood.sh
+
+# Referenced in package.blood `unloaded: ["examples/embed_demo.blood"]`
+!examples/
+examples/*
+!examples/embed_demo.blood
+
+# Defense-in-depth exclusions inside allowed subtrees
+**/.DS_Store
+**/__pycache__/
+**/*.pyc
+**/*.o
+**/*.obj

@@ -2,7 +2,7 @@
 /// instantiation and decorator application.
 namespace pythonplon.domain
 
-pub fn call_value(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn call_value(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     vm.depth += 1
     if vm.depth > vm.max_depth {
         vm.depth -= 1
@@ -18,7 +18,7 @@ pub fn call_value(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value
     r
 }
 
-fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn dispatch_call(prog: Program, mut vm: Vm, callee: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     match callee {
         .Func(fid) => call_function(prog, mut vm, fid, move args, move kwargs)?,
         .Builtin(b) => call_builtin(prog, mut vm, b, move args, move kwargs)?,
@@ -62,7 +62,7 @@ pub fn make_lambda(mut vm: Vm, name: str, params: Vec<Param>, defaults: Vec<Valu
     .Func(fid)
 }
 
-pub fn call_function_fast(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value, a2: Value, a3: Value, nargs: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn call_function_fast(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value, a2: Value, a3: Value, nargs: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let fast_ok = vm.funcs[fid.to_u64()].fast_ok
     let nparams = vm.funcs[fid.to_u64()].params.len().to_u32()
     let cross_root = vm.funcs[fid.to_u64()].dyn_prog < 0 && vm.cur_dyn_prog >= 0
@@ -205,25 +205,25 @@ pub fn call_function_fast(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Va
 }
 
 @inline
-pub fn call_func0(prog: Program, mut vm: Vm, fid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn call_func0(prog: Program, mut vm: Vm, fid: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     call_function_fast(prog, mut vm, fid, .None, .None, .None, .None, 0)?
 }
 
 @inline
-pub fn call_func1(prog: Program, mut vm: Vm, fid: u32, a0: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn call_func1(prog: Program, mut vm: Vm, fid: u32, a0: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     call_function_fast(prog, mut vm, fid, a0, .None, .None, .None, 1)?
 }
 
 @inline
-pub fn call_func2(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn call_func2(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     call_function_fast(prog, mut vm, fid, a0, a1, .None, .None, 2)?
 }
 
-pub fn call_func3(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value, a2: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn call_func3(prog: Program, mut vm: Vm, fid: u32, a0: Value, a1: Value, a2: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     call_function_fast(prog, mut vm, fid, a0, a1, a2, .None, 3)?
 }
 
-pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let dyn_idx = vm.funcs[fid.to_u64()].dyn_prog
     if dyn_idx >= 0 {
         if dyn_idx == vm.cur_dyn_prog {
@@ -255,7 +255,7 @@ pub fn call_function(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>,
     call_function_in_prog(prog, mut vm, fid, move args, move kwargs)?
 }
 
-fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let name = vm.funcs[fid.to_u64()].name.clone()
     let params = vm.funcs[fid.to_u64()].params.clone()
     let ndefaults = vm.funcs[fid.to_u64()].defaults.len()
@@ -276,9 +276,6 @@ fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Val
     let prev_env = vm.cur_env
     let prev_func = vm.cur_func
     let prev_owner = vm.cur_owner
-    vm.cur_env = env
-    vm.cur_func = fid
-    vm.cur_owner = vm.funcs[fid.to_u64()].owner_class
     let bound: Vec<bool> = Vec.filled(params.len(), false)
     let pos_indices: Vec<u64> = Vec.new()
     let mut_varargs_idx: i64 = -1
@@ -365,8 +362,9 @@ fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Val
     if vm.funcs[fid.to_u64()].is_gen {
         let code_id = ensure_func_code(prog, mut vm, fid)?
         let gid = vm.gens.len().to_u32()
-        let owner = vm.cur_owner
+        let owner = vm.funcs[fid.to_u64()].owner_class
         let fname = name.clone()
+        let fdp = vm.funcs[fid.to_u64()].dyn_prog
         let gkind: GenKind = if vm.funcs[fid.to_u64()].async_kind == 1 { .Coroutine }
             else if vm.funcs[fid.to_u64()].async_kind == 2 { .AsyncGen }
             else { .Generator }
@@ -398,19 +396,20 @@ fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Val
             async_value: .None,
             async_started: false,
             saved_envs: Vec.new(),
-            dyn_prog: vm.cur_dyn_prog,
+            func_id: fid,
+            dyn_prog: fdp,
             first_line: vm.funcs[fid.to_u64()].first_line,
             filename: vm.funcs[fid.to_u64()].filename.clone(),
         })
-        vm.cur_env = prev_env
-        vm.cur_func = prev_func
-        vm.cur_owner = prev_owner
         return .Gen(gid)
     }
     let func_fname = vm.funcs[fid.to_u64()].filename.clone()
     let prev_fname = vm.filename.clone()
     vm.filename = func_fname
     vm_frame_push_func(mut vm, fid)
+    vm.cur_env = env
+    vm.cur_func = fid
+    vm.cur_owner = vm.funcs[fid.to_u64()].owner_class
     let result = run_function_body(prog, mut vm, env, body, expr_body) catch {
         e => {
             let fl = if expr_body != NO_ID { prog.exprs[expr_body.to_u64()].line } else { 0 }
@@ -437,7 +436,7 @@ fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Val
     result
 }
 
-fn run_function_body(prog: Program, mut vm: Vm, env: u32, body: Block, expr_body: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn run_function_body(prog: Program, mut vm: Vm, env: u32, body: Block, expr_body: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     if expr_body != NO_ID {
         return eval_expr(prog, mut vm, env, expr_body)?
     }
@@ -450,7 +449,7 @@ fn run_function_body(prog: Program, mut vm: Vm, env: u32, body: Block, expr_body
     }
 }
 
-pub fn call_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn call_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     if cid >= CLS_COUNT {
         let meta_of = vm.classes[cid.to_u64()].metaclass
         if meta_of != CLS_TYPE {
@@ -465,7 +464,7 @@ pub fn call_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, mo
     call_class_core(prog, mut vm, cid, move args, move kwargs)?
 }
 
-pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn call_class_core(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     if cid < CLS_COUNT {
         return call_builtin_class(prog, mut vm, cid, move args, move kwargs)?
     }
@@ -571,7 +570,7 @@ pub fn set_exc_args(mut vm: Vm, inst: Value, move args: Vec<Value>) -> () {
 }
 
 /// Applies decorators bottom-up to a function or class value.
-pub fn apply_decorators(prog: Program, mut vm: Vm, decorators: Vec<u32>, env: u32, init: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn apply_decorators(prog: Program, mut vm: Vm, decorators: Vec<u32>, env: u32, init: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let decs: Vec<Value> = Vec.new()
     for dexpr in decorators {
         decs.push(eval_expr(prog, mut vm, env, dexpr)?)

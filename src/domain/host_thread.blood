@@ -7,36 +7,33 @@ pub struct HostThreadJob {
     task_id: u64
 }
 
-fn thread_spin() {
-    let t0 = std.perf.now_ns()
-    while std.perf.now_ns() - t0 < 200000 {}
-}
-
-fn python_thread_entry(move job: HostThreadJob) -> u64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard } {
+fn python_thread_entry(move job: HostThreadJob) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } {
     provide { pythonplon.ports.Interrupts.Off } {
         python_thread_entry_body(move job)
     }
 }
 
-fn python_thread_entry_body(move job: HostThreadJob) -> u64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+fn python_thread_entry_body(move job: HostThreadJob) -> u64 needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } {
     let vm = vm_take_blocking(job.holder)
-    let task = vm.tuples.get_cloned(job.task_id) ?? Vec.new()
-    if task.len() >= 2 {
-        let target = task[0]
-        let args_v = task[1]
-        let call_args: Vec<Value> = if args_v is .Tuple(tid) {
-            vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
-        } else {
-            let one: Vec<Value> = [args_v]
-            one
+    if !vm.limit_hit {
+        let task = vm.tuples.get_cloned(job.task_id) ?? Vec.new()
+        if task.len() >= 2 {
+            let target = task[0]
+            let args_v = task[1]
+            let call_args: Vec<Value> = if args_v is .Tuple(tid) {
+                vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
+            } else {
+                let one: Vec<Value> = [args_v]
+                one
+            }
+            let r: Option<Value> = try {
+                let v = call_value(job.prog, mut vm, target, move call_args, Vec.new())?
+                Option.Some(v)
+            } catch {
+                PyErr { .. } => Option.None
+            }
+            let _ = r
         }
-        let r: Option<Value> = try {
-            let v = call_value(job.prog, mut vm, target, move call_args, Vec.new())?
-            Option.Some(v)
-        } catch {
-            PyErr { .. } => Option.None
-        }
-        let _ = r
     }
     std.sync.Shared.with_mutex(job.holder, |mut opt| {
         let old = std.mem.replace(mut opt, Option.Some(move vm))
@@ -46,17 +43,18 @@ fn python_thread_entry_body(move job: HostThreadJob) -> u64 needs {std.sys.Fs, s
     0
 }
 
-pub fn host_thread_start(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, pythonplon.ports.HostGuard } fails { PyErr } {
-    let _ = prog
+pub fn host_thread_start(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Threads, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = kwargs
     if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "thread_start expected callable") }
-    if guard_denial("thread.start", "thread", "spawn") is .Some(e) { fail e }
+    if guard_denial(vm.guard_channel, "thread.start", "thread", "spawn") is .Some(e) { fail e }
     let callargs: Vec<Value> = Vec.new()
     for i in 1..args.len() { callargs.push(args[i]) }
     let call_tuple = new_tuple(mut vm, move callargs)
     let pair_vals: Vec<Value> = [args[0], call_tuple]
     let pair = new_tuple(mut vm, move pair_vals)
     let tid = match pair { .Tuple(id) => id.to_u64(), _ => 0 }
+    let active_threads = std.sync.Shared.with_mutex(vm.thread_registry, |l| l.len())
+    if active_threads >= 64 { fail make_err(CLS_PERMISSION_ERROR, "thread limit reached (64)") }
     let holder_h = std.sync.Shared.share(vm.thread_holder)
     let job = HostThreadJob { holder: holder_h, prog: prog.clone(), task_id: tid }
     let res = std.sys.Thread.spawn(move job, std.sys.Thread.Options {}, python_thread_entry)
@@ -78,47 +76,111 @@ pub fn host_thread_start(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
     }
 }
 
-pub fn host_thread_yield(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn host_thread_yield(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Clock, pythonplon.ports.Interrupts } fails { PyErr } {
     let _ = prog
     let _ = kwargs
-    let ns: i64 = if args.len() > 0 { as_int(args[0]) ?? 0 } else { 0 }
+    let ns: i64 = if args.len() > 0 {
+        match args[0] {
+            .Big(bid) => {
+                let b = vm.bigs.get_cloned(bid.to_u64()) ?? big_zero()
+                if b.neg { 0 } else { std.i64.MAX }
+            }
+            _ => as_int(args[0]) ?? 0
+        }
+    } else { 0 }
     let armed = vm.interrupts_armed
     let main_tid = vm.main_thread_id
     let deadline = vm.deadline_ns
+    let max_steps = vm.max_steps
+    let base_steps = vm.steps
+    // Save per-thread execution context before handing the VM to other threads
+    // so another thread cannot inherit our cur_env (including shim privilege),
+    // exc_stack, or cur_dyn_prog.
+    let saved_env = vm.cur_env
+    let saved_func = vm.cur_func
+    let saved_owner = vm.cur_owner
+    let saved_depth = vm.depth
+    let saved_exc = vm.exc_stack.clone()
+    let saved_dp = vm.cur_dyn_prog
+    let saved_fn = vm.filename.clone()
+    vm.cur_env = NO_ENV
+    vm.cur_func = std.u32.MAX
+    vm.cur_owner = NO_CLASS
+    vm.depth = 0
+    vm.exc_stack = Vec.new()
+    vm.cur_dyn_prog = -1
     let ph = vm_placeholder(vm)
     let real = std.mem.replace(mut vm, move ph)
     std.sync.Shared.with_mutex(vm.thread_holder, |mut opt| {
         let old = std.mem.replace(mut opt, Option.Some(move real))
         drop_vm_opt(move old)
     })
-    let mut_err: Option<PyErr> = .None
+    let start = std.perf.now_ns()
+    let mut_timed_out = false
+    let mut_budget_exceeded = false
+    let mut_interrupted = false
     if ns > 0 {
-        let start = std.perf.now_ns()
-        let limit = start + ns.to_u64()
-        let mut_next = start
+        let want = ns.to_u64()
+        let limit = if want > std.u64.MAX - start { std.u64.MAX } else { start + want }
+        let mut_cur = start
         let going = true
-        while going && std.perf.now_ns() < limit {
-            let cur = std.perf.now_ns()
-            if cur >= mut_next {
-                if deadline > 0 && cur.to_i64() > deadline {
-                    mut_err = .Some(make_err(CLS_TIMEOUT_ERROR, "execution timed out"))
-                    going = false
-                } else if armed && main_tid == std.perf.thread_id() && pythonplon.ports.Interrupts.take() {
-                    mut_err = .Some(make_err(CLS_KEYBOARD_INTERRUPT, ""))
+        while going {
+            if mut_cur >= limit { going = false } else if deadline > 0 && mut_cur.to_i64() > deadline {
+                mut_timed_out = true
+                going = false
+            } else if armed && main_tid == std.perf.thread_id() && pythonplon.ports.Interrupts.take() {
+                mut_interrupted = true
+                going = false
+            } else if max_steps > 0 {
+                let so_far = mut_cur.wrapping_sub(start) / 100_000
+                let used = if so_far > std.u64.MAX - base_steps { std.u64.MAX } else { base_steps + so_far }
+                if used > max_steps {
+                    mut_budget_exceeded = true
                     going = false
                 }
-                mut_next = cur + 1_000_000
+            }
+            if going {
+                let rem = limit - mut_cur
+                let slice = if rem > 5_000_000 { 5_000_000 } else { rem }
+                std.sys.Clock.sleep(std.time.nanos(slice))
+                mut_cur = std.perf.now_ns()
             }
         }
     }
     let back = vm_take_blocking(vm.thread_holder)
     let old_ph = std.mem.replace(mut vm, move back)
     vm_dispose_placeholder(move old_ph)
-    if mut_err is .Some(e) { fail e }
+    vm.cur_env = saved_env
+    vm.cur_func = saved_func
+    vm.cur_owner = saved_owner
+    vm.depth = saved_depth
+    vm.exc_stack = saved_exc
+    vm.cur_dyn_prog = saved_dp
+    vm.filename = saved_fn
+    if vm.limit_hit {
+        fail make_err(CLS_TIMEOUT_ERROR, "execution limit exceeded")
+    }
+    if mut_timed_out || (deadline > 0 && std.perf.now_ns().to_i64() > deadline) {
+        vm.limit_hit = true
+        fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
+    }
+    if mut_interrupted {
+        fail make_err(CLS_KEYBOARD_INTERRUPT, "")
+    }
+    if ns > 0 {
+        let steps = std.perf.now_ns().wrapping_sub(start) / 100_000
+        if steps > 0 {
+            if steps > std.u64.MAX - vm.steps { vm.steps = std.u64.MAX } else { vm.steps += steps }
+        }
+        if mut_budget_exceeded || (max_steps > 0 && vm.steps > max_steps) {
+            vm.limit_hit = true
+            fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
+        }
+    }
     Value.None
 }
 
-pub fn host_thread_ident(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
+pub fn host_thread_ident(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value {
     let _ = prog
     let _ = vm
     let _ = args
@@ -126,7 +188,7 @@ pub fn host_thread_ident(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
     .Int(std.perf.thread_id().to_i64())
 }
 
-pub fn vm_thread_checkpoint(prog: Program, mut vm: Vm) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn vm_thread_checkpoint(prog: Program, mut vm: Vm) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     if vm.has_threads {
         vm.thread_quantum += 1
         if (vm.thread_quantum & 2047) == 0 {
@@ -139,6 +201,7 @@ fn sym_allowed(syms: Vec<u32>, sym: u32, vm: Vm) -> bool {
     for s in syms { if s == sym { return true } }
     if builtin_vars_has(vm, sym) {
         let nm = sym_name(vm, sym)
+        if is_internal_builtin_name(nm) { return false }
         if nm == "open" || nm == "input" || nm == "eval" || nm == "exec" || nm == "compile" || nm == "__import__" || nm == "globals" || nm == "locals" || nm == "breakpoint" || nm == "exit" || nm == "help" {
             return false
         }
@@ -269,7 +332,7 @@ fn ext_expr(prog: Program, vm: Vm, eid: u32) -> bool {
         .Const(_) | .Ellipsis => true,
         .Name(sym) => {
             let nm = sym_name(vm, sym)
-            nm != "threading" && nm != "time" && nm != "sys" && nm != "os" && nm != "queue" && nm != "_thread"
+            nm != "threading" && nm != "time" && nm != "sys" && nm != "os" && nm != "queue" && nm != "_thread" && !is_internal_builtin_name(nm)
         }
         .Bin { left, right, .. } => ext_expr(prog, vm, left) && ext_expr(prog, vm, right),
         .Unary { operand, .. } => ext_expr(prog, vm, operand),
@@ -284,7 +347,7 @@ fn ext_expr(prog: Program, vm: Vm, eid: u32) -> bool {
         .Call { func, args } => {
             let ok_fn = match prog.exprs[func.to_u64()].kind {
                 .Name(sym) => {
-                    builtin_vars_has(vm, sym) && sym_name(vm, sym) != "open" && sym_name(vm, sym) != "input" && sym_name(vm, sym) != "eval" && sym_name(vm, sym) != "exec" && sym_name(vm, sym) != "compile" && sym_name(vm, sym) != "__import__" && sym_name(vm, sym) != "globals" && sym_name(vm, sym) != "locals" && sym_name(vm, sym) != "breakpoint" && sym_name(vm, sym) != "exit"
+                    builtin_vars_has(vm, sym) && !is_internal_builtin_name(sym_name(vm, sym)) && sym_name(vm, sym) != "open" && sym_name(vm, sym) != "input" && sym_name(vm, sym) != "eval" && sym_name(vm, sym) != "exec" && sym_name(vm, sym) != "compile" && sym_name(vm, sym) != "__import__" && sym_name(vm, sym) != "globals" && sym_name(vm, sym) != "locals" && sym_name(vm, sym) != "breakpoint" && sym_name(vm, sym) != "exit"
                 }
                 .Attr { obj, name } => {
                     let mn = sym_name(vm, name)
@@ -370,10 +433,6 @@ fn ext_stmt(prog: Program, vm: Vm, sid: u32) -> bool {
         .If { cond, body, orelse } => ext_expr(prog, vm, cond) && ext_block(prog, vm, body) && ext_block(prog, vm, orelse),
         .While { cond, body, orelse } => ext_expr(prog, vm, cond) && ext_block(prog, vm, body) && ext_block(prog, vm, orelse),
         .For { target, iter, body, orelse } => ext_pattern(prog, vm, target) && ext_expr(prog, vm, iter) && ext_block(prog, vm, body) && ext_block(prog, vm, orelse),
-        .With { items, body } => {
-            for it in items { if !ext_expr(prog, vm, it.context) { return false } }
-            ext_block(prog, vm, body)
-        }
         _ => false,
     }
 }
@@ -385,7 +444,7 @@ fn func_is_mergeable(prog: Program, vm: Vm, fid: u32) -> bool {
     ext_block(prog, vm, f.body)
 }
 
-fn val_import(prog: Program, wvm: Vm, mut svm: Vm, v: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn val_import(prog: Program, wvm: Vm, mut svm: Vm, v: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     match v {
         .None | .Bool(_) | .Int(_) | .Float(_) => v,
         .Big(id) => {
@@ -443,7 +502,7 @@ fn val_import(prog: Program, wvm: Vm, mut svm: Vm, v: Value) -> Value needs { st
 
 fn new_complex_obj(re: f64, im: f64) -> ComplexObj { ComplexObj { re, im } }
 
-fn merge_scalar(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm, base_v: Value, work_v: Value, cur_v: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn merge_scalar(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm, base_v: Value, work_v: Value, cur_v: Value) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     if values_identical(base_v, work_v) { return cur_v }
     if base_v is .Int(b) && work_v is .Int(w) && cur_v is .Int(c) {
         return .Int(wrap_add(c, wrap_sub(w, b)))
@@ -457,7 +516,7 @@ fn merge_scalar(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm, base_v: Value, wor
     val_import(prog, wvm, mut svm, work_v)?
 }
 
-fn merge_lists(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn merge_lists(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let nbase = bvm.lists.len()
     for lid in 0..nbase {
         let bl = bvm.lists.get_cloned(lid) ?? Vec.new()
@@ -508,7 +567,7 @@ fn find_dict_val(vm: Vm, did: u64, key: Value) -> Option<(i64, Value)> {
     .None
 }
 
-fn merge_dicts(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn merge_dicts(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let nbase = bvm.dicts.len()
     for did in 0..nbase {
         let wentries = wvm.dicts.get_cloned(did) ?? Vec.new()
@@ -543,7 +602,7 @@ fn merge_dicts(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.s
     }
 }
 
-fn merge_sets(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn merge_sets(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let nbase = bvm.sets.len()
     for sid in 0..nbase {
         let wel = wvm.sets.get_cloned(sid) ?? Vec.new()
@@ -587,7 +646,7 @@ fn find_env_var(vm: Vm, env_id: u32, sym: u32) -> Option<i64> {
     .None
 }
 
-fn merge_envs(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn merge_envs(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let nbase = bvm.envs.len()
     for eid in 0..nbase {
         let bvars = bvm.envs[eid].vars.clone()
@@ -626,7 +685,7 @@ fn merge_envs(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sy
     }
 }
 
-fn merge_shared(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+fn merge_shared(prog: Program, bvm: Vm, wvm: Vm, mut svm: Vm) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     merge_lists(prog, bvm, wvm, mut svm)?
     merge_dicts(prog, bvm, wvm, mut svm)?
     merge_sets(prog, bvm, wvm, mut svm)?
@@ -642,13 +701,14 @@ fn release_shared_vm(mut vm: Vm) {
     })
 }
 
-fn restore_shared_vm(mut vm: Vm) {
+fn restore_shared_vm(mut vm: Vm) needs { std.sys.Clock } {
     let back = vm_take_blocking(vm.thread_holder)
     let old_ph = std.mem.replace(mut vm, move back)
     vm_dispose_placeholder(move old_ph)
 }
 
-fn run_private_call(prog: Program, mut pvm: Vm, target: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> (u32, str, str, str) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+fn run_private_call(prog: Program, mut pvm: Vm, target: Value, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> (u32, str, str, str, u64, bool) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } {
+    let start_steps = pvm.steps
     let mut_err_cls: u32 = 0
     let mut_err_msg = ""
     let res: Option<Value> = try {
@@ -662,10 +722,11 @@ fn run_private_call(prog: Program, mut pvm: Vm, target: Value, move args: Vec<Va
         }
     }
     let _ = res
-    (mut_err_cls, mut_err_msg, pvm.out.clone(), pvm.err_out.clone())
+    let delta = if pvm.steps > start_steps { pvm.steps - start_steps } else { 0 }
+    (mut_err_cls, mut_err_msg, pvm.out.clone(), pvm.err_out.clone(), delta, pvm.limit_hit)
 }
 
-pub fn host_parallel_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn host_parallel_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let _ = kwargs
     if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "parallel_call expected target and args") }
     let target = args[0]
@@ -692,8 +753,10 @@ pub fn host_parallel_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: V
         let bvm = vm_clone(vm)
         let pvm = vm_clone(vm)
         release_shared_vm(mut vm)
-        let (err_cls, err_msg, p_out, p_err) = run_private_call(prog, mut pvm, target, mut_call_args, mut_call_kwargs)
+        let (err_cls, err_msg, p_out, p_err, step_delta, p_limit_hit) = run_private_call(prog, mut pvm, target, mut_call_args, mut_call_kwargs)
         restore_shared_vm(mut vm)
+        if step_delta > std.u64.MAX - vm.steps { vm.steps = std.u64.MAX } else { vm.steps += step_delta }
+        if p_limit_hit || (vm.max_steps > 0 && vm.steps > vm.max_steps) { vm.limit_hit = true }
         let merge_err: Option<PyErr> = try {
             merge_shared(prog, bvm, pvm, mut vm)?
             Option.None
@@ -702,19 +765,23 @@ pub fn host_parallel_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: V
         }
         vm_dispose_placeholder(move bvm)
         vm_dispose_placeholder(move pvm)
-        if p_out.len() > 0 { vm_write_out(mut vm, p_out) }
-        if p_err.len() > 0 { vm_write_err(mut vm, p_err) }
+        if p_out.len() > 0 { output_push(mut vm, p_out, false)? }
+        if p_err.len() > 0 { output_push(mut vm, p_err, true)? }
+        if vm.limit_hit { fail make_err(CLS_TIMEOUT_ERROR, if err_msg.len() > 0 { err_msg } else { "execution limit exceeded" }) }
         if err_cls != 0 { fail make_err(err_cls, err_msg) }
-        if merge_err is .Some(me) { fail make_err(me.cls, me.msg.clone()) }
+        if merge_err is .Some(me) { fail make_err(me.cls, me.msg) }
         return Value.None
     }
     let pvm = vm_clone(vm)
     release_shared_vm(mut vm)
-    let (err_cls, err_msg, p_out, p_err) = run_private_call(prog, mut pvm, target, mut_call_args, mut_call_kwargs)
+    let (err_cls, err_msg, p_out, p_err, step_delta, p_limit_hit) = run_private_call(prog, mut pvm, target, mut_call_args, mut_call_kwargs)
     restore_shared_vm(mut vm)
+    if step_delta > std.u64.MAX - vm.steps { vm.steps = std.u64.MAX } else { vm.steps += step_delta }
+    if p_limit_hit || (vm.max_steps > 0 && vm.steps > vm.max_steps) { vm.limit_hit = true }
     vm_dispose_placeholder(move pvm)
-    if p_out.len() > 0 { vm_write_out(mut vm, p_out) }
-    if p_err.len() > 0 { vm_write_err(mut vm, p_err) }
+    if p_out.len() > 0 { output_push(mut vm, p_out, false)? }
+    if p_err.len() > 0 { output_push(mut vm, p_err, true)? }
+    if vm.limit_hit { fail make_err(CLS_TIMEOUT_ERROR, if err_msg.len() > 0 { err_msg } else { "execution limit exceeded" }) }
     if err_cls != 0 { fail make_err(err_cls, err_msg) }
     Value.None
 }

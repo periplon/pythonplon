@@ -1,6 +1,8 @@
 /// Host filesystem access for `os` and `io` via the `std.sys.Fs` service.
 namespace pythonplon.domain
 
+const MAX_HOST_FS_BYTES: u64 = 67_108_864
+
 fn host_io_error(e: std.sys.IoError) -> PyErr {
     let cls = match e.kind {
         .NotFound => CLS_FILE_NOT_FOUND_ERROR
@@ -39,59 +41,71 @@ pub fn host_fs_read(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     no_kwargs("fs_read", kwargs)?
     need_count("fs_read", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_read")?
-    if guard_fs_denial("fs.read", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.read", path) is .Some(e) { fail host_io_error(e) }
     let st_opt: Option<std.sys.Stat> = try {
         .Some(std.sys.Fs.stat(path)?)
     } catch {
         std.sys.IoError { .. } => .None
     }
     let is_fifo = st_opt is .Some(st) && st.mode != 0 && (st.mode & 0o170000) == 0o010000
-    vm_poll_builtin(mut vm)?
-    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock) catch { e => fail host_io_error(e) }
-    let buf = std.bytes.Bytes.new()
-    let mut_done = false
-    let mut_saw_data = false
-    let mut_err: Option<std.sys.IoError> = .None
-    let mut_pyerr: Option<PyErr> = .None
-    let _run: Option<bool> = try {
-        while !mut_done {
-            vm_poll_builtin(mut vm)?
-            let ok = try {
-                let got = std.sys.Fs.read_some(fd, mut buf)?
-                if got > 0 {
-                    mut_saw_data = true
-                } else if !is_fifo || mut_saw_data {
-                    mut_done = true
-                }
-                true
-            } catch {
-                e => {
-                    if e.kind is .WouldBlock {
-                        false
-                    } else {
-                        mut_err = .Some(e)
+    if is_fifo {
+        vm_poll_builtin(mut vm)?
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock) catch { e => fail host_io_error(e) }
+        let buf = std.bytes.Bytes.new()
+        let mut_done = false
+        let mut_saw_data = false
+        let mut_err: Option<std.sys.IoError> = .None
+        let mut_pyerr: Option<PyErr> = .None
+        let _run: Option<bool> = try {
+            while !mut_done {
+                vm_poll_builtin(mut vm)?
+                let ok = try {
+                    let got = std.sys.Fs.read_some(fd, mut buf)?
+                    if buf.len() > MAX_HOST_FS_BYTES {
+                        mut_pyerr = .Some(make_err(CLS_OS_ERROR, "file read exceeds size limit (${MAX_HOST_FS_BYTES} bytes)"))
                         mut_done = true
-                        false
+                    } else if got > 0 {
+                        mut_saw_data = true
+                    } else if mut_saw_data {
+                        mut_done = true
+                    }
+                    true
+                } catch {
+                    e => {
+                        if e.kind is .WouldBlock {
+                            false
+                        } else {
+                            mut_err = .Some(e)
+                            mut_done = true
+                            false
+                        }
                     }
                 }
+                if !ok && mut_err is .None && mut_pyerr is .None {
+                    let t0 = std.perf.now_ns()
+                    while std.perf.now_ns().wrapping_sub(t0) < 100_000 {}
+                }
             }
-            if !ok && mut_err is .None {
-                let t0 = std.perf.now_ns()
-                while std.perf.now_ns().wrapping_sub(t0) < 100_000 {}
+            .Some(true)
+        } catch {
+            e => {
+                mut_pyerr = .Some(e)
+                .None
             }
         }
-        .Some(true)
-    } catch {
-        e => {
-            mut_pyerr = .Some(e)
-            .None
-        }
+        std.sys.Fs.close_quiet(move fd)
+        if mut_pyerr is .Some(e) { fail e }
+        if mut_err is .Some(e) { fail host_io_error(e) }
+        let data = std.bytes.Bytes.into_vec(move buf)
+        return new_bytes(mut vm, move data)
     }
-    std.sys.Fs.close_quiet(move fd)
-    if mut_pyerr is .Some(e) { fail e }
-    if mut_err is .Some(e) { fail host_io_error(e) }
-    let data = std.bytes.Bytes.into_vec(move buf)
-    new_bytes(mut vm, move data)
+    // Bounded regular files: devices cannot block the interpreter forever
+    // and huge files cannot exhaust host memory.
+    vm_poll_builtin(mut vm)?
+    let data = std.sys.Fs.read_regular_bounded(path, MAX_HOST_FS_BYTES) catch { e => fail host_io_error(e) }
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    for b in data.view_of() { out.push_byte(b) }
+    new_bytes(mut vm, move out)
 }
 
 pub fn host_fs_write(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Net, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
@@ -99,20 +113,31 @@ pub fn host_fs_write(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     no_kwargs("fs_write", kwargs)?
     need_count("fs_write", args, 2, 2)?
     let path = host_arg_str(mut vm, args, 0, "fs_write")?
-    if guard_fs_denial("fs.write", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.write", path) is .Some(e) { fail host_io_error(e) }
     let bid = match byteslike_id(vm, args[1]) {
         .Some(id) => id,
         .None => fail make_err(CLS_TYPE_ERROR, "fs_write expected bytes-like data, not '${type_name(vm, args[1])}'")
     }
     let data: Vec<u8> = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+    if data.len() > MAX_HOST_FS_BYTES {
+        fail make_err(CLS_OS_ERROR, "file write exceeds size limit (${MAX_HOST_FS_BYTES} bytes)")
+    }
+    let target = resolve_canonical_for_guard(path)
     let st_opt: Option<std.sys.Stat> = try {
-        .Some(std.sys.Fs.stat(path)?)
+        .Some(std.sys.Fs.stat(target)?)
     } catch {
         std.sys.IoError { .. } => .None
     }
     let is_fifo = st_opt is .Some(st) && st.mode != 0 && (st.mode & 0o170000) == 0o010000
     vm_poll_builtin(mut vm)?
     if !is_fifo {
+        if st_opt is .Some(st) {
+            match st.kind {
+                .File => {}
+                .Dir => fail make_err(CLS_IS_A_DIRECTORY_ERROR, "Is a directory: ${path}")
+                _ => fail make_err(CLS_OS_ERROR, "Refusing to write non-regular file: ${path}")
+            }
+        }
         std.sys.Fs.write(path, data) catch { e => fail host_io_error(e) }
         vm_poll_builtin(mut vm)?
         return Value.None
@@ -162,7 +187,7 @@ pub fn host_fs_exists(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     no_kwargs("fs_exists", kwargs)?
     need_count("fs_exists", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_exists")?
-    if guard_fs_denial("fs.read", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.read", path) is .Some(e) { fail host_io_error(e) }
     let ok: bool = try {
         std.sys.Fs.exists(path)?
     } catch {
@@ -176,11 +201,11 @@ pub fn host_fs_list(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     no_kwargs("fs_list", kwargs)?
     need_count("fs_list", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_list")?
-    if guard_fs_denial("fs.read", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.read", path) is .Some(e) { fail host_io_error(e) }
     let entries = std.sys.Fs.list(path) catch { e => fail host_io_error(e) }
-    let out: Vec<Value> = Vec.new()
+    let out: Vec<Value> = Vec.with_capacity(entries.len())
     for e in entries {
-        out.push(new_str(mut vm, e.name.clone()))
+        out.push(new_str(mut vm, e.name))
     }
     new_list(mut vm, move out)
 }
@@ -190,7 +215,7 @@ pub fn host_fs_stat(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
     no_kwargs("fs_stat", kwargs)?
     need_count("fs_stat", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_stat")?
-    if guard_fs_denial("fs.read", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.read", path) is .Some(e) { fail host_io_error(e) }
     let resolved: Option<str> = try { .Some(std.sys.Fs.resolve(path)?) } catch {
         e => {
             if e.kind is .NotFound { fail host_io_error(e) }
@@ -226,7 +251,7 @@ pub fn host_fs_lstat(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     no_kwargs("fs_lstat", kwargs)?
     need_count("fs_lstat", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_lstat")?
-    if guard_fs_denial("fs.read", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.read", path) is .Some(e) { fail host_io_error(e) }
     let st = std.sys.Fs.stat(path) catch { e => fail host_io_error(e) }
     let kind: i64 = match st.kind {
         .File => 0
@@ -255,13 +280,13 @@ pub fn host_fs_remove(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     no_kwargs("fs_remove", kwargs)?
     need_count("fs_remove", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_remove")?
-    if guard_fs_denial("fs.write", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.write", path) is .Some(e) { fail host_io_error(e) }
     let st = std.sys.Fs.stat(path) catch { e => fail host_io_error(e) }
     match st.kind {
         .Dir => fail make_err(CLS_IS_A_DIRECTORY_ERROR, "Is a directory: ${path}"),
         _ => {}
     }
-    std.sys.Fs.remove_tree(path) catch { e => fail host_io_error(e) }
+    std.sys.Fs.remove(path) catch { e => fail host_io_error(e) }
     Value.None
 }
 
@@ -270,7 +295,7 @@ pub fn host_fs_rmdir(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     no_kwargs("fs_rmdir", kwargs)?
     need_count("fs_rmdir", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_rmdir")?
-    if guard_fs_denial("fs.write", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.write", path) is .Some(e) { fail host_io_error(e) }
     let st = std.sys.Fs.stat(path) catch { e => fail host_io_error(e) }
     match st.kind {
         .Dir => {}
@@ -280,7 +305,7 @@ pub fn host_fs_rmdir(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     if entries.len() > 0 {
         fail make_err(CLS_OS_ERROR, "Directory not empty: ${path}")
     }
-    std.sys.Fs.remove_tree(path) catch { e => fail host_io_error(e) }
+    std.sys.Fs.remove(path) catch { e => fail host_io_error(e) }
     Value.None
 }
 
@@ -290,8 +315,8 @@ pub fn host_fs_rename(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     need_count("fs_rename", args, 2, 2)?
     let from = host_arg_str(mut vm, args, 0, "fs_rename")?
     let to = host_arg_str(mut vm, args, 1, "fs_rename")?
-    if guard_fs_denial("fs.write", from.clone()) is .Some(e) { fail host_io_error(e) }
-    if guard_fs_denial("fs.write", to.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.write", from) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.write", to) is .Some(e) { fail host_io_error(e) }
     std.sys.Fs.rename(from, to) catch { e => fail host_io_error(e) }
     Value.None
 }
@@ -301,7 +326,7 @@ pub fn host_fs_mkdir(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     no_kwargs("fs_mkdir", kwargs)?
     need_count("fs_mkdir", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_mkdir")?
-    if guard_fs_denial("fs.write", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.write", path) is .Some(e) { fail host_io_error(e) }
     std.sys.Fs.create_dir(path) catch { e => fail host_io_error(e) }
     Value.None
 }
@@ -311,7 +336,7 @@ pub fn host_fs_makedirs(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec
     no_kwargs("fs_makedirs", kwargs)?
     need_count("fs_makedirs", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_makedirs")?
-    if guard_fs_denial("fs.write", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.write", path) is .Some(e) { fail host_io_error(e) }
     std.sys.Fs.make_dir_all(path) catch { e => fail host_io_error(e) }
     Value.None
 }
@@ -321,7 +346,7 @@ pub fn host_fs_resolve(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<
     no_kwargs("fs_resolve", kwargs)?
     need_count("fs_resolve", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_resolve")?
-    if guard_fs_denial("fs.read", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.read", path) is .Some(e) { fail host_io_error(e) }
     let res = std.sys.Fs.resolve(path) catch { e => fail host_io_error(e) }
     new_str(mut vm, res)
 }
@@ -331,7 +356,7 @@ pub fn host_fs_readlink(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec
     no_kwargs("fs_readlink", kwargs)?
     need_count("fs_readlink", args, 1, 1)?
     let path = host_arg_str(mut vm, args, 0, "fs_readlink")?
-    if guard_fs_denial("fs.read", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.read", path) is .Some(e) { fail host_io_error(e) }
     let res = std.sys.Fs.read_link(path) catch { e => fail host_io_error(e) }
     new_str(mut vm, res)
 }
@@ -342,10 +367,31 @@ pub fn host_fs_symlink(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<
     need_count("fs_symlink", args, 2, 2)?
     let target = host_arg_str(mut vm, args, 0, "fs_symlink")?
     let link = host_arg_str(mut vm, args, 1, "fs_symlink")?
-    if guard_fs_denial("fs.write", target.clone()) is .Some(e) { fail host_io_error(e) }
-    if guard_fs_denial("fs.write", link.clone()) is .Some(e) { fail host_io_error(e) }
+    // Resolve relative symlink targets against the link's parent directory (POSIX semantics).
+    let effective_target = if target.len() > 0 && target.byte(0) == 47 {
+        target.clone()
+    } else {
+        let link_canon = resolve_canonical_for_guard(link)
+        let slash = link_canon.rfind("/") ?? std.u64.MAX
+        if slash == std.u64.MAX { target.clone() }
+        else if slash == 0 { "/${target}" }
+        else {
+            let pdir: view str = link_canon[0..slash]
+            "${pdir.to_owned()}/${target}"
+        }
+    }
+    if guard_fs_denial(vm.guard_channel, "fs.read", effective_target) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.write", effective_target) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.write", link) is .Some(e) { fail host_io_error(e) }
     std.sys.Fs.symlink(target, link) catch { e => fail host_io_error(e) }
     Value.None
+}
+
+priv fn checked_utime_ns(secs: f64) -> i64 fails { PyErr } {
+    if secs.is_nan() || secs.is_infinite() || secs < -9.0e9 || secs > 9.0e9 {
+        fail make_err(CLS_OVERFLOW_ERROR, "utime timestamp out of range")
+    }
+    (secs * 1000000000.0).to_i64()
 }
 
 pub fn host_fs_utime(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, pythonplon.ports.HostGuard } fails { PyErr } {
@@ -353,14 +399,14 @@ pub fn host_fs_utime(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     no_kwargs("fs_utime", kwargs)?
     need_count("fs_utime", args, 3, 3)?
     let path = host_arg_str(mut vm, args, 0, "fs_utime")?
-    if guard_fs_denial("fs.write", path.clone()) is .Some(e) { fail host_io_error(e) }
+    if guard_fs_denial(vm.guard_channel, "fs.write", path) is .Some(e) { fail host_io_error(e) }
     let atime: std.sys.FileTime = if args[1] is .None { std.sys.FileTime.Now } else {
         let secs = as_float(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "utime expected float")
-        std.sys.FileTime.At { value: std.time.Timestamp { ns: (secs * 1000000000.0).to_i64() } }
+        std.sys.FileTime.At { value: std.time.Timestamp { ns: checked_utime_ns(secs)? } }
     }
     let mtime: std.sys.FileTime = if args[2] is .None { std.sys.FileTime.Now } else {
         let secs2 = as_float(args[2]) ?? fail make_err(CLS_TYPE_ERROR, "utime expected float")
-        std.sys.FileTime.At { value: std.time.Timestamp { ns: (secs2 * 1000000000.0).to_i64() } }
+        std.sys.FileTime.At { value: std.time.Timestamp { ns: checked_utime_ns(secs2)? } }
     }
     std.sys.Fs.set_times(path, atime, mtime) catch { e => fail host_io_error(e) }
     Value.None

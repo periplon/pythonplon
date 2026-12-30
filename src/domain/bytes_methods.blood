@@ -84,10 +84,12 @@ fn bresolve_range(vm: Vm, args: [Value], idx: u64, n: u64) -> (u64, u64) fails {
     if mut_e < mut_s { (mut_s.to_u64(), mut_s.to_u64()) } else { (mut_s.to_u64(), mut_e.to_u64()) }
 }
 
-pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { PyErr } {
+pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value>, move kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     if b is .BytesFromHex {
-        need_count("fromhex", args, 1, 1)?
-        let s = match args[0] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "fromhex() argument must be str") }
+        let is_bound = args.len() == 2 && byteslike_id(vm, args[0]) is .Some(_)
+        let is_ba_out = is_bound && bs_self_is_ba(vm, args[0])
+        let arg_v = if is_bound { args[1] } else { need_count("fromhex", args, 1, 1)?; args[0] }
+        let s = match arg_v { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "fromhex() argument must be str") }
         let out: Vec<u8> = Vec.new()
         let hi: i64 = -1
         let mut_hi = hi
@@ -104,12 +106,18 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
             }
         }
         if mut_hi >= 0 { fail make_err(CLS_VALUE_ERROR, "non-hexadecimal number found in fromhex() arg") }
-        return new_bytes(mut vm, move out)
+        return bs_result(mut vm, is_ba_out, move out)
     }
     if b is .BytesMaketrans {
-        need_count("maketrans", args, 2, 2)?
-        let from_b = bs_arg_bytes(vm, args[0], "maketrans")?
-        let to_b = bs_arg_bytes(vm, args[1], "maketrans")?
+        let is_bound = args.len() == 3 && byteslike_id(vm, args[0]) is .Some(_)
+        let (a0, a1) = if is_bound {
+            (args[1], args[2])
+        } else {
+            need_count("maketrans", args, 2, 2)?
+            (args[0], args[1])
+        }
+        let from_b = bs_arg_bytes(vm, a0, "maketrans")?
+        let to_b = bs_arg_bytes(vm, a1, "maketrans")?
         if from_b.len() != to_b.len() { fail make_err(CLS_VALUE_ERROR, "the first two maketrans arguments must have equal length") }
         let table: Vec<u8> = Vec.new()
         for i in 0..256 { table.push_byte(i.to_u8()) }
@@ -125,17 +133,21 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
     let bid = bs_self_id(vm, args)?
     let is_ba = bs_self_is_ba(vm, args[0])
     let bs = bs_content(vm, bid)
-    // bytearray mutators
+    // bytearray mutators (reject immutable bytes receivers!)
     if b is .ByteArrayAppend {
+        if !is_ba { fail make_err(CLS_TYPE_ERROR, "'bytes' object has no attribute 'append'") }
         need_count("append", args, 2, 2)?
+        if vm.bytes_objs[bid.to_u64()].len() >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "bytearray size exceeds limit") }
         let x = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, args[1])}' object cannot be interpreted as an integer")
         if x < 0 || x > 255 { fail make_err(CLS_VALUE_ERROR, "byte must be in range(0, 256)") }
         vm.bytes_objs[bid.to_u64()].push_byte(x.to_u8())
         return .None
     }
     if b is .ByteArrayExtend {
+        if !is_ba { fail make_err(CLS_TYPE_ERROR, "'bytes' object has no attribute 'extend'") }
         need_count("extend", args, 2, 2)?
         let extra = collect_iter(prog, mut vm, args[1])?
+        if vm.bytes_objs[bid.to_u64()].len() + extra.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "bytearray size exceeds limit") }
         for it in extra {
             let x = as_int(it) ?? fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, it)}' object cannot be interpreted as an integer")
             if x < 0 || x > 255 { fail make_err(CLS_VALUE_ERROR, "byte must be in range(0, 256)") }
@@ -144,8 +156,10 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         return .None
     }
     if b is .ByteArrayInsert {
+        if !is_ba { fail make_err(CLS_TYPE_ERROR, "'bytes' object has no attribute 'insert'") }
         need_count("insert", args, 3, 3)?
         let n = bs.len()
+        if n >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "bytearray size exceeds limit") }
         let mut_i = py_index(vm, args[1])?
         let x = as_int(args[2]) ?? fail make_err(CLS_TYPE_ERROR, "an integer is required")
         if x < 0 || x > 255 { fail make_err(CLS_VALUE_ERROR, "byte must be in range(0, 256)") }
@@ -161,6 +175,7 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         return .None
     }
     if b is .ByteArrayPop {
+        if !is_ba { fail make_err(CLS_TYPE_ERROR, "'bytes' object has no attribute 'pop'") }
         let n = bs.len()
         if n == 0 { fail make_err(CLS_INDEX_ERROR, "pop from empty bytearray") }
         let mut_i: i64 = if args.len() > 1 { py_index(vm, args[1])? } else { -1 }
@@ -175,6 +190,7 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         return .Int(picked.to_i64())
     }
     if b is .ByteArrayRemove {
+        if !is_ba { fail make_err(CLS_TYPE_ERROR, "'bytes' object has no attribute 'remove'") }
         need_count("remove", args, 2, 2)?
         let x = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "an integer is required")
         let mut_found: i64 = -1
@@ -190,6 +206,7 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         return .None
     }
     if b is .ByteArrayReverse {
+        if !is_ba { fail make_err(CLS_TYPE_ERROR, "'bytes' object has no attribute 'reverse'") }
         let out: Vec<u8> = Vec.new()
         let mut_i: i64 = bs.len().to_i64() - 1
         while mut_i >= 0 {
@@ -200,10 +217,12 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         return .None
     }
     if b is .ByteArrayClear {
+        if !is_ba { fail make_err(CLS_TYPE_ERROR, "'bytes' object has no attribute 'clear'") }
         vm.bytes_objs[bid.to_u64()].truncate(0)
         return .None
     }
     if b is .ByteArrayCopy {
+        if !is_ba { fail make_err(CLS_TYPE_ERROR, "'bytes' object has no attribute 'copy'") }
         let cp = bs.clone()
         return new_bytearray(mut vm, move cp)
     }
@@ -247,6 +266,7 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
                     out.push_byte(nv.to_u8())
                 } else if item is .Bytes(bid2) {
                     let extra = bs_content(vm, bid2)
+                    if out.len() + extra.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "translate() output exceeds limit") }
                     for x in extra { out.push_byte(x) }
                 } else {
                     fail make_err(CLS_TYPE_ERROR, "translation table entries must be int, bytes or None")
@@ -258,15 +278,18 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
     if b is .BytesExpandtabs {
         let tabsize: i64 = if args.len() > 1 { py_index(vm, args[1])? } else { 8 }
         let out: Vec<u8> = Vec.new()
-        let col: i64 = 0
-        let mut_col = col
+        let mut_col: i64 = 0
         for i in 0..bs.len() {
             let c = bs[i]
             if c == 9 {
                 let nsp = if tabsize > 0 { tabsize - (mut_col % tabsize) } else { 0 }
+                if nsp < 0 || out.len() + nsp.to_u64() > 20_000_000 {
+                    fail make_err(CLS_MEMORY_ERROR, "expandtabs() output exceeds limit")
+                }
                 for _ in 0..nsp { out.push_byte(' ') }
-                mut_col += nsp
+                mut_col = add_checked(mut_col, nsp) ?? fail make_err(CLS_OVERFLOW_ERROR, "new bytes object is too long")
             } else {
+                if out.len() >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "expandtabs() output exceeds limit") }
                 out.push_byte(c)
                 if c == 10 || c == 13 { mut_col = 0 } else { mut_col += 1 }
             }
@@ -334,8 +357,10 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         let items = collect_iter(prog, mut vm, args[1])?
         let out: Vec<u8> = Vec.new()
         for i in 0..items.len() {
-            if i > 0 { for c in bs { out.push_byte(c) } }
             let item = bs_arg_bytes(vm, items[i], "join")?
+            let add_len = (if i > 0 { bs.len() } else { 0 }) + item.len()
+            if out.len() + add_len > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "join() output exceeds limit") }
+            if i > 0 { for c in bs { out.push_byte(c) } }
             for c in item { out.push_byte(c) }
         }
         return bs_result(mut vm, is_ba, move out)
@@ -375,9 +400,7 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
                     if mut_end < 0 { going = false } else {
                         let e = mut_end.to_u64() + 1
                         if maxsplit >= 0 && splits >= maxsplit {
-                            let mut_st: u64 = 0
-                            while mut_st < e && bs_isspace_byte(bs[mut_st]) { mut_st += 1 }
-                            parts.push(bs_result(mut vm, is_ba, bs_slice(bs, mut_st, e)))
+                            parts.push(bs_result(mut vm, is_ba, bs_slice(bs, 0, e)))
                             going = false
                         } else {
                             let mut_st = mut_end.to_u64()
@@ -492,16 +515,20 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         let going = true
         while going {
             if count >= 0 && done >= count {
+                if out.len() + (bs.len() - mut_pos) > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
                 for i in mut_pos..bs.len() { out.push_byte(bs[i]) }
                 going = false
             } else if old.len() == 0 {
                 // insert new between every byte
                 let mut_left = count
+                if out.len() + new.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
                 for c in new { out.push_byte(c) }
                 if mut_left > 0 { mut_left -= 1 }
                 for i in 0..bs.len() {
+                    if out.len() >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
                     out.push_byte(bs[i])
                     if mut_left != 0 {
+                        if out.len() + new.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
                         for c in new { out.push_byte(c) }
                         if mut_left > 0 { mut_left -= 1 }
                     }
@@ -510,12 +537,14 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
             } else {
                 match bfind(bs, old, mut_pos, bs.len()) {
                     .Some(pos) => {
+                        if out.len() + (pos - mut_pos) + new.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
                         for i in mut_pos..pos { out.push_byte(bs[i]) }
                         for c in new { out.push_byte(c) }
                         mut_pos = pos + old.len()
                         done = done + 1
                     }
                     .None => {
+                        if out.len() + (bs.len() - mut_pos) > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
                         for i in mut_pos..bs.len() { out.push_byte(bs[i]) }
                         going = false
                     }
@@ -622,6 +651,7 @@ pub fn bytes_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         let width = py_index(vm, args[1])?
         if width <= bs.len().to_i64() { return bs_result(mut vm, is_ba, bs.clone()) }
         let w = width.to_u64()
+        if w > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "bytes width exceeds limit") }
         if b is .BytesZfill {
             let sign: u64 = if bs.len() > 0 && (bs[0] == '+' || bs[0] == '-') { 1 } else { 0 }
             let out: Vec<u8> = Vec.new()
@@ -736,8 +766,10 @@ pub fn encode_str_to_bytes(vm: Vm, s: str, encoding: str, errors: str) -> Vec<u8
         while i < s.len() {
             let b = s.byte(i)
             if is_ascii && b >= 128 {
-                if mut_e == "ignore" { i += 1; continue }
-                if mut_e == "replace" { out.push_byte('?'); i += 1; continue }
+                let cp = utf8_decode_at(s, i) ?? 0xFFFD
+                let w = utf8_width_of(cp)
+                if mut_e == "ignore" { i += w; continue }
+                if mut_e == "replace" { out.push_byte('?'); i += w; continue }
                 fail make_err(CLS_UNICODE_ENCODE_ERROR, "'ascii' codec can't encode character")
             }
             out.push_byte(b)

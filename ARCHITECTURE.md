@@ -40,12 +40,13 @@ Dependencies point **inward** only:
   `Vm.out`/`err_out`, errors are values (`PyErr`). Pure functions (`parse_source`, `vm_init`) stay
   service-free.
 - `application/` depends on `domain/` and exposes the embedding API (`Outcome`, `Binding`,
-  `run_source`, `run_string`, `run_embedded`, `run_with_bindings`) and the persistent REPL session
-  (`ReplSession`, `repl_open`, `repl_parse`, `repl_exec_block`, `repl_close`), which requires
-  `std.sys.{Fs,Process,Net,Random,Threads}` plus `HostGuard` for host access; a host `main`
-  auto-wires the default layers (see `docs/EMBEDDING.md`, `docs/REPL.md`).
-- `ports/` contains narrow services (`SourceLoader`, `HostGuard`) that the outside world implements
-  or overrides.
+  `run`, `run_program_with`, `run_source`, `run_string`, `run_embedded`, `run_with_bindings`) and
+  the persistent REPL session (`ReplSession`, `repl_open`, `repl_parse`, `repl_exec_block`,
+  `repl_close`), which requires `std.sys.{Fs,Stdio,Process,Net,Random,Threads,Clock}` plus
+  `HostGuard` and `Interrupts` for host access; a host `main` auto-wires the default layers (see
+  `docs/EMBEDDING.md`, `docs/REPL.md`).
+- `ports/` contains narrow services (`SourceLoader`, `HostGuard`, `Interrupts`) that the outside
+  world implements or overrides.
 - `adapters/` touch `std.sys.{Fs, Stdio, Env, Clock, Process, Net}` and process exit codes; the
   CLI (`cli.blood`) and REPL loop (`repl.blood`) drive `std.sys.Stdio` while keeping program output
   on stdout and prompts/banner/errors on stderr; the `os`/`io`/`subprocess`/`socket`/`os.environ`/

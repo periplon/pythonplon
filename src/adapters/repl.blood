@@ -312,7 +312,7 @@ fn drop_pump_channel(move opt: Option<std.sync.Channel<pythonplon.domain.IoReque
     }
 }
 
-pub fn run_program_streamed(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> pythonplon.app.Outcome needs {std.sys.Stdio, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+pub fn run_program_streamed(prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> pythonplon.app.Outcome needs { std.sys.Stdio, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     let req_ch = std.sync.Channel.new<pythonplon.domain.IoRequest>(64)
     let vm_tx = std.sync.Channel.sink(req_ch)
     let control_tx = std.sync.Sink.share(vm_tx)
@@ -345,7 +345,7 @@ pub fn run_program_streamed(prog: pythonplon.domain.Program, filename: str, argv
     outcome
 }
 
-fn submit_snippet(mut session: pythonplon.app.ReplSession, source: str, roots: Vec<str>) -> pythonplon.app.ReplResult needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+fn submit_snippet(mut session: pythonplon.app.ReplSession, source: str, roots: Vec<str>) -> pythonplon.app.ReplResult needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     let pres = pythonplon.app.repl_parse(mut session, source)
     if !pres.ok {
         return pythonplon.app.ReplResult { stdout: "", stderr: pres.stderr, exit_code: 0, stop: false }
@@ -356,7 +356,7 @@ fn submit_snippet(mut session: pythonplon.app.ReplSession, source: str, roots: V
     pythonplon.app.repl_exec_block(mut session, pres.block, true)
 }
 
-fn repl_loop_inner(mut session: pythonplon.app.ReplSession, client: pythonplon.domain.IoClient, roots: Vec<str>, show_ui: bool, quiet: bool) -> u8 needs {std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
+fn repl_loop_inner(mut session: pythonplon.app.ReplSession, client: pythonplon.domain.IoClient, roots: Vec<str>, show_ui: bool, quiet: bool) -> u8 needs { std.sys.Stdio, std.sys.Tty, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
     if show_ui && !quiet {
         std.sys.Stdio.write_err_bytes("Python 3.9.6 (pythonplon)\nType \"help\", \"copyright\", \"credits\" or \"license\" for more information.\n")?
     }
@@ -490,11 +490,11 @@ fn repl_loop_inner(mut session: pythonplon.app.ReplSession, client: pythonplon.d
     exit_code
 }
 
-pub fn repl_loop(move session: pythonplon.app.ReplSession, roots: Vec<str>, show_ui: bool, quiet: bool) -> u8 needs {std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
+pub fn repl_loop(move session: pythonplon.app.ReplSession, roots: Vec<str>, show_ui: bool, quiet: bool) -> u8 needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
     repl_loop_with_initial(move session, roots, show_ui, quiet, Option<pythonplon.domain.Block>.None)?
 }
 
-pub fn repl_loop_with_initial(move session: pythonplon.app.ReplSession, roots: Vec<str>, show_ui: bool, quiet: bool, initial_block: Option<pythonplon.domain.Block>) -> u8 needs {std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
+pub fn repl_loop_with_initial(move session: pythonplon.app.ReplSession, roots: Vec<str>, show_ui: bool, quiet: bool, initial_block: Option<pythonplon.domain.Block>) -> u8 needs { std.sys.Stdio, std.sys.Tty, std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, std.tasks.Tasks, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } fails { std.sys.IoError } {
     let req_ch = std.sync.Channel.new<pythonplon.domain.IoRequest>(64)
     let vm_tx = std.sync.Channel.sink(req_ch)
     let adapter_tx = std.sync.Sink.share(vm_tx)

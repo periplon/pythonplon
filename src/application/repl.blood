@@ -97,7 +97,7 @@ fn format_runtime_error(vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr, fi
     pythonplon.domain.traceback_text(vm, e, filename)
 }
 
-fn system_exit_info(prog: pythonplon.domain.Program, mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> (u8, str) needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+fn system_exit_info(prog: pythonplon.domain.Program, mut vm: pythonplon.domain.Vm, e: pythonplon.domain.PyErr) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     if pythonplon.domain.is_subclass(vm, e.cls, pythonplon.domain.CLS_SYSTEM_EXIT) catch { pythonplon.domain.PyErr { .. } => false } {
         let inst = pythonplon.domain.materialize_err(mut vm, e)
         let args = pythonplon.domain.get_exc_args(vm, inst)
@@ -119,7 +119,7 @@ fn system_exit_info(prog: pythonplon.domain.Program, mut vm: pythonplon.domain.V
     (0, "")
 }
 
-pub fn repl_open(move prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> ReplSession needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+pub fn repl_open(move prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> ReplSession needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     pythonplon.domain.register_shim_modules(mut prog)
     let vm = pythonplon.domain.vm_init(prog)
     vm.argv = argv.clone()
@@ -167,11 +167,11 @@ pub fn repl_parse(mut s: ReplSession, source: str) -> ReplParseResult {
     ReplParseResult { ok: true, block, stderr: "" }
 }
 
-pub fn repl_exec_block(mut s: ReplSession, block: pythonplon.domain.Block, display: bool) -> ReplResult needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+pub fn repl_exec_block(mut s: ReplSession, block: pythonplon.domain.Block, display: bool) -> ReplResult needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     repl_exec_block_opts(mut s, block, display, true)
 }
 
-pub fn repl_exec_block_opts(mut s: ReplSession, block: pythonplon.domain.Block, display: bool, stop_on_exit: bool) -> ReplResult needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
+pub fn repl_exec_block_opts(mut s: ReplSession, block: pythonplon.domain.Block, display: bool, stop_on_exit: bool) -> ReplResult needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts } {
     pythonplon.domain.vm_sync_program(mut s.vm, s.prog)
     pythonplon.domain.vm_sync_root_prog(mut s.vm, s.prog)
     pythonplon.domain.repl_reset_state(mut s.vm)
@@ -224,6 +224,6 @@ pub fn repl_remove_file_global(mut s: ReplSession) {
     let _ = pythonplon.domain.env_remove_name(mut s.vm, 0, "__file__")
 }
 
-pub fn repl_close(move s: ReplSession) {
+pub fn repl_close(move s: ReplSession) needs { std.sys.Clock, std.sys.Net } {
     pythonplon.domain.vm_dispose(move s.vm)
 }
