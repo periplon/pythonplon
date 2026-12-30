@@ -1,0 +1,485 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # ============================================================================
+  # Stage 1: Fast PR verification gates (parallel, ubuntu-24.04)
+  # ============================================================================
+  check-and-lint:
+    name: Check & Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Typecheck & ownership check
+        run: blood check
+      - name: Static lint (0 warnings)
+        run: blood lint
+
+  unit-tests:
+    name: Blood Unit Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Run Blood unit tests
+        run: blood test
+
+  conformance-and-cpython:
+    name: Conformance & CPython Suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Setup Python 3.9 for stdlib & conformance runner
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.9"
+      - name: Export PYTHONPLON_STDLIB from Python 3.9
+        run: |
+          set -euo pipefail
+          stdlib="$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')"
+          test -d "${stdlib}"
+          echo "PYTHONPLON_STDLIB=${stdlib}" >> "${GITHUB_ENV}"
+          echo "PYTHONPLON_STDLIB=${stdlib}"
+      - name: Build native pythonplon binary
+        run: blood build pythonplon.cli.main -o ./pythonplon
+      - name: Run standalone CLI smoke tests
+        run: bash scripts/smoke-test.sh ./pythonplon
+      - name: Run differential conformance oracle (39 files / ~2571 checks)
+        run: python3 tests/tools/oracle.py --bin ./pythonplon
+      - name: Run vendored CPython v3.9.6 unittest suite (15 files / 88 tests)
+        run: python3 tests/tools/cpython_tests.py --bin ./pythonplon
+
+  lint-pipeline:
+    name: Pipeline & Script Checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ShellCheck scripts
+        run: |
+          set -euo pipefail
+          shellcheck -x scripts/*.sh
+      - name: Validate Python scripts & deterministic archiver
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/package-archive.py tests/tools/oracle.py tests/tools/cpython_tests.py
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "${tmp}"' EXIT
+          printf 'hello\n' > "${tmp}/bin"
+          printf 'doc\n' > "${tmp}/README.md"
+          python3 scripts/package-archive.py --format tar.gz --root-name test-0.1.0 --mtime 1700000000 \
+            --out "${tmp}/a.tar.gz" --exec "${tmp}/bin:app" --file "${tmp}/README.md:README.md"
+          python3 scripts/package-archive.py --format tar.gz --root-name test-0.1.0 --mtime 1700000000 \
+            --out "${tmp}/b.tar.gz" --exec "${tmp}/bin:app" --file "${tmp}/README.md:README.md"
+          cmp "${tmp}/a.tar.gz" "${tmp}/b.tar.gz"
+          python3 scripts/package-archive.py --format zip --root-name test-0.1.0 --mtime 1700000000 \
+            --out "${tmp}/a.zip" --exec "${tmp}/bin:app.exe" --file "${tmp}/README.md:README.md"
+          python3 scripts/package-archive.py --format zip --root-name test-0.1.0 --mtime 1700000000 \
+            --out "${tmp}/b.zip" --exec "${tmp}/bin:app.exe" --file "${tmp}/README.md:README.md"
+          cmp "${tmp}/a.zip" "${tmp}/b.zip"
+      - name: Validate YAML workflows & toolchain checksums
+        run: |
+          set -euo pipefail
+          ruby -ryaml -e '
+            Dir.glob([".github/workflows/*.yml", ".github/actions/*/action.yml", ".github/dependabot.yml"]).sort.each do |f|
+              YAML.safe_load(File.read(f), aliases: true)
+              puts "YAML OK: #{f}"
+            end
+          '
+          bash -c '
+            set -euo pipefail
+            source scripts/blood-toolchain.env
+            for v in "${BLOOD_SHA256_LINUX_X86_64}" "${BLOOD_SHA256_LINUX_ARM64}" "${BLOOD_SHA256_MACOS_ARM64}" "${BLOOD_SHA256_WINDOWS_X86_64}"; do
+              [[ "${v}" =~ ^[0-9a-f]{64}$ ]] || { echo "invalid sha256: ${v}" >&2; exit 1; }
+            done
+            echo "Toolchain manifest OK (Blood ${BLOOD_VERSION})"
+          '
+
+  # ============================================================================
+  # Stage 2: Final Step — Cross-OS Executables & Multi-Arch Docker Images
+  # Runs only after all Stage 1 checks pass (saves macOS/Windows runner minutes).
+  # ============================================================================
+  build-linux:
+    name: Build Linux (x86_64 + cross arm64)
+    needs: [check-and-lint, unit-tests, conformance-and-cpython, lint-pipeline]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: blood
+        uses: ./.github/actions/setup-blood
+      - name: Build, verify & package linux-x86_64 and cross-compiled linux-arm64 (Debian 12 glibc 2.36)
+        env:
+          BLOOD_DIR: ${{ steps.blood.outputs.install-dir }}
+        run: |
+          set -euo pipefail
+          # Read pinned Debian 12 Bookworm digest from Dockerfile (single source of truth updated by Dependabot).
+          bookworm_image="$(awk '/^FROM debian:bookworm-slim@sha256:/ {print $2; exit}' Dockerfile)"
+          [[ "${bookworm_image}" =~ ^debian:bookworm-slim@sha256:[0-9a-f]{64}$ ]]
+          source_date_epoch="$(git log -1 --format=%ct)"
+          host_uid="$(id -u)"
+          host_gid="$(id -g)"
+          docker run --rm \
+            -v "${PWD}:/work" \
+            -v "${BLOOD_DIR}:/opt/blood:ro" \
+            -w /work \
+            -e "SOURCE_DATE_EPOCH=${source_date_epoch}" \
+            -e "BLOOD_CLANG=clang-16" \
+            -e "HOST_UID=${host_uid}" \
+            -e "HOST_GID=${host_gid}" \
+            "${bookworm_image}" \
+            bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              export PATH="/opt/blood:${PATH}"
+              trap '\''if [[ -e dist ]]; then chown -R "${HOST_UID}:${HOST_GID}" dist; fi'\'' EXIT
+              apt-get update -q
+              apt-get install -yq --no-install-recommends \
+                clang-16 lld-16 llvm-16 binutils binutils-aarch64-linux-gnu \
+                gcc-aarch64-linux-gnu libc6-arm64-cross libc6-dev-arm64-cross \
+                linux-libc-dev-arm64-cross qemu-user python3
+              bash scripts/build-linux.sh all "" dist
+            '
+      - name: Upload Linux release archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-linux
+          path: dist/pythonplon-*-linux-*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+      - name: Upload stripped Linux binaries for Docker packaging
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-docker-bins
+          path: dist/bin/pythonplon-linux-*
+          retention-days: 1
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (arm64 + cross x86_64)
+    needs: [check-and-lint, unit-tests, conformance-and-cpython, lint-pipeline]
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Build, sign, verify & package macos-arm64 and cross-compiled macos-x86_64
+        env:
+          REQUIRE_ROSETTA: "1"
+        run: bash scripts/build-macos.sh all "" dist
+      - name: Upload macOS release archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-macos
+          path: dist/pythonplon-*-macos-*.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
+  emit-windows-ir:
+    name: Cross-Emit Windows x86_64 IR
+    needs: [check-and-lint, unit-tests, conformance-and-cpython, lint-pipeline]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - name: Cross-emit x86_64-pc-windows-msvc LLVM IR shards
+        run: bash scripts/emit-windows-ir.sh "${RUNNER_TEMP}/windows-ir"
+      - name: Upload Windows LLVM IR shards
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-windows-ir
+          path: ${{ runner.temp }}/windows-ir
+          retention-days: 1
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x86_64 MSVC)
+    needs: [emit-windows-ir]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Configure LF line endings
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Python for conformance & deterministic ZIP packaging
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Initialize MSVC & Windows SDK environment
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
+          if (-not $vsPath) { throw "Visual Studio C++ Build Tools not found" }
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          $beforePath = $env:PATH -split ';'
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $beforeSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($p in $beforePath) { if ($p) { [void]$beforeSet.Add($p) } }
+          foreach ($p in ($env:PATH -split ';')) {
+            if ($p -and -not $beforeSet.Contains($p)) {
+              $p | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+          foreach ($v in @("INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir", "VSINSTALLDIR")) {
+            $val = [System.Environment]::GetEnvironmentVariable($v)
+            if (-not [string]::IsNullOrWhiteSpace($val)) {
+              if ($val -match '[\r\n]') { throw "Refusing multiline env var $v" }
+              "$v=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
+      - name: Download cross-emitted Windows LLVM IR
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staging-windows-ir
+          path: ${{ runner.temp }}/windows-ir
+      - name: Compile IR shards, link pythonplon.exe, verify & package
+        run: |
+          & ./scripts/build-windows.ps1 -IrDir "$env:RUNNER_TEMP\windows-ir" -OutDir "dist"
+      - name: Upload Windows release archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-windows
+          path: dist/pythonplon-*-windows-x86_64.zip
+          retention-days: 7
+          if-no-files-found: error
+
+  bundle-executables:
+    name: Verify Unified Checksums
+    needs: [build-linux, build-macos, build-windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-linux
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-macos
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-windows
+          path: dist
+      - name: Generate and verify SHA256SUMS.txt
+        run: bash scripts/make-checksums.sh "" dist
+      - name: Upload complete cross-OS executables bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pythonplon-executables
+          path: dist/*
+          retention-days: 7
+          if-no-files-found: error
+
+  build-docker:
+    name: Build & Smoke-Test Multi-Arch Docker
+    needs: [build-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: meta
+        name: Resolve version & deterministic build timestamp
+        run: |
+          set -euo pipefail
+          ver="$(awk -F'"' '/^[[:space:]]*version:/ {print $2; exit}' package.blood)"
+          if [[ ! "${ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "::error::Invalid version in package.blood: '${ver}'" >&2
+            exit 1
+          fi
+          epoch="$(git log -1 --format=%ct)"
+          bdate="$(date -u -d "@${epoch}" '+%Y-%m-%dT%H:%M:%SZ')"
+          {
+            echo "version=${ver}"
+            echo "build_date=${bdate}"
+          } >> "${GITHUB_OUTPUT}"
+      - name: Download cross-compiled Linux binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staging-docker-bins
+          path: dist/bin
+      - name: Ensure executable permissions on downloaded binaries
+        run: chmod 0755 dist/bin/pythonplon-linux-amd64 dist/bin/pythonplon-linux-arm64
+      - name: Set up QEMU (for arm64 container builds & smoke tests)
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build distroless prebuilt image (linux/amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime-prebuilt
+          platforms: linux/amd64
+          build-contexts: bin=dist/bin
+          load: true
+          push: false
+          tags: pythonplon:ci-amd64
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+      - name: Build distroless prebuilt image (linux/arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime-prebuilt
+          platforms: linux/arm64
+          build-contexts: bin=dist/bin
+          load: true
+          push: false
+          tags: pythonplon:ci-arm64
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+      - name: Build slim prebuilt image (linux/amd64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime-slim-prebuilt
+          platforms: linux/amd64
+          build-contexts: bin=dist/bin
+          load: true
+          push: false
+          tags: pythonplon:ci-slim-amd64
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+      - name: Build slim prebuilt image (linux/arm64)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime-slim-prebuilt
+          platforms: linux/arm64
+          build-contexts: bin=dist/bin
+          load: true
+          push: false
+          tags: pythonplon:ci-slim-arm64
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+      - name: Smoke-test distroless & slim images on amd64 and arm64
+        run: |
+          set -euo pipefail
+          bash scripts/smoke-docker.sh pythonplon:ci-amd64 amd64 distroless
+          bash scripts/smoke-docker.sh pythonplon:ci-arm64 arm64 distroless
+          bash scripts/smoke-docker.sh pythonplon:ci-slim-amd64 amd64 slim
+          bash scripts/smoke-docker.sh pythonplon:ci-slim-arm64 arm64 slim
+      - name: Verify default from-source Dockerfile build (local dev path)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: pythonplon:ci-source-amd64
+          cache-from: type=gha,scope=docker-source-amd64-main
+          # Untrusted PRs read main's cache but never write to it (prevents cache poisoning).
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=docker-source-amd64-main' || '' }}
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+      - name: Smoke-test default from-source image
+        run: bash scripts/smoke-docker.sh pythonplon:ci-source-amd64 amd64 distroless
+
+  # ============================================================================
+  # Stage 3: Single Required Branch-Protection Gate
+  # ============================================================================
+  ci-gate:
+    name: CI Gate
+    if: ${{ !cancelled() }}
+    needs:
+      - check-and-lint
+      - unit-tests
+      - conformance-and-cpython
+      - lint-pipeline
+      - build-linux
+      - build-macos
+      - build-windows
+      - bundle-executables
+      - build-docker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify all required jobs succeeded
+        env:
+          RESULTS_JSON: ${{ toJSON(needs.*.result) }}
+        run: |
+          set -euo pipefail
+          echo "Job results: ${RESULTS_JSON}"
+          echo "${RESULTS_JSON}" | jq -e 'length > 0 and all(. == "success")' >/dev/null
+          echo "All CI checks, cross-OS builds, and Docker smoke tests passed."

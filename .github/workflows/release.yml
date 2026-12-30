@@ -1,0 +1,689 @@
+name: Release & Docker Publish
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify everything without publishing a GitHub Release or pushing Docker images"
+        type: boolean
+        required: false
+        default: true
+      version:
+        description: "Optional version override (valid ONLY when dry_run=true; default: package.blood version)"
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  plan:
+    name: Plan Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      is_tag: ${{ steps.plan.outputs.is_tag }}
+      is_prerelease: ${{ steps.plan.outputs.is_prerelease }}
+      should_publish_release: ${{ steps.plan.outputs.should_publish_release }}
+      should_publish_docker: ${{ steps.plan.outputs.should_publish_docker }}
+      image_name: ${{ steps.plan.outputs.image_name }}
+      build_date: ${{ steps.plan.outputs.build_date }}
+      source_date_epoch: ${{ steps.plan.outputs.source_date_epoch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: plan
+        name: Resolve version, tags, and publish flags
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REPO_FULL: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          pkg_ver="$(awk -F'"' '/^[[:space:]]*version:/ {print $2; exit}' package.blood)"
+          if [[ ! "${pkg_ver}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid version in package.blood: '${pkg_ver}'" >&2
+            exit 1
+          fi
+
+          is_tag="false"
+          is_prerelease="false"
+          should_publish_release="false"
+          should_publish_docker="false"
+          version="${pkg_ver}"
+          tag="v${pkg_ver}"
+
+          if [[ "${EVENT_NAME}" == "push" && "${REF_TYPE}" == "tag" ]]; then
+            if [[ ! "${REF_NAME}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+              echo "::error::Tag '${REF_NAME}' is not valid semver (expected vX.Y.Z or vX.Y.Z-prerelease)" >&2
+              exit 1
+            fi
+            base_ver="${BASH_REMATCH[1]}"
+            pre_suffix="${BASH_REMATCH[2]:-}"
+            if [[ "${base_ver}" != "${pkg_ver}" ]]; then
+              echo "::error::Tag '${REF_NAME}' base version '${base_ver}' does not match package.blood version '${pkg_ver}'" >&2
+              exit 1
+            fi
+            is_tag="true"
+            tag="${REF_NAME}"
+            version="${REF_NAME#v}"
+            if [[ -n "${pre_suffix}" ]]; then
+              is_prerelease="true"
+            fi
+            should_publish_release="true"
+            should_publish_docker="true"
+          elif [[ "${EVENT_NAME}" == "push" && "${REF_NAME}" == "main" ]]; then
+            # On push to main, publish edge/main/sha multi-arch Docker images (no GitHub Release).
+            should_publish_docker="true"
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            if [[ -n "${INPUT_VERSION}" ]]; then
+              if [[ "${INPUT_DRY_RUN}" != "true" ]]; then
+                echo "::error::version override input is only permitted when dry_run=true" >&2
+                exit 1
+              fi
+              if [[ ! "${INPUT_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+                echo "::error::Invalid version input: '${INPUT_VERSION}'" >&2
+                exit 1
+              fi
+              version="${INPUT_VERSION}"
+              tag="v${version}"
+            fi
+            if [[ "${INPUT_DRY_RUN}" != "true" ]]; then
+              if [[ "${REF_TYPE}" != "branch" || "${REF_NAME}" != "main" ]]; then
+                echo "::error::workflow_dispatch with dry_run=false is only allowed from branch 'main' (push a vX.Y.Z tag for releases)" >&2
+                exit 1
+              fi
+              should_publish_docker="true"
+            fi
+          fi
+
+          image_name="$(printf '%s' "${REPO_FULL}" | tr '[:upper:]' '[:lower:]')"
+          source_date_epoch="$(git log -1 --format=%ct)"
+          build_date="$(date -u -d "@${source_date_epoch}" '+%Y-%m-%dT%H:%M:%SZ')"
+
+          {
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "is_tag=${is_tag}"
+            echo "is_prerelease=${is_prerelease}"
+            echo "should_publish_release=${should_publish_release}"
+            echo "should_publish_docker=${should_publish_docker}"
+            echo "image_name=${image_name}"
+            echo "build_date=${build_date}"
+            echo "source_date_epoch=${source_date_epoch}"
+          } >> "${GITHUB_OUTPUT}"
+
+          echo "Planned: version=${version} tag=${tag} is_tag=${is_tag} prerelease=${is_prerelease} release=${should_publish_release} docker=${should_publish_docker} image=${image_name}"
+
+  verify:
+    name: Verify Suite
+    needs: [plan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+        with:
+          use-cache: "false"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.9"
+      - name: Run check, lint, unit tests, conformance & CPython suite
+        run: |
+          set -euo pipefail
+          PYTHONPLON_STDLIB="$(python3 -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')"
+          export PYTHONPLON_STDLIB
+          blood check
+          blood lint
+          blood test
+          blood build pythonplon.cli.main -o ./pythonplon
+          bash scripts/smoke-test.sh ./pythonplon
+          python3 tests/tools/oracle.py --bin ./pythonplon
+          python3 tests/tools/cpython_tests.py --bin ./pythonplon
+
+  build-linux:
+    name: Build Linux (x86_64 + cross arm64)
+    needs: [plan, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: blood
+        uses: ./.github/actions/setup-blood
+        with:
+          use-cache: "false"
+      - name: Build Linux x86_64 and cross-compiled arm64 (Debian 12 glibc 2.36)
+        env:
+          BLOOD_DIR: ${{ steps.blood.outputs.install-dir }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source_date_epoch }}
+        run: |
+          set -euo pipefail
+          # Read pinned Debian 12 Bookworm digest from Dockerfile (single source of truth updated by Dependabot).
+          bookworm_image="$(awk '/^FROM debian:bookworm-slim@sha256:/ {print $2; exit}' Dockerfile)"
+          [[ "${bookworm_image}" =~ ^debian:bookworm-slim@sha256:[0-9a-f]{64}$ ]]
+          host_uid="$(id -u)"
+          host_gid="$(id -g)"
+          docker run --rm \
+            -v "${PWD}:/work" \
+            -v "${BLOOD_DIR}:/opt/blood:ro" \
+            -w /work \
+            -e "VERSION=${VERSION}" \
+            -e "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" \
+            -e "BLOOD_CLANG=clang-16" \
+            -e "HOST_UID=${host_uid}" \
+            -e "HOST_GID=${host_gid}" \
+            "${bookworm_image}" \
+            bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              export PATH="/opt/blood:${PATH}"
+              trap '\''if [[ -e dist ]]; then chown -R "${HOST_UID}:${HOST_GID}" dist; fi'\'' EXIT
+              apt-get update -q
+              apt-get install -yq --no-install-recommends \
+                clang-16 lld-16 llvm-16 binutils binutils-aarch64-linux-gnu \
+                gcc-aarch64-linux-gnu libc6-arm64-cross libc6-dev-arm64-cross \
+                linux-libc-dev-arm64-cross qemu-user python3
+              bash scripts/build-linux.sh all "${VERSION}" dist
+            '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-linux
+          path: dist/pythonplon-*-linux-*.tar.gz
+          retention-days: 5
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-docker-bins
+          path: dist/bin/pythonplon-linux-*
+          retention-days: 1
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (arm64 + cross x86_64)
+    needs: [plan, verify]
+    if: needs.plan.outputs.is_tag == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+        with:
+          use-cache: "false"
+      - name: Build macOS arm64 and cross-compiled x86_64
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source_date_epoch }}
+          REQUIRE_ROSETTA: "1"
+        run: bash scripts/build-macos.sh all "${VERSION}" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos
+          path: dist/pythonplon-*-macos-*.tar.gz
+          retention-days: 5
+          if-no-files-found: error
+
+  emit-windows-ir:
+    name: Cross-Emit Windows x86_64 IR
+    needs: [plan, verify]
+    if: needs.plan.outputs.is_tag == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+        with:
+          use-cache: "false"
+      - name: Cross-emit x86_64-pc-windows-msvc LLVM IR
+        run: bash scripts/emit-windows-ir.sh "${RUNNER_TEMP}/windows-ir"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: staging-windows-ir
+          path: ${{ runner.temp }}/windows-ir
+          retention-days: 1
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x86_64 MSVC)
+    needs: [plan, emit-windows-ir]
+    if: needs.plan.outputs.is_tag == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Configure LF line endings
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.symlinks false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Python for conformance & deterministic ZIP packaging
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Initialize MSVC & Windows SDK environment
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1).Trim()
+          if (-not $vsPath) { throw "Visual Studio C++ Build Tools not found" }
+          Import-Module (Join-Path $vsPath "Common7\Tools\Microsoft.VisualStudio.DevShell.dll")
+          $beforePath = $env:PATH -split ';'
+          Enter-VsDevShell -VsInstallPath $vsPath -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+          $beforeSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+          foreach ($p in $beforePath) { if ($p) { [void]$beforeSet.Add($p) } }
+          foreach ($p in ($env:PATH -split ';')) {
+            if ($p -and -not $beforeSet.Contains($p)) {
+              $p | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+          foreach ($v in @("INCLUDE", "LIB", "LIBPATH", "WindowsSdkDir", "WindowsSDKVersion", "VCToolsInstallDir", "VSINSTALLDIR")) {
+            $val = [System.Environment]::GetEnvironmentVariable($v)
+            if (-not [string]::IsNullOrWhiteSpace($val)) {
+              if ($val -match '[\r\n]') { throw "Refusing multiline env var $v" }
+              "$v=$val" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            }
+          }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staging-windows-ir
+          path: ${{ runner.temp }}/windows-ir
+      - name: Compile IR shards, link pythonplon.exe, verify & package
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          SOURCE_DATE_EPOCH: ${{ needs.plan.outputs.source_date_epoch }}
+        run: |
+          & ./scripts/build-windows.ps1 `
+            -IrDir "$env:RUNNER_TEMP\windows-ir" `
+            -Version "$env:VERSION" `
+            -OutDir "dist" `
+            -SourceDateEpoch ([long]$env:SOURCE_DATE_EPOCH)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows
+          path: dist/pythonplon-*-windows-x86_64.zip
+          retention-days: 5
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [plan, build-linux, build-macos, build-windows]
+    if: needs.plan.outputs.is_tag == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-linux
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-macos
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows
+          path: dist
+      - name: Generate and verify unified SHA256SUMS.txt
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: bash scripts/make-checksums.sh "${VERSION}" dist
+      - name: Verify tag & release immutability before attesting or publishing
+        if: needs.plan.outputs.should_publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          EXPECTED_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref_json="$(gh api "repos/${REPO}/git/ref/tags/${TAG}")"
+          obj_type="$(jq -r '.object.type' <<< "${ref_json}")"
+          obj_sha="$(jq -r '.object.sha' <<< "${ref_json}")"
+          hops=0
+          while [[ "${obj_type}" == "tag" ]]; do
+            hops=$((hops + 1))
+            if [[ "${hops}" -gt 5 ]]; then
+              echo "::error::Tag '${TAG}' annotated dereference depth exceeded." >&2
+              exit 1
+            fi
+            tag_json="$(gh api "repos/${REPO}/git/tags/${obj_sha}")"
+            obj_type="$(jq -r '.object.type' <<< "${tag_json}")"
+            obj_sha="$(jq -r '.object.sha' <<< "${tag_json}")"
+          done
+          if [[ "${obj_type}" != "commit" || "${obj_sha}" != "${EXPECTED_SHA}" ]]; then
+            echo "::error::Tag '${TAG}' resolves to ${obj_type}:${obj_sha}, expected commit:${EXPECTED_SHA}; aborting release." >&2
+            exit 1
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "::error::Release '${TAG}' already exists; refusing to overwrite immutable release." >&2
+            exit 1
+          fi
+      - name: Attest SLSA build provenance for release archives
+        if: needs.plan.outputs.should_publish_release == 'true' && (github.event.repository.visibility == 'public' || vars.ENABLE_ATTESTATIONS == 'true')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/pythonplon-${{ needs.plan.outputs.version }}-linux-arm64.tar.gz
+            dist/pythonplon-${{ needs.plan.outputs.version }}-linux-x86_64.tar.gz
+            dist/pythonplon-${{ needs.plan.outputs.version }}-macos-arm64.tar.gz
+            dist/pythonplon-${{ needs.plan.outputs.version }}-macos-x86_64.tar.gz
+            dist/pythonplon-${{ needs.plan.outputs.version }}-windows-x86_64.zip
+            dist/SHA256SUMS.txt
+      - name: Create immutable GitHub Release
+        if: needs.plan.outputs.should_publish_release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          IS_PRERELEASE: ${{ needs.plan.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          flags=(--title "pythonplon ${TAG}" --generate-notes --verify-tag)
+          if [[ "${IS_PRERELEASE}" == "true" ]]; then
+            flags+=(--prerelease)
+          fi
+
+          gh release create "${TAG}" "${flags[@]}" \
+            "dist/pythonplon-${VERSION}-linux-arm64.tar.gz" \
+            "dist/pythonplon-${VERSION}-linux-x86_64.tar.gz" \
+            "dist/pythonplon-${VERSION}-macos-arm64.tar.gz" \
+            "dist/pythonplon-${VERSION}-macos-x86_64.tar.gz" \
+            "dist/pythonplon-${VERSION}-windows-x86_64.zip" \
+            "dist/SHA256SUMS.txt"
+      - name: Upload dry-run release bundle
+        if: needs.plan.outputs.should_publish_release != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dry-run-release-bundle
+          path: |
+            dist/pythonplon-*.tar.gz
+            dist/pythonplon-*.zip
+            dist/SHA256SUMS.txt
+          retention-days: 5
+          if-no-files-found: error
+
+  publish-docker:
+    name: Build & Publish Multi-Arch Docker Images
+    needs: [plan, build-linux, build-macos, build-windows]
+    # On main pushes, macOS/Windows are skipped; on tag/dispatch releases, require all 3 OS builds to succeed for atomic releases.
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.build-linux.result == 'success' &&
+      ((needs.plan.outputs.is_tag != 'true' && github.event_name != 'workflow_dispatch') ||
+       (needs.build-macos.result == 'success' && needs.build-windows.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: staging-docker-bins
+          path: dist/bin
+      - name: Ensure executable permissions on downloaded binaries
+        run: chmod 0755 dist/bin/pythonplon-linux-amd64 dist/bin/pythonplon-linux-arm64
+      - name: Set up QEMU (for arm64 container builds & smoke tests)
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Generate Docker metadata (distroless)
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ needs.plan.outputs.image_name }}
+          flavor: |
+            latest=auto
+          tags: |
+            type=sha,prefix=sha-,format=short
+            type=ref,event=branch
+            type=raw,value=edge,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          labels: |
+            org.opencontainers.image.title=pythonplon
+            org.opencontainers.image.description=Minimal compiled Python 3.9 interpreter written in Blood
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+            org.opencontainers.image.created=${{ needs.plan.outputs.build_date }}
+      - name: Generate Docker metadata (slim)
+        id: meta-slim
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ needs.plan.outputs.image_name }}
+          flavor: |
+            latest=false
+          tags: |
+            type=sha,prefix=sha-,format=short,suffix=-slim
+            type=ref,event=branch,suffix=-slim
+            type=raw,value=edge-slim,enable={{is_default_branch}}
+            type=semver,pattern={{version}},suffix=-slim
+            type=semver,pattern={{major}}.{{minor}},suffix=-slim
+            type=raw,value=slim,enable=${{ needs.plan.outputs.is_tag == 'true' && needs.plan.outputs.is_prerelease == 'false' }}
+          labels: |
+            org.opencontainers.image.title=pythonplon
+            org.opencontainers.image.description=Compiled Python 3.9 interpreter written in Blood (Debian Bookworm slim variant with /bin/sh and sqlite3)
+            org.opencontainers.image.version=${{ needs.plan.outputs.version }}
+            org.opencontainers.image.created=${{ needs.plan.outputs.build_date }}
+      - name: Build distroless amd64 for smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime-prebuilt
+          platforms: linux/amd64
+          build-contexts: bin=dist/bin
+          load: true
+          push: false
+          tags: pythonplon:release-smoke-amd64
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ needs.plan.outputs.build_date }}
+      - name: Build distroless arm64 for smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime-prebuilt
+          platforms: linux/arm64
+          build-contexts: bin=dist/bin
+          load: true
+          push: false
+          tags: pythonplon:release-smoke-arm64
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ needs.plan.outputs.build_date }}
+      - name: Build slim amd64 for smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime-slim-prebuilt
+          platforms: linux/amd64
+          build-contexts: bin=dist/bin
+          load: true
+          push: false
+          tags: pythonplon:release-smoke-slim-amd64
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ needs.plan.outputs.build_date }}
+      - name: Build slim arm64 for smoke test
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime-slim-prebuilt
+          platforms: linux/arm64
+          build-contexts: bin=dist/bin
+          load: true
+          push: false
+          tags: pythonplon:release-smoke-slim-arm64
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ needs.plan.outputs.build_date }}
+      - name: Run container smoke suite (distroless & slim on amd64 + arm64)
+        run: |
+          set -euo pipefail
+          bash scripts/smoke-docker.sh pythonplon:release-smoke-amd64 amd64 distroless
+          bash scripts/smoke-docker.sh pythonplon:release-smoke-arm64 arm64 distroless
+          bash scripts/smoke-docker.sh pythonplon:release-smoke-slim-amd64 amd64 slim
+          bash scripts/smoke-docker.sh pythonplon:release-smoke-slim-arm64 arm64 slim
+      - name: Verify tag immutability before logging in & pushing release images
+        if: needs.plan.outputs.is_tag == 'true' && needs.plan.outputs.should_publish_docker == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          EXPECTED_SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ref_json="$(gh api "repos/${REPO}/git/ref/tags/${TAG}")"
+          obj_type="$(jq -r '.object.type' <<< "${ref_json}")"
+          obj_sha="$(jq -r '.object.sha' <<< "${ref_json}")"
+          hops=0
+          while [[ "${obj_type}" == "tag" ]]; do
+            hops=$((hops + 1))
+            if [[ "${hops}" -gt 5 ]]; then
+              echo "::error::Tag '${TAG}' annotated dereference depth exceeded." >&2
+              exit 1
+            fi
+            tag_json="$(gh api "repos/${REPO}/git/tags/${obj_sha}")"
+            obj_type="$(jq -r '.object.type' <<< "${tag_json}")"
+            obj_sha="$(jq -r '.object.sha' <<< "${tag_json}")"
+          done
+          if [[ "${obj_type}" != "commit" || "${obj_sha}" != "${EXPECTED_SHA}" ]]; then
+            echo "::error::Tag '${TAG}' resolves to ${obj_type}:${obj_sha}, expected commit:${EXPECTED_SHA}; aborting Docker push." >&2
+            exit 1
+          fi
+      - name: Log in to GHCR (after all smoke tests pass)
+        if: needs.plan.outputs.should_publish_docker == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build & push multi-arch distroless image (linux/amd64, linux/arm64)
+        if: needs.plan.outputs.should_publish_docker == 'true'
+        id: push-distroless
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime-prebuilt
+          platforms: linux/amd64,linux/arm64
+          build-contexts: bin=dist/bin
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ needs.plan.outputs.build_date }}
+      - name: Build & push multi-arch slim image (linux/amd64, linux/arm64)
+        if: needs.plan.outputs.should_publish_docker == 'true'
+        id: push-slim
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: runtime-slim-prebuilt
+          platforms: linux/amd64,linux/arm64
+          build-contexts: bin=dist/bin
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: ${{ steps.meta-slim.outputs.tags }}
+          labels: ${{ steps.meta-slim.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.plan.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ needs.plan.outputs.build_date }}
+      - name: Verify published multi-arch OCI indexes & attestation manifests
+        if: needs.plan.outputs.should_publish_docker == 'true'
+        env:
+          IMAGE_REF: ${{ env.REGISTRY }}/${{ needs.plan.outputs.image_name }}
+          DISTROLESS_DIGEST: ${{ steps.push-distroless.outputs.digest }}
+          SLIM_DIGEST: ${{ steps.push-slim.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for d in "${DISTROLESS_DIGEST}" "${SLIM_DIGEST}"; do
+            echo "Inspecting ${IMAGE_REF}@${d}"
+            docker buildx imagetools inspect "${IMAGE_REF}@${d}" --raw | jq -e '
+              ([.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] | length) == 1 and
+              ([.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64")] | length) == 1 and
+              ([.manifests[] | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest")] | length) == 2
+            ' >/dev/null
+          done
+          echo "Verified both multi-arch OCI indexes (linux/amd64 + linux/arm64 + 2 attestation manifests each)."
+      - name: Attest OCI build provenance (distroless)
+        if: needs.plan.outputs.should_publish_docker == 'true' && (github.event.repository.visibility == 'public' || vars.ENABLE_ATTESTATIONS == 'true')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ needs.plan.outputs.image_name }}
+          subject-digest: ${{ steps.push-distroless.outputs.digest }}
+          push-to-registry: true
+      - name: Attest OCI build provenance (slim)
+        if: needs.plan.outputs.should_publish_docker == 'true' && (github.event.repository.visibility == 'public' || vars.ENABLE_ATTESTATIONS == 'true')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.REGISTRY }}/${{ needs.plan.outputs.image_name }}
+          subject-digest: ${{ steps.push-slim.outputs.digest }}
+          push-to-registry: true

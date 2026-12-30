@@ -274,6 +274,47 @@ blood run pythonplon.examples.embed_demo.main         # embedding demo
 - See `docs/CONFORMANCE.md` for exact numbers and `docs/formal/PROOFS.md` for formally stated
   invariants and proof sketches.
 
+## CI/CD, Release Executables & Docker
+
+- **PR & `main` CI** (`.github/workflows/ci.yml`): runs `blood check`, `blood lint`, `blood test`,
+  the differential conformance oracle (`oracle.py`), the CPython v3.9.6 unittest suite
+  (`cpython_tests.py`), and pipeline/script checks in Stage 1. Once Stage 1 passes, Stage 2 builds
+  and smoke-tests portable release executables for all 5 main OS/architecture targets plus
+  multi-arch Docker images, gated by a single required `CI Gate` check:
+  - **Linux (`linux-x86_64`, cross-compiled `linux-arm64`)**: built inside a pinned Debian 12
+    Bookworm container (`glibc 2.36` / `GCC 12`, `BLOOD_CPU=generic`, no `DT_RELR`) with ELF/ABI
+    gates and native + `qemu-aarch64` smoke tests (`scripts/build-linux.sh`).
+  - **macOS (`macos-arm64`, cross-compiled `macos-x86_64`)**: built on `macos-15`, stripped
+    (`strip -x`), ad-hoc signed (`codesign`), verified for system-only dylibs, and smoke-tested
+    natively and under Rosetta 2 (`scripts/build-macos.sh`).
+  - **Windows (`windows-x86_64`)**: cross-emits MSVC LLVM IR on Linux (`scripts/emit-windows-ir.sh`),
+    compiles and links with `clang.exe` + `lld-link.exe` against MSVC CRT on `windows-2025`, verifies
+    PE32+ x64 headers and strict Windows/MSVC DLL imports, and runs live smoke tests + Tier-1
+    conformance (`scripts/build-windows.ps1`).
+  - **Unified checksums**: deterministic archives (`.tar.gz` / `.zip` via `scripts/package-archive.py`)
+    plus verified `SHA256SUMS.txt` (`scripts/make-checksums.sh`).
+- **Releases & GHCR publishing** (`.github/workflows/release.yml`):
+  - Pushing to `main` publishes multi-arch (`linux/amd64`, `linux/arm64`) Docker images (`:main`,
+    `:edge`, `:sha-<short>`, plus `-slim` variants) to `ghcr.io/<owner>/pythonplon`.
+  - Pushing a semver tag `vX.Y.Z` (matching `package.blood`) publishes an immutable GitHub Release
+    with all 5 OS archives + `SHA256SUMS.txt` and multi-arch GHCR images (`:X.Y.Z`, `:X.Y`,
+    `:latest`, `:X.Y.Z-slim`, `:X.Y-slim`, `:slim`) with SBOM and SLSA provenance attestations.
+- **Docker usage**:
+  - Default image (`gcr.io/distroless/cc-debian12:nonroot`, UID `65532:65532`, bundled pure-Python
+    3.9 stdlib, no shell):
+    ```sh
+    docker build -t pythonplon .
+    docker run --rm pythonplon -c "print(sum(i * i for i in range(10)))"
+    docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+      --tmpfs /tmp:rw,noexec,nosuid,mode=1777,size=64m --network=none \
+      -v "$PWD:/work:ro" pythonplon script.py arg1
+    ```
+  - Slim image (`debian:bookworm-slim`, non-root `65532:65532`, stripped of SUID/SGID binaries,
+    includes `/bin/sh` and `sqlite3` CLI):
+    ```sh
+    docker build --target runtime-slim -t pythonplon:slim .
+    ```
+
 ## License
 
 See the repository root for project licensing details.

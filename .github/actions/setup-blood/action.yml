@@ -1,0 +1,60 @@
+name: Setup Blood toolchain
+description: Install the pinned Blood compiler toolchain with fail-closed SHA-256 verification and safe archive-only caching.
+
+inputs:
+  use-cache:
+    description: "Cache the compressed .tar.gz archive across runs (SHA-256 is always re-verified before extraction). Set false for strict release isolation."
+    required: false
+    default: "true"
+
+outputs:
+  install-dir:
+    description: "Absolute path to the installed Blood toolchain directory"
+    value: ${{ steps.meta.outputs.install_dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read pinned Blood toolchain metadata
+      id: meta
+      shell: bash
+      run: |
+        set -euo pipefail
+        source scripts/blood-toolchain.env
+        platform="$(uname -sm)"
+        case "${platform}" in
+          "Linux x86_64")  host="linux-x86_64"; sha="${BLOOD_SHA256_LINUX_X86_64}" ;;
+          "Linux aarch64") host="linux-arm64";  sha="${BLOOD_SHA256_LINUX_ARM64}" ;;
+          "Darwin arm64")  host="macos-arm64";  sha="${BLOOD_SHA256_MACOS_ARM64}" ;;
+          *)
+            echo "::error::Unsupported host platform for setup-blood: ${platform}" >&2
+            exit 1
+            ;;
+        esac
+        archive_cache="${RUNNER_TEMP}/blood-archive/blood-${BLOOD_VERSION}-${host}.tar.gz"
+        install_dir="${RUNNER_TEMP}/blood-${BLOOD_VERSION}-${host}"
+        {
+          echo "version=${BLOOD_VERSION}"
+          echo "host=${host}"
+          echo "sha=${sha}"
+          echo "archive_cache=${archive_cache}"
+          echo "install_dir=${install_dir}"
+        } >> "${GITHUB_OUTPUT}"
+
+    - name: Restore cached Blood archive (compressed tarball only; re-verified before extract)
+      if: inputs.use-cache == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.meta.outputs.archive_cache }}
+        # Exact immutable key (no restore-keys prefix) prevents cross-PR cache poisoning.
+        key: blood-archive-${{ steps.meta.outputs.host }}-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.sha }}
+
+    - name: Verify SHA-256 and install Blood toolchain
+      shell: bash
+      env:
+        BLOOD_INSTALL_DIR: ${{ steps.meta.outputs.install_dir }}
+        BLOOD_ARCHIVE_CACHE: ${{ inputs.use-cache == 'true' && steps.meta.outputs.archive_cache || '' }}
+      run: |
+        set -euo pipefail
+        bash scripts/install-blood.sh --fresh "${BLOOD_INSTALL_DIR}"
+        echo "BLOOD_DB=${RUNNER_TEMP}/blood-db" >> "${GITHUB_ENV}"
