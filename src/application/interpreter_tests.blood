@@ -488,11 +488,11 @@ test "deadline/step limit errors cannot be caught and origin gating cannot leak 
         assert budget.exit_code == 1 && budget.stderr.contains("TimeoutError: execution step budget exceeded")
         let leak_src = "import os\ntry:\n    os.getpid(1)\nexcept TypeError:\n    pass\ntry:\n    print(eval('__pythonplon_proc_pid()'))\n    print('LEAK')\nexcept NameError:\n    print('SAFE')\n"
         let leak = run_string(leak_src)
-        assert leak.exit_code == 0 && leak.stdout == "SAFE\n".clone()
-        let spoof = run_source("print('x')\ntry:\n    __pythonplon_proc_pid()\n    print('LEAK')\nexcept NameError:\n    print('SAFE')\n".clone(), "<shim:evil>".clone(), ["<shim:evil>".clone()])
-        assert spoof.exit_code == 0 && spoof.stdout == "x\nSAFE\n".clone()
+        assert leak.exit_code == 0 && leak.stdout == "SAFE\n"
+        let spoof = run_source("print('x')\ntry:\n    __pythonplon_proc_pid()\n    print('LEAK')\nexcept NameError:\n    print('SAFE')\n", "<shim:evil>", ["<shim:evil>"])
+        assert spoof.exit_code == 0 && spoof.stdout == "x\nSAFE\n"
         let huge = run_string_with_limits("print('ok')\n", 0, std.u64.MAX)
-        assert huge.exit_code == 0 && huge.stdout == "ok\n".clone()
+        assert huge.exit_code == 0 && huge.stdout == "ok\n"
     }
 }
 
@@ -512,7 +512,7 @@ test "sequence repetition caps product length" {
     provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let src = "try:\n    x = 'a' * 1000000\n    y = x * 20000000\n    print('LEAK')\nexcept MemoryError:\n    print('CAP')\n"
         let o = run_string(src)
-        assert o.exit_code == 0 && o.stdout == "CAP\n".clone()
+        assert o.exit_code == 0 && o.stdout == "CAP\n"
     }
 }
 
@@ -520,6 +520,199 @@ test "embedded file reads reject devices/non-regular files" {
     provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
         let o = run_string("try:\n    data = open('/dev/null').read()\n    print('READ')\nexcept OSError:\n    print('REJECTED')\n")
         assert o.exit_code == 0
-        assert o.stdout == "REJECTED\n".clone()
+        assert o.stdout == "REJECTED\n"
+    }
+}
+
+test "hardening: lexer, parser depth, immutability, and cycle safety" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        // NUL byte rejected at parse time
+        let nul_src = "x = 1\x00 + 2\n"
+        let r_nul = run_string(nul_src)
+        assert r_nul.exit_code == 1 && r_nul.stderr.contains("SyntaxError")
+        // Deep parenthesized expression fails cleanly instead of overflowing host stack
+        let deep: str = ""
+        for _ in 0..350 { deep.push("(") }
+        deep.push("1")
+        for _ in 0..350 { deep.push(")") }
+        deep.push("\n")
+        let r_deep = run_string(deep)
+        assert r_deep.exit_code == 1
+        // Non-ASCII escape sequences, immutability, forged internal attrs, cycles, recursion limit clamp
+        let src = """
+import sys
+# Non-ASCII escape in str and f-string
+assert len("\\é") == 2 and len(f"\\é") == 2
+assert "é{0}".format(42) == "é42"
+assert "  a  b  ".rsplit(None, 1) == ["  a", "b"]
+assert "aéb".encode("ascii", "replace") == b"a?b"
+# bytes & frozenset immutability
+try:
+    bytes.append
+    assert False
+except AttributeError:
+    pass
+try:
+    bytearray.append(b"x", 1)
+    assert False
+except TypeError:
+    pass
+try:
+    frozenset([1]).add(2)
+    assert False
+except (AttributeError, TypeError):
+    pass
+try:
+    set.add(frozenset([1]), 2)
+    assert False
+except TypeError:
+    pass
+# Forged internal attrs rejected
+try:
+    setattr(bytearray(b"a"), "_bytes", 99999)
+    assert False
+except (AttributeError, TypeError):
+    pass
+# Cyclic repr / hash / eq / order
+a = []
+a.append(a)
+assert repr(a) == "[[...]]"
+d = {}
+d["self"] = d
+assert "..." in repr(d)
+# sys.setrecursionlimit clamped safely
+sys.setrecursionlimit(100000)
+def boom(n):
+    return boom(n + 1)
+try:
+    boom(0)
+    assert False
+except RecursionError:
+    pass
+# Nested tuple isinstance depth cap
+t = (int,)
+for _ in range(150):
+    t = (t,)
+try:
+    isinstance("x", t)
+    assert False
+except RecursionError:
+    pass
+print("HARDENED_OK")
+"""
+        let r = run_string(src)
+        assert r.exit_code == 0 && r.stdout == "HARDENED_OK\n"
+    }
+}
+
+test "hardening: arithmetic edge cases, eval/exec, generators, and shims" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let src = """
+import math, re, _struct, itertools, asyncio, hashlib, contextvars, array, zlib, csv
+# Overflow & math edge cases
+assert -(-(2**63)) == 2**63
+assert range(-(2**62), 2**62).index(0) == 2**62
+assert next(reversed(range(10**10))) == 10**10 - 1
+assert round(1e30) == int(1e30)
+assert round(1.5, -500) == 0.0
+assert math.floor(1e30) == int(1e30)
+assert math.tanh(1000.0) == 1.0 and math.tanh(-1000.0) == -1.0
+assert math.asinh(-1e10) < -20.0
+assert math.hypot() == 0.0
+assert math.isclose(math.inf, 1.0) is False
+assert math.lcm(-(2**63), 4) == 2**63
+assert pow(2, 10**12, 97) == 61
+assert (1e20).as_integer_ratio()[1] == 1
+try:
+    int("9" * 30 + "abc")
+    assert False
+except ValueError:
+    pass
+try:
+    (1).to_bytes(10**15, "big")
+    assert False
+except MemoryError:
+    pass
+try:
+    (-1).to_bytes(0, "big", signed=True)
+    assert False
+except OverflowError:
+    pass
+# Repeated eval constant pool, empty eval, comment eval, exec generator
+assert eval("'alpha'") == "alpha"
+assert eval("'beta'") == "beta"
+assert eval("1 + 2 # comment") == 3
+try:
+    eval("")
+    assert False
+except SyntaxError:
+    pass
+ns = {}
+exec("def make_g():\\n    yield 'from_exec'\\n", ns)
+assert list(ns["make_g"]()) == ["from_exec"]
+# lambda yield & generator break error handling
+assert list((lambda: (yield 42))()) == [42]
+# Shims: re long string & bytes split, _struct, itertools, asyncio, hashlib, contextvars, array, zlib, csv
+m = re.match(r"(?:a|b)+$", "a" * 500)
+assert m is not None and len(m.group(0)) == 500
+assert re.split(b"(,)", b"a,b") == [b"a", b",", b"b"]
+assert _struct.calcsize("4x") == 4
+assert _struct.unpack("4s", b"ab\\x00\\x00") == (b"ab\\x00\\x00",)
+assert _struct.pack("I", 1) == _struct.pack("<I", 1)
+assert issubclass(_struct.error, Exception) and _struct.error is not Exception
+assert [k for k, _ in itertools.groupby("aaabbc")] == ["a", "b", "c"]
+assert list(itertools.combinations_with_replacement("ab", 3)) == [("a","a","a"),("a","a","b"),("a","b","b"),("b","b","b")]
+async def test_q():
+    pq = asyncio.PriorityQueue()
+    await pq.put(3)
+    await pq.put(1)
+    await pq.put(2)
+    lq = asyncio.LifoQueue()
+    await lq.put("first")
+    await lq.put("second")
+    return ([await pq.get(), await pq.get(), await pq.get()], [await lq.get(), await lq.get()])
+assert asyncio.run(test_q()) == ([1, 2, 3], ["second", "first"])
+assert len(hashlib.pbkdf2_hmac("sha512", b"pw", b"salt", 2)) == 64
+h224 = hashlib.sha224(b"abc")
+assert h224.copy().hexdigest() == h224.hexdigest()
+cv = contextvars.ContextVar("x", default=7)
+tok = cv.set(99)
+assert cv.get() == 99
+cv.reset(tok)
+assert cv.get() == 7
+arr = array.array("i", [1, 2, 3])
+assert arr.tolist() == [1, 2, 3]
+raw_z = zlib.compress(b"hello", wbits=-15)
+assert zlib.decompress(raw_z, wbits=-15) == b"hello"
+assert list(csv.reader(["a,b", "café,2"])) == [["a", "b"], ["café", "2"]]
+print("ALL_SEMANTICS_OK")
+"""
+        let r = run_string(src)
+        assert r.exit_code == 0 && r.stdout == "ALL_SEMANTICS_OK\n"
+    }
+}
+
+test "hardening: sys.exit message stderr and RunOptions" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow } {
+        let r_exit = run_string("import sys\nsys.exit('fatal error')\n")
+        assert r_exit.exit_code == 1 && r_exit.stderr == "fatal error\n"
+        let r_opts = run(
+            "import os\n_priv = x + 1\n__name_only = 42\nprint(os.environ['APP_MODE'], _priv)\n",
+            RunOptions {
+                filename: "custom.py",
+                bindings: [("x", Binding.Int { value: 9 })],
+                env_vars: [("APP_MODE", "prod")],
+                max_steps: 50000,
+            }
+        )
+        assert r_opts.outcome.exit_code == 0
+        assert r_opts.outcome.stdout == "prod 10\n"
+        let saw_priv = false
+        let saw_double = false
+        for pair in r_opts.globals {
+            if pair.0 == "_priv" { saw_priv = true }
+            if pair.0 == "__name_only" { saw_double = true }
+        }
+        assert saw_priv && saw_double
     }
 }

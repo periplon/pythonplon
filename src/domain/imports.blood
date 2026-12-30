@@ -32,7 +32,7 @@ fn is_main_guard(prog: Program, cond: u32) -> bool {
     false
 }
 
-fn collect_block(prog: Program, block: Block, mut out: Vec<ImportRef>, skip_main: bool, skip_funcs: bool) {
+priv fn collect_block(prog: Program, block: Block, mut out: Vec<ImportRef>, skip_main: bool, skip_funcs: bool) {
     let i: u64 = 0
     while i < block.len.to_u64() {
         let sid = prog.blocks[block.start.to_u64() + i]
@@ -41,7 +41,7 @@ fn collect_block(prog: Program, block: Block, mut out: Vec<ImportRef>, skip_main
     }
 }
 
-fn collect_stmt(prog: Program, sid: u32, mut out: Vec<ImportRef>, skip_main: bool, skip_funcs: bool) {
+priv fn collect_stmt(prog: Program, sid: u32, mut out: Vec<ImportRef>, skip_main: bool, skip_funcs: bool) {
     match prog.stmts[sid.to_u64()].kind {
         .Import { names } => {
             for alias in names {
@@ -123,7 +123,7 @@ pub fn register_shim_modules(mut prog: Program) {
             PyErr { .. } => .None
         }
         if parsed is .Some(body) {
-            let _ = program_add_module(mut prog, sh.0, "<shim:${sh.0}>", sh.1, body)
+            let _ = program_add_shim_module(mut prog, sh.0, "<shim:${sh.0}>", sh.1, body)
         }
     }
 }
@@ -141,7 +141,7 @@ fn ident_byte(b: u8) -> bool {
 }
 
 fn has_call_token(src: str, name: str) -> bool {
-    let slen = str_char_len(src)
+    let slen = src.len()
     let nlen = name.len()
     if slen <= nlen { return false }
     let i: u64 = 0
@@ -226,7 +226,7 @@ pub fn register_shim_module(mut prog: Program, name: str) {
                 PyErr { .. } => .None
             }
             if parsed is .Some(body) {
-                let _ = program_add_module(mut prog, sh.0, "<shim:${sh.0}>", sh.1, body)
+                let _ = program_add_shim_module(mut prog, sh.0, "<shim:${sh.0}>", sh.1, body)
             }
             return ()
         }

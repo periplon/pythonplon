@@ -23,17 +23,22 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
         let ai: u64 = 0
         while ai < raw.len() {
             let a = raw[ai]
-            if accept_flags && a == "--max-steps" && ai + 1 < raw.len() {
-                max_steps = std.num.parse_u64(raw[ai + 1]) catch {
-                    std.Malformed { .. } => 0
-                    std.Overflow { .. } => 0
+            if accept_flags && (a == "--max-steps" || a == "--timeout-ms") {
+                if ai + 1 >= raw.len() {
+                    std.sys.Stdio.eprintln("pythonplon: ${a} requires a non-negative integer argument")
+                    return 64
                 }
-                ai += 2
-            } else if accept_flags && a == "--timeout-ms" && ai + 1 < raw.len() {
-                timeout_ms = std.num.parse_u64(raw[ai + 1]) catch {
-                    std.Malformed { .. } => 0
-                    std.Overflow { .. } => 0
+                let parsed: u64 = std.num.parse_u64(raw[ai + 1]) catch {
+                    std.Malformed { .. } => {
+                        std.sys.Stdio.eprintln("pythonplon: invalid value for ${a}: '${raw[ai + 1]}'")
+                        return 64
+                    }
+                    std.Overflow { .. } => {
+                        std.sys.Stdio.eprintln("pythonplon: value out of range for ${a}: '${raw[ai + 1]}'")
+                        return 64
+                    }
                 }
+                if a == "--max-steps" { max_steps = parsed } else { timeout_ms = parsed }
                 ai += 2
             } else {
                 filtered.push(a.clone())
@@ -70,7 +75,8 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
         let dynamic_c = pythonplon.domain.shim_has_dynamic(args[1])
         let uses_open_c = args[1].contains("open")
         let needs_modules_c = dynamic_c || uses_open_c || pythonplon.domain.has_any_import(prog_c, prog_c.body)
-        let roots_c: Vec<str> = Vec.new()
+        let user_roots_c: Vec<str> = Vec.new()
+        let stdlib_root_c: Option<str> = .None
         if needs_modules_c {
             pythonplon.domain.program_set_wall_clock(mut prog_c, std.time.wall_ns())
             if dynamic_c {
@@ -78,14 +84,16 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
             } else if uses_open_c {
                 pythonplon.domain.register_shim_module(mut prog_c, "io")
             }
-            roots_c = module_roots("")
+            let (ur, sr) = module_roots(".")
+            user_roots_c = ur
+            stdlib_root_c = sr
         }
         let cargs: Vec<str> = Vec.new()
         cargs.push("-c")
         for ci in 1..args.len() {
             if ci > 1 { cargs.push(args[ci].clone()) }
         }
-        return run_loaded(mut prog_c, "<string>", cargs, roots_c, needs_modules_c, dynamic_c, max_steps, timeout_ms)?
+        return run_loaded(mut prog_c, "<string>", cargs, user_roots_c, stdlib_root_c, needs_modules_c, dynamic_c, max_steps, timeout_ms)?
     }
     let script = args[0]
     let run_args: Vec<str> = Vec.new()
@@ -109,7 +117,8 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
     let dynamic = pythonplon.domain.shim_has_dynamic(source)
     let uses_open = source.contains("open")
     let needs_modules = dynamic || uses_open || pythonplon.domain.has_any_import(prog, prog.body)
-    let roots: Vec<str> = Vec.new()
+    let user_roots: Vec<str> = Vec.new()
+    let stdlib_root: Option<str> = .None
     if needs_modules {
         pythonplon.domain.program_set_wall_clock(mut prog, std.time.wall_ns())
         if dynamic {
@@ -117,17 +126,22 @@ pub fn main() -> u8 needs {pythonplon.ports.SourceLoader, std.sys.Stdio, std.sys
         } else if uses_open {
             pythonplon.domain.register_shim_module(mut prog, "io")
         }
-        roots = module_roots(parent_dir(script))
+        let (ur, sr) = module_roots(parent_dir(script))
+        user_roots = ur
+        stdlib_root = sr
     }
-    run_loaded(mut prog, script, run_args, roots, needs_modules, dynamic, max_steps, timeout_ms)?
+    run_loaded(mut prog, script, run_args, user_roots, stdlib_root, needs_modules, dynamic, max_steps, timeout_ms)?
 }
 
-fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, roots: Vec<str>, load_mods: bool, dynamic: bool, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { std.sys.IoError } {
+priv fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>, user_roots: Vec<str>, stdlib_root: Option<str>, load_mods: bool, dynamic: bool, max_steps: u64, timeout_ms: u64) -> u8 needs {std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { std.sys.IoError } {
     if load_mods {
-        for r in roots.clone() {
+        for r in user_roots.clone() {
             pythonplon.domain.program_add_path(mut prog, r.clone())
         }
-        pythonplon.adapters.load_module_tree(mut prog, roots)
+        if stdlib_root is .Some(sr) {
+            pythonplon.domain.program_add_path(mut prog, sr.clone())
+        }
+        pythonplon.adapters.load_module_tree_with_stdlib(mut prog, user_roots, stdlib_root)
         if dynamic || pythonplon.domain.program_has_module(prog, "_vfs") || pythonplon.domain.program_has_module(prog, "os") {
             pythonplon.domain.program_set_env(mut prog, std.sys.Env.vars())
         }
@@ -140,23 +154,24 @@ fn run_loaded(mut prog: pythonplon.domain.Program, filename: str, argv: Vec<str>
 
 fn parent_dir(path: str) -> str {
     let d = path.rfind("/") ?? std.u64.MAX
-    if d == std.u64.MAX { "" } else {
-        let v: view str = path[0..d]
-        v.to_owned()
-    }
+    if d == std.u64.MAX { return "." }
+    if d == 0 { return "/" }
+    let v: view str = path[0..d]
+    v.to_owned()
 }
 
-fn module_roots(script_dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } {
-    let roots: Vec<str> = Vec.new()
+fn module_roots(script_dir: str) -> (Vec<str>, Option<str>) needs { std.sys.Env, std.sys.Fs } {
+    let user_roots: Vec<str> = Vec.new()
     if std.sys.Env.var("PYTHONPLON_PATH") is .Some(p) {
         for r in p.split(":") {
-            if r.len() > 0 { roots.push(r.clone()) }
+            if r.len() > 0 { user_roots.push(r.clone()) }
         }
     }
-    if script_dir.len() > 0 { roots.push(script_dir.clone()) }
-    if std.sys.Env.var("PYTHONPLON_STDLIB") is .Some(s) {
-        if s.len() > 0 { roots.push(s) }
+    if script_dir.len() > 0 { user_roots.push(script_dir.clone()) }
+    let stdlib_root: Option<str> = if std.sys.Env.var("PYTHONPLON_STDLIB") is .Some(s) {
+        if s.len() > 0 { .Some(s) } else { .None }
     } else {
+        let mut_found: Option<str> = .None
         let cands: Vec<str> = [
             "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9",
             "/Applications/Xcode.app/Contents/Developer/Library/Frameworks/Python3.framework/Versions/3.9/lib/python3.9",
@@ -165,12 +180,13 @@ fn module_roots(script_dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, py
         ]
         for c in cands {
             if std.sys.Fs.exists(c) ?? false {
-                roots.push(c.clone())
+                mut_found = .Some(c.clone())
                 break
             }
         }
+        mut_found
     }
-    roots
+    (user_roots, stdlib_root)
 }
 
 fn strip_trailing_nl(s: str) -> str {

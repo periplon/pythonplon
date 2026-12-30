@@ -137,6 +137,8 @@ pub struct GenObj {
     async_value: Value
     async_started: bool
     saved_envs: Vec<u32>
+    func_id: u32 = std.u32.MAX
+    dyn_prog: i64 = -1
 }
 
 @derive(Copy, std.Eq)
@@ -517,12 +519,18 @@ pub fn ensure_func_code(prog: Program, mut vm: Vm, fid: u32) -> u32 fails { PyEr
     let existing = vm.funcs[fid.to_u64()].code_id
     if existing != NO_ID { return existing }
     let body = vm.funcs[fid.to_u64()].body
+    let expr_body = vm.funcs[fid.to_u64()].expr_body
     let name = vm.funcs[fid.to_u64()].name.clone()
     let owner = vm.funcs[fid.to_u64()].owner_class
     let c = new_compiler(owner, name, vm.funcs[fid.to_u64()].async_kind != 0)
-    compile_block(prog, mut vm, mut c, body)?
-    emit(mut c, .PushNone)
-    emit(mut c, .ReturnOp)
+    if expr_body != NO_ID {
+        compile_expr(prog, mut vm, mut c, expr_body)?
+        emit(mut c, .ReturnOp)
+    } else {
+        compile_block(prog, mut vm, mut c, body)?
+        emit(mut c, .PushNone)
+        emit(mut c, .ReturnOp)
+    }
     let code = finalize_code(move c)
     let cid = vm.codes.len().to_u32()
     vm.codes.push(code)
@@ -531,7 +539,9 @@ pub fn ensure_func_code(prog: Program, mut vm: Vm, fid: u32) -> u32 fails { PyEr
 }
 
 pub fn ensure_genexp_code(prog: Program, mut vm: Vm, eid: u32) -> u32 fails { PyErr } {
-    if vm.genexp_codes.get_cloned(eid) is .Some(cid) { return cid }
+    if vm.cur_dyn_prog < 0 {
+        if vm.genexp_codes.get_cloned(eid) is .Some(cid) { return cid }
+    }
     let elt: u32 = 0
     let mut_elt = elt
     let mut_gens: Option<Vec<CompFor>> = .None
@@ -564,7 +574,9 @@ pub fn ensure_genexp_code(prog: Program, mut vm: Vm, eid: u32) -> u32 fails { Py
     let code = finalize_code(move c)
     let cid = vm.codes.len().to_u32()
     vm.codes.push(code)
-    vm.genexp_codes.insert(eid, cid)
+    if vm.cur_dyn_prog < 0 {
+        vm.genexp_codes.insert(eid, cid)
+    }
     cid
 }
 
@@ -730,6 +742,9 @@ fn compile_stmt(prog: Program, mut vm: Vm, mut c: Compiler, sid: u32) -> () fail
         .Pass => {}
         .Global(_) | .Nonlocal(_) => {}
         .Break => {
+            if c.loop_stack.len() == 0 {
+                fail syntax("'break' outside loop", prog.stmts[sid.to_u64()].line)
+            }
             let ctx = c.loop_stack[c.loop_stack.len() - 1]
             if c.finally_stack.len().to_u32() == ctx.finally_depth {
                 emit_jump(mut c, .Jump(0), ctx.break_label)
@@ -740,6 +755,9 @@ fn compile_stmt(prog: Program, mut vm: Vm, mut c: Compiler, sid: u32) -> () fail
             }
         }
         .Continue => {
+            if c.loop_stack.len() == 0 {
+                fail syntax("'continue' not properly in loop", prog.stmts[sid.to_u64()].line)
+            }
             let ctx = c.loop_stack[c.loop_stack.len() - 1]
             if c.finally_stack.len().to_u32() == ctx.finally_depth {
                 emit_jump(mut c, .Jump(0), ctx.continue_label)
@@ -1347,6 +1365,11 @@ fn generator_exit_error(mut vm: Vm) -> PyErr {
 
 fn gen_route_exception(prog: Program, mut vm: Vm, gid: u32, ip_for_lookup: u32, e: PyErr) -> () fails { PyErr } {
     let _ = prog
+    if vm.limit_hit {
+        vm.gens[gid.to_u64()].state = .Finished
+        let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
+        fail owned
+    }
     let code_id = vm.gens[gid.to_u64()].code_id
     let tries = vm.codes[code_id.to_u64()].tries.clone()
     let mut_best: i64 = -1
@@ -1809,7 +1832,7 @@ fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepO
                     fail make_err(CLS_TYPE_ERROR, "object ${type_name(vm, inner)} can't be used in 'await' expression")
                 }
             } else if inner is .Instance(iid) && inst_class(vm, iid.to_u64()) == CLS_ASYNC_OP {
-                mut_deleg = make_asyncgen_wrap(mut vm, inner)?
+                mut_deleg = make_asyncgen_wrap(mut vm, inner)
             } else {
                 let awaitm: Option<Value> = if inner is .Instance(_) {
                     get_dunder(mut vm, inner, "__await__")
@@ -1930,6 +1953,8 @@ fn gen_exec_op(prog: Program, mut vm: Vm, gid: u32, op: Op, op_ip: u32) -> StepO
             vm.gens[gid.to_u64()].active_cls = vm.gens[gid.to_u64()].pend_cls
             vm.gens[gid.to_u64()].active_inst = inst
             vm.gens[gid.to_u64()].has_active = true
+            vm.gens[gid.to_u64()].has_pending = false
+            vm.gens[gid.to_u64()].pend_inst = .None
             .Normal
         }
         .ClearPending => {
@@ -2086,22 +2111,42 @@ pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val:
         return gen_resume_async_wrap(prog, mut vm, gid, act, send_val, move err)?
     }
     let state = vm.gens[gid.to_u64()].state
+    if state is .Running {
+        let what = if vm.gens[gid.to_u64()].kind is .Coroutine { "coroutine" } else { "generator" }
+        fail make_err(CLS_VALUE_ERROR, "${what} already executing")
+    }
     if state is .Finished {
         if act is .Throw { fail err }
         return .Returned(.None)
     }
+    if vm.depth >= vm.max_depth {
+        fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded")
+    }
+    vm.depth += 1
     let prev_env = vm.cur_env
     let prev_func = vm.cur_func
     let prev_owner = vm.cur_owner
+    let prev_dp = vm.cur_dyn_prog
     vm.cur_env = vm.gens[gid.to_u64()].env
-    vm.cur_func = std.u32.MAX
+    vm.cur_func = vm.gens[gid.to_u64()].func_id
     vm.cur_owner = vm.gens[gid.to_u64()].owner_class
-    let outcome = gen_run(prog, mut vm, gid, act, send_val, move err) catch {
+    let gdp = vm.gens[gid.to_u64()].dyn_prog
+    let outcome = try {
+        if gdp >= 0 && gdp.to_u64() < vm.dyn_progs.len() {
+            let dp = vm.dyn_progs[gdp.to_u64()].clone()
+            vm.cur_dyn_prog = gdp
+            gen_run(dp, mut vm, gid, act, send_val, move err)?
+        } else {
+            gen_run(prog, mut vm, gid, act, send_val, move err)?
+        }
+    } catch {
         e => {
             vm.gens[gid.to_u64()].state = .Finished
+            vm.depth -= 1
             vm.cur_env = prev_env
             vm.cur_func = prev_func
             vm.cur_owner = prev_owner
+            vm.cur_dyn_prog = prev_dp
             if vm.limit_hit { fail e }
             if act is .Close {
                 let is_ge: bool = try { is_subclass(vm, e.cls, CLS_GENERATOR_EXIT)? } catch { PyErr { .. } => false }
@@ -2109,7 +2154,7 @@ pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val:
             }
             let owned = PyErr { cls: e.cls, msg: e.msg.clone(), line: e.line, has_obj: e.has_obj, obj: e.obj, err_no: e.err_no, err_filename: e.err_filename.clone() }
             let is_stop: bool = try { is_subclass(vm, owned.cls, CLS_STOP_ITERATION)? } catch { PyErr { .. } => false }
-            if is_stop {
+            if is_stop && !(act is .Throw) {
                 let stop_inst = materialize_err(mut vm, owned.clone())
                 let msg_val = new_str(mut vm, "generator raised StopIteration")
                 let rargs: Vec<Value> = [msg_val]
@@ -2127,10 +2172,12 @@ pub fn gen_resume(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val:
             fail owned
         }
     }
+    vm.depth -= 1
     vm.cur_env = prev_env
     vm.cur_func = prev_func
     vm.cur_owner = prev_owner
-    if act is .Close && outcome is .Yielded(_) {
+    vm.cur_dyn_prog = prev_dp
+    if act is .Close && outcome is .Yielded(_) && !vm.gens[gid.to_u64()].awaiting_await {
         vm.gens[gid.to_u64()].state = .Finished
         fail make_err(CLS_RUNTIME_ERROR, "generator ignored GeneratorExit")
     }
@@ -2194,7 +2241,14 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
             } else if act is .Close {
                 let d = vm.gens[gid.to_u64()].deleg
                 if d is .Gen(dgid) {
-                    let _ = gen_resume(prog, mut vm, dgid, .Close, .None, PyErr {}) catch { PyErr { .. } => GenOutcome.Returned(Value.None) }
+                    let _ = gen_resume(prog, mut vm, dgid, .Close, .None, PyErr {}) catch {
+                        ce => {
+                            if vm.limit_hit { fail ce }
+                            let is_ge: bool = try { is_subclass(vm, ce.cls, CLS_GENERATOR_EXIT)? } catch { PyErr { .. } => false }
+                            if !is_ge { fail ce }
+                            GenOutcome.Returned(Value.None)
+                        }
+                    }
                 }
                 vm.gens[gid.to_u64()].deleg = .None
                 let ge = generator_exit_error(mut vm)
@@ -2224,6 +2278,10 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
     // Main execution loop.
     let running = true
     while running {
+        if vm.checks_on {
+            if vm.has_threads { vm_thread_checkpoint(prog, mut vm)? }
+            if vm.max_steps != 0 || vm.deadline_ns != 0 || vm.limit_hit { vm_tick(mut vm)? }
+        }
         // Delegated iteration (`yield from`).
         if !(vm.gens[gid.to_u64()].deleg is .None) {
             let d = vm.gens[gid.to_u64()].deleg
@@ -2258,16 +2316,29 @@ fn gen_run(prog: Program, mut vm: Vm, gid: u32, act: GenAction, send_val: Value,
                 if !(sv is .None) {
                     fail make_err(CLS_TYPE_ERROR, "can't send non-None value to a non-generator iterator")
                 }
-                match py_next(prog, mut vm, d)? {
-                    .Some(v) => {
+                vm.last_stop_value = .None
+                let next_res: Option<Option<Value>> = try {
+                    Option.Some(py_next(prog, mut vm, d)?)
+                } catch {
+                    e => {
+                        vm.gens[gid.to_u64()].deleg = .None
+                        let yip = vm.gens[gid.to_u64()].yield_ip
+                        gen_route_exception(prog, mut vm, gid, yip, e)?
+                        Option.None
+                    }
+                }
+                match next_res {
+                    .Some(.Some(v)) => {
                         vm.gens[gid.to_u64()].state = .Suspended
                         vm.gens[gid.to_u64()].awaiting_await = true
                         return .Yielded(v)
                     }
-                    .None => {
+                    .Some(.None) => {
                         vm.gens[gid.to_u64()].deleg = .None
-                        st_push(mut vm, gid, .None)
+                        let rv = vm.last_stop_value
+                        st_push(mut vm, gid, rv)
                     }
+                    .None => {}
                 }
             }
             // Delegate produced something or finished: continue executing.

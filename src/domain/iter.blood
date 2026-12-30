@@ -43,6 +43,7 @@ pub fn py_iter(prog: Program, mut vm: Vm, v: Value) -> Value needs {std.sys.Fs, 
                 vm.iters[iid.to_u64()].a = r.start
                 vm.iters[iid.to_u64()].b = r.stop
                 vm.iters[iid.to_u64()].c = r.step
+                vm.iters[iid.to_u64()].pos = range_len(r)
             }
             it
         }
@@ -107,6 +108,19 @@ fn gen_next_step(prog: Program, mut vm: Vm, gid: u32) -> Option<Value> needs {st
 }
 
 pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+    if vm.iter_depth >= 200 {
+        fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded")
+    }
+    vm.iter_depth += 1
+    let r = py_next_inner(prog, mut vm, iter_val) catch { e => {
+        vm.iter_depth -= 1
+        fail e
+    }}
+    vm.iter_depth -= 1
+    r
+}
+
+fn py_next_inner(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     if iter_val is .Instance(_) {
         if get_dunder(mut vm, iter_val, "__next__") is .Some(m) {
             let res: Option<Value> = try {
@@ -251,17 +265,18 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> need
             }
         }
         .Range => {
-            let cur = vm.iters[iid.to_u64()].a
-            let stop = vm.iters[iid.to_u64()].b
-            let step = vm.iters[iid.to_u64()].c
-            let has = if step > 0 { cur < stop } else { cur > stop }
-            if !has {
+            let rem = vm.iters[iid.to_u64()].pos
+            if rem == 0 {
                 vm.iters[iid.to_u64()].done = true
                 .None
             } else {
-                match add_checked(cur, step) {
-                    .Some(nxt) => vm.iters[iid.to_u64()].a = nxt
-                    .None => vm.iters[iid.to_u64()].done = true
+                let cur = vm.iters[iid.to_u64()].a
+                let step = vm.iters[iid.to_u64()].c
+                vm.iters[iid.to_u64()].pos = rem - 1
+                if rem > 1 {
+                    vm.iters[iid.to_u64()].a = cur.to_u64().wrapping_add(step.to_u64()).to_i64()
+                } else {
+                    vm.iters[iid.to_u64()].done = true
                 }
                 .Some(.Int(cur))
             }
@@ -294,7 +309,8 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> need
             let nx = py_next(prog, mut vm, .Iter(inner))?
             if nx is .Some(x) {
                 let cnt = vm.iters[iid.to_u64()].a
-                vm.iters[iid.to_u64()].a = cnt + 1
+                let next_cnt = add_checked(cnt, 1) ?? fail make_err(CLS_OVERFLOW_ERROR, "enumerate count overflow")
+                vm.iters[iid.to_u64()].a = next_cnt
                 let pair: Vec<Value> = [.Int(cnt), x]
                 let t = new_tuple(mut vm, move pair)
                 .Some(t)
@@ -314,7 +330,7 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> need
             for sub in iters {
                 match py_next(prog, mut vm, .Iter(sub))? {
                     .Some(x) => vals.push(x)
-                    .None => mut_done = true
+                    .None => { mut_done = true; break }
                 }
             }
             if mut_done {
@@ -358,6 +374,7 @@ pub fn py_next(prog: Program, mut vm: Vm, iter_val: Value) -> Option<Value> need
             let searching = true
             let found: Option<Value> = .None
             while searching {
+                vm_tick(mut vm)?
                 match py_next(prog, mut vm, .Iter(inner))? {
                     .Some(x) => {
                         let keep: Value = if func is .None { x } else { call_value(prog, mut vm, func, [x], [])? }

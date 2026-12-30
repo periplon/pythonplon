@@ -5,7 +5,7 @@ namespace pythonplon.domain
 
 fn code_attr(vm: Vm, iid: u32, name: str) -> Option<Value> {
     let _iattrs_1 = inst_attr_all(vm, iid)
-for pair in _iattrs_1 {
+    for pair in _iattrs_1 {
         if sym_name(vm, pair.0) == name { return .Some(pair.1) }
     }
     .None
@@ -35,13 +35,18 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
         _ => fail make_err(CLS_TYPE_ERROR, "eval/exec arg 1 must be a string or code object")
     }
     let mut_globals: Option<u32> = .None
-    if args.len() >= 2 && args[1] is .Dict(gid) { mut_globals = .Some(gid) }
+    if args.len() >= 2 && !(args[1] is .None) {
+        if args[1] is .Dict(gid) { mut_globals = .Some(gid) }
+        else { fail make_err(CLS_TYPE_ERROR, "globals must be a dict") }
+    }
     let mut_locals: Option<u32> = .None
-    if args.len() >= 3 && args[2] is .Dict(lid) { mut_locals = .Some(lid) }
-    let wrapped = if mut_mode == "eval" { "__eval_result__ = (${mut_src})" } else { mut_src.clone() }
+    if args.len() >= 3 && !(args[2] is .None) {
+        if args[2] is .Dict(lid) { mut_locals = .Some(lid) }
+        else { fail make_err(CLS_TYPE_ERROR, "locals must be a mapping") }
+    }
     let dp: Program = prog.clone()
-    // Align dynamic symbol ids with VM symbol ids so name lookup and env
-    // bindings share the same numeric ids.
+    // Align dynamic symbol ids, string pool, and bytes pool with the VM so new
+    // constants added by repeated eval/exec calls get fresh, non-colliding ids.
     let vsyms = vm.symbols.clone()
     let base_len = dp.symbols.len()
     while base_len < vsyms.len() {
@@ -50,7 +55,23 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
         dp.sym_map.insert(nm, base_len.to_u32())
         base_len += 1
     }
-    let body = parse_into(mut dp, wrapped, mut_fname)?
+    while dp.str_pool.len() < vm.const_strings.len() {
+        let idx = dp.str_pool.len()
+        let existing = match vm.const_strings[idx] { .Str(sid) => str_content(vm, sid), _ => "" }
+        dp.str_pool.push(existing)
+    }
+    while dp.bytes_pool.len() < vm.const_bytes.len() {
+        let idx = dp.bytes_pool.len()
+        let existing = match vm.const_bytes[idx] { .Bytes(bid) => vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new(), _ => Vec.new() }
+        dp.bytes_pool.push(existing)
+    }
+    let mut_eid: u32 = NO_ID
+    let mut_body: Block = empty_block()
+    if mut_mode == "eval" {
+        mut_eid = parse_eval_into(mut dp, mut_src, mut_fname)?
+    } else {
+        mut_body = parse_into(mut dp, mut_src, mut_fname)?
+    }
     let mut_cs = vm.const_strings.len()
     while mut_cs < dp.str_pool.len() {
         let cs = dp.str_pool.get_cloned(mut_cs) ?? ""
@@ -73,62 +94,78 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
     }
     let dp_idx = vm.dyn_progs.len().to_i64()
     vm.dyn_progs.push(dp.clone())
-    let mut_eid: u32 = NO_ID
-    if mut_mode == "eval" {
-        if body.len > 0 {
-            let sid0 = dp.blocks[body.start.to_u64()]
-            match dp.stmts[sid0.to_u64()].kind {
-                .Assign { value, .. } => { mut_eid = value }
-                _ => {}
-            }
-        }
-    }
+    // Build an isolated non-shim Module environment so internal `__pythonplon_*`
+    // builtins can NEVER be exposed via eval/exec (even if called from a shim).
     let nsyms = dp.symbols.len()
     let env = new_env(mut vm, NO_ENV, .Module)
     let call_env = vm.cur_env
     if call_env == NO_ENV { call_env = 0 }
-    for i in 0..nsyms {
-        let nm = dp.symbols[i].clone()
-        let mut_val: Option<Value> = .None
-        if mut_locals is .Some(lid) {
-            mut_val = dict_lookup_name(dp, mut vm, lid, nm.clone())?
-        }
-        if mut_val is .None {
-            if mut_globals is .Some(gid) {
-                mut_val = dict_lookup_name(dp, mut vm, gid, nm.clone())?
+    if mut_globals is .Some(gid) {
+        let gentries = vm.dicts[gid.to_u64()].clone()
+        for pair in gentries {
+            if pair.0 is .Str(ksid) {
+                let knm = str_content(vm, ksid)
+                let ksym = vm_intern(mut vm, knm)
+                env_define(mut vm, env, ksym, pair.1)
             }
         }
-        if mut_val is .None && mut_globals is .None && mut_locals is .None && call_env != NO_ENV {
-            let vsym = vm_intern(mut vm, nm.clone())
-            match env_get(vm, call_env, vsym) {
-                .Some(v) => { mut_val = .Some(v) }
-                .None => {}
+    }
+    if mut_locals is .Some(lid) {
+        let lentries = vm.dicts[lid.to_u64()].clone()
+        for pair in lentries {
+            if pair.0 is .Str(ksid) {
+                let knm = str_content(vm, ksid)
+                let ksym = vm_intern(mut vm, knm)
+                env_define(mut vm, env, ksym, pair.1)
             }
         }
-        if mut_val is .None {
-            let vsym2 = vm_intern(mut vm, nm.clone())
-            if builtin_lookup_allowed(vm, call_env, vsym2) is .Some(bv) { mut_val = .Some(bv) }
+    }
+    if mut_globals is .None && mut_locals is .None && call_env != NO_ENV {
+        // Populate visible bindings from caller's environment chain (excluding
+        // internal `__pythonplon_*` builtins).
+        for i in 0..nsyms {
+            let nm = dp.symbols[i]
+            if is_internal_builtin_name(nm) { continue }
+            let vsym = vm_intern(mut vm, nm)
+            if env_get_no_builtins(vm, call_env, vsym) is .Some(v) {
+                env_define(mut vm, env, i.to_u32(), v)
+            }
         }
-        if mut_val is .Some(v) { env_define(mut vm, env, i.to_u32(), v) }
     }
     let prev_dp = vm.cur_dyn_prog
+    let prev_ce = vm.cur_env
+    let prev_fn = vm.filename.clone()
     vm.cur_dyn_prog = dp_idx
+    vm.cur_env = env
+    vm.filename = mut_fname
     let mut_result: Value = .None
     if mut_mode == "eval" {
         if mut_eid != NO_ID {
             let r = eval_expr(dp, mut vm, env, mut_eid) catch { e => {
                 vm.cur_dyn_prog = prev_dp
+                vm.cur_env = prev_ce
+                vm.filename = prev_fn
                 fail e
             }}
             mut_result = r
         }
     } else {
-        let flow = exec_block(dp, mut vm, env, body) catch { e => {
+        let flow = exec_block(dp, mut vm, env, mut_body) catch { e => {
             vm.cur_dyn_prog = prev_dp
+            vm.cur_env = prev_ce
+            vm.filename = prev_fn
             fail e
         }}
-        let _ = flow
-        // Write back to globals/locals dictionaries when supplied.
+        vm.cur_dyn_prog = prev_dp
+        vm.cur_env = prev_ce
+        vm.filename = prev_fn
+        match flow {
+            .Return(_) => fail syntax("'return' outside function", 0)
+            .Break => fail syntax("'break' outside loop", 0)
+            .Continue => fail syntax("'continue' not properly in loop", 0)
+            .Normal => {}
+        }
+        // Write back defined variables to globals/locals dictionaries when supplied.
         let mut_target: Option<u32> = .None
         if mut_locals is .Some(lid) { mut_target = .Some(lid) }
         if mut_target is .None {
@@ -137,19 +174,49 @@ pub fn eval_or_exec(prog: Program, mut vm: Vm, move args: Vec<Value>, kwargs: Ve
         if mut_target is .Some(target) {
             let evars = vm.envs[env.to_u64()].vars.clone()
             for pair in evars {
+                if pair.1 is .Unbound { continue }
                 let nm = sym_name(vm, pair.0)
                 let k = new_str(mut vm, nm)
-                dict_set(dp, mut vm, target, k, pair.1)?
+                dict_set(prog, mut vm, target, k, pair.1)?
             }
         } else if call_env != NO_ENV && vm.envs[call_env.to_u64()].kind is .Module {
             let evars = vm.envs[env.to_u64()].vars.clone()
             for pair in evars {
+                if pair.1 is .Unbound { continue }
                 env_define(mut vm, call_env, pair.0, pair.1)
             }
         }
+        return mut_result
     }
     vm.cur_dyn_prog = prev_dp
+    vm.cur_env = prev_ce
+    vm.filename = prev_fn
     let _ = prog
     let _ = dp
     mut_result
+}
+
+priv fn env_get_no_builtins(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
+    if env_id == NO_ENV { return .None }
+    let mut_e = env_id
+    let guard: u64 = 0
+    while mut_e != NO_ENV && guard < 10000 {
+        let frame = vm.envs[mut_e.to_u64()]
+        if frame.globals_decl.len() > 0 && vec_has(frame.globals_decl, sym) {
+            let gid = module_env_root(vm, mut_e)
+            for pair in vm.envs[gid.to_u64()].vars {
+                if pair.0 == sym { return .Some(pair.1) }
+            }
+            return .None
+        }
+        if frame.nonlocals_decl.len() > 0 && vec_has(frame.nonlocals_decl, sym) {
+            return env_get_nonlocal(vm, frame.parent, sym)
+        }
+        for pair in frame.vars {
+            if pair.0 == sym { return .Some(pair.1) }
+        }
+        mut_e = frame.parent
+        guard += 1
+    }
+    .None
 }

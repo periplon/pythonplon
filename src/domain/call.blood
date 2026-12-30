@@ -327,14 +327,12 @@ fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Val
             }
         }
     }
-    vm.cur_env = env
-    vm.cur_func = fid
-    vm.cur_owner = vm.funcs[fid.to_u64()].owner_class
     if vm.funcs[fid.to_u64()].is_gen {
         let code_id = ensure_func_code(prog, mut vm, fid)?
         let gid = vm.gens.len().to_u32()
-        let owner = vm.cur_owner
+        let owner = vm.funcs[fid.to_u64()].owner_class
         let fname = name.clone()
+        let fdp = vm.funcs[fid.to_u64()].dyn_prog
         let gkind: GenKind = if vm.funcs[fid.to_u64()].async_kind == 1 { .Coroutine }
             else if vm.funcs[fid.to_u64()].async_kind == 2 { .AsyncGen }
             else { .Generator }
@@ -366,12 +364,14 @@ fn call_function_in_prog(prog: Program, mut vm: Vm, fid: u32, move args: Vec<Val
             async_value: .None,
             async_started: false,
             saved_envs: Vec.new(),
+            func_id: fid,
+            dyn_prog: fdp,
         })
-        vm.cur_env = prev_env
-        vm.cur_func = prev_func
-        vm.cur_owner = prev_owner
         return .Gen(gid)
     }
+    vm.cur_env = env
+    vm.cur_func = fid
+    vm.cur_owner = vm.funcs[fid.to_u64()].owner_class
     let result = run_function_body(prog, mut vm, env, body, expr_body) catch {
         e => {
             vm.cur_env = prev_env

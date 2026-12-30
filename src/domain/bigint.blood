@@ -46,6 +46,8 @@ pub fn big_from_i64(x: i64) -> BigInt {
 
 pub fn big_is_zero(a: BigInt) -> bool { a.limbs.len() == 0 }
 
+pub const MAX_BIG_BITS: u64 = 262_144
+
 /// Parses an integer literal in `base` (0 auto-detects 0x/0o/0b prefixes,
 /// otherwise decimal). Optional sign and underscores are allowed.
 pub fn big_from_string(raw: str, base: i64) -> BigInt {
@@ -56,9 +58,9 @@ pub fn big_from_string(raw: str, base: i64) -> BigInt {
     if mut_i + 1 < t.len() && t.byte(mut_i) == '0' {
         let c1 = t.byte(mut_i + 1)
         let lc: u8 = if c1 >= 'A' && c1 <= 'Z' { c1 + 32 } else { c1 }
-        if lc == 'x' { mut_b = 16; mut_i += 2 }
-        else if lc == 'o' { mut_b = 8; mut_i += 2 }
-        else if lc == 'b' { mut_b = 2; mut_i += 2 }
+        if lc == 'x' && (base == 0 || base == 16) { mut_b = 16; mut_i += 2 }
+        else if lc == 'o' && (base == 0 || base == 8) { mut_b = 8; mut_i += 2 }
+        else if lc == 'b' && (base == 0 || base == 2) { mut_b = 2; mut_i += 2 }
     }
     let acc = big_zero()
     let mut_a = acc
@@ -73,6 +75,85 @@ pub fn big_from_string(raw: str, base: i64) -> BigInt {
             mut_a = big_add_small(mut_a, d.to_u32())
         }
         mut_i += 1
+    }
+    big_norm(BigInt { neg: if big_is_zero(mut_a) { false } else { neg }, limbs: mut_a.limbs.clone() })
+}
+
+/// Strictly parses an integer literal in `base` (`0` or `2..=36`), rejecting
+/// invalid characters, malformed underscores, invalid prefixes, or huge digit counts.
+pub fn big_from_string_strict(raw: str, base: i64) -> BigInt fails { PyErr } {
+    if base != 0 && (base < 2 || base > 36) {
+        fail make_err(CLS_VALUE_ERROR, "int() base must be >= 2 and <= 36, or 0")
+    }
+    let t = raw.trim()
+    if t.len() == 0 {
+        fail make_err(CLS_VALUE_ERROR, "invalid literal for int() with base ${base}: '${raw}'")
+    }
+    if t.len() > 80_000 {
+        fail make_err(CLS_VALUE_ERROR, "Exceeds the limit for integer string conversion")
+    }
+    let neg = t.byte(0) == '-'
+    let mut_i: u64 = if t.byte(0) == '-' || t.byte(0) == '+' { 1 } else { 0 }
+    if mut_i >= t.len() {
+        fail make_err(CLS_VALUE_ERROR, "invalid literal for int() with base ${base}: '${raw}'")
+    }
+    let mut_b: u32 = if base == 0 { 10 } else { base.to_u32() }
+    let mut_had_prefix = false
+    if mut_i + 1 < t.len() && t.byte(mut_i) == '0' {
+        let c1 = t.byte(mut_i + 1)
+        let lc: u8 = if c1 >= 'A' && c1 <= 'Z' { c1 + 32 } else { c1 }
+        if lc == 'x' && (base == 0 || base == 16) { mut_b = 16; mut_i += 2; mut_had_prefix = true }
+        else if lc == 'o' && (base == 0 || base == 8) { mut_b = 8; mut_i += 2; mut_had_prefix = true }
+        else if lc == 'b' && (base == 0 || base == 2) { mut_b = 2; mut_i += 2; mut_had_prefix = true }
+    }
+    if mut_had_prefix && mut_i < t.len() && t.byte(mut_i) == '_' {
+        mut_i += 1
+    }
+    if mut_i >= t.len() {
+        fail make_err(CLS_VALUE_ERROR, "invalid literal for int() with base ${base}: '${raw}'")
+    }
+    if base == 0 && !mut_had_prefix && t.byte(mut_i) == '0' {
+        // Leading zeros in base 0 are only allowed if all digits are 0.
+        let mut_k = mut_i
+        while mut_k < t.len() {
+            let ck = t.byte(mut_k)
+            if ck != '0' && ck != '_' {
+                fail make_err(CLS_VALUE_ERROR, "invalid literal for int() with base 0: '${raw}'")
+            }
+            mut_k += 1
+        }
+    }
+    let mut_a = big_zero()
+    let mut_digits: u64 = 0
+    let mut_prev_us = false
+    if t.byte(mut_i) == '_' {
+        fail make_err(CLS_VALUE_ERROR, "invalid literal for int() with base ${base}: '${raw}'")
+    }
+    while mut_i < t.len() {
+        let c = t.byte(mut_i)
+        if c == '_' {
+            if mut_prev_us {
+                fail make_err(CLS_VALUE_ERROR, "invalid literal for int() with base ${base}: '${raw}'")
+            }
+            mut_prev_us = true
+            mut_i += 1
+            continue
+        }
+        mut_prev_us = false
+        let lc: u8 = if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+        let d: i64 = if lc >= '0' && lc <= '9' { (lc - '0').to_i64() }
+            else if lc >= 'a' && lc <= 'z' { (lc - 'a' + 10).to_i64() }
+            else { -1 }
+        if d < 0 || d >= mut_b.to_i64() {
+            fail make_err(CLS_VALUE_ERROR, "invalid literal for int() with base ${base}: '${raw}'")
+        }
+        mut_a = big_mul_small(mut_a, mut_b)
+        mut_a = big_add_small(mut_a, d.to_u32())
+        mut_digits += 1
+        mut_i += 1
+    }
+    if mut_digits == 0 || mut_prev_us {
+        fail make_err(CLS_VALUE_ERROR, "invalid literal for int() with base ${base}: '${raw}'")
     }
     big_norm(BigInt { neg: if big_is_zero(mut_a) { false } else { neg }, limbs: mut_a.limbs.clone() })
 }
@@ -129,7 +210,10 @@ fn big_get_bit(a: BigInt, i: u64) -> bool {
 fn big_set_bit(a: BigInt, i: u64) -> BigInt {
     let ls: Vec<u32> = a.limbs.clone()
     let li = i / 32
-    while ls.len() <= li { ls.push(0) }
+    if li >= ls.len() {
+        ls.reserve(li + 1 - ls.len())
+        while ls.len() <= li { ls.push(0) }
+    }
     ls[li] = ls[li] | (1u32 << (i % 32).to_u32())
     BigInt { neg: a.neg, limbs: ls }
 }

@@ -4,17 +4,30 @@ namespace pythonplon.domain
 // ---- dictionary and set storage (insertion-ordered) ----------------------
 
 pub fn ensure_hashable(vm: Vm, v: Value) -> () fails { PyErr } {
+    ensure_hashable_depth(vm, v, 0)?
+}
+
+priv fn ensure_hashable_depth(vm: Vm, v: Value, depth: u32) -> () fails { PyErr } {
+    if depth > 200 {
+        fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded")
+    }
     if bytearray_id(vm, v) is .Some(_) { fail make_err(CLS_TYPE_ERROR, "unhashable type: 'bytearray'") }
     match v {
         .List(_) | .Dict(_) | .Set(_) => fail make_err(CLS_TYPE_ERROR, "unhashable type: '${type_name(vm, v)}'"),
         .Tuple(id) => {
             let items = vm.tuples.get_cloned(id.to_u64()) ?? Vec.new()
-            for x in items { ensure_hashable(vm, x)? }
+            for x in items { ensure_hashable_depth(vm, x, depth + 1)? }
         }
         .Instance(id) => {
             let cls = inst_class(vm, id.to_u64())
-            if lookup_class_attr(vm, cls, "__hash__") is .None && lookup_class_attr(vm, cls, "__eq__") is .Some(_) {
-                fail make_err(CLS_TYPE_ERROR, "unhashable type: '${class_name(vm, cls)}'")
+            match lookup_class_attr(vm, cls, "__hash__") {
+                .Some(.None) => fail make_err(CLS_TYPE_ERROR, "unhashable type: '${class_name(vm, cls)}'"),
+                .None => {
+                    if lookup_class_attr(vm, cls, "__eq__") is .Some(_) {
+                        fail make_err(CLS_TYPE_ERROR, "unhashable type: '${class_name(vm, cls)}'")
+                    }
+                }
+                .Some(_) => {}
             }
         }
         _ => {}
@@ -28,13 +41,18 @@ fn dict_table_get_int(prog: Program, mut vm: Vm, did: u32, key: Value, n: i64, h
     let mut_slot = (h ^ (h >> 32)) & mask
     let mut_probe: u64 = 0
     while mut_probe < nslots {
+        if vm.dict_index[did.to_u64()].len() != nslots { return .None }
         let idx = vm.dict_index[did.to_u64()][mut_slot]
         if idx == std.u32.MAX { return .None }
+        if idx.to_u64() >= vm.dicts[did.to_u64()].len() { return .None }
         let k = vm.dicts[did.to_u64()][idx.to_u64()].0
         if k is .Int(m) {
             if m == n { return .Some(idx.to_u64()) }
         } else if values_identical(k, key) || py_eq(prog, mut vm, k, key)? {
-            return .Some(idx.to_u64())
+            if idx.to_u64() < vm.dicts[did.to_u64()].len() {
+                return .Some(idx.to_u64())
+            }
+            return .None
         }
         mut_slot = (mut_slot + 1) & mask
         mut_probe += 1
@@ -49,11 +67,16 @@ fn dict_table_get(prog: Program, mut vm: Vm, did: u32, key: Value, h: u64) -> Op
     let mut_slot = (h ^ (h >> 32)) & mask
     let mut_probe: u64 = 0
     while mut_probe < nslots {
+        if vm.dict_index[did.to_u64()].len() != nslots { return .None }
         let idx = vm.dict_index[did.to_u64()][mut_slot]
         if idx == std.u32.MAX { return .None }
+        if idx.to_u64() >= vm.dicts[did.to_u64()].len() { return .None }
         let k = vm.dicts[did.to_u64()][idx.to_u64()].0
         if values_identical(k, key) || py_eq(prog, mut vm, k, key)? {
-            return .Some(idx.to_u64())
+            if idx.to_u64() < vm.dicts[did.to_u64()].len() {
+                return .Some(idx.to_u64())
+            }
+            return .None
         }
         mut_slot = (mut_slot + 1) & mask
         mut_probe += 1
@@ -146,9 +169,11 @@ pub fn dict_set(prog: Program, mut vm: Vm, did: u32, key: Value, val: Value) -> 
         dict_table_get(prog, mut vm, did, key, h)?
     }
     if found is .Some(i) {
-        let old_key = vm.dicts[did.to_u64()][i].0
-        vm.dicts[did.to_u64()][i] = (old_key, val)
-        return
+        if i < vm.dicts[did.to_u64()].len() {
+            let old_key = vm.dicts[did.to_u64()][i].0
+            vm.dicts[did.to_u64()][i] = (old_key, val)
+            return
+        }
     }
     vm.dicts[did.to_u64()].push((key, val))
     vm.dict_hashes[did.to_u64()].push(h)
@@ -183,10 +208,15 @@ pub fn dict_delete(prog: Program, mut vm: Vm, did: u32, key: Value) -> bool need
 
 pub fn set_index(prog: Program, mut vm: Vm, sid: u32, item: Value) -> Option<u64> needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     ensure_hashable(vm, item)?
-    let n = vm.sets[sid.to_u64()].len()
-    for i in 0..n {
-        let x = vm.sets[sid.to_u64()][i]
-        if values_identical(x, item) || py_eq(prog, mut vm, x, item)? { return .Some(i) }
+    let mut_i: u64 = 0
+    while mut_i < vm.sets[sid.to_u64()].len() {
+        if (mut_i & 63) == 63 { vm_tick(mut vm)? }
+        let x = vm.sets[sid.to_u64()][mut_i]
+        if values_identical(x, item) || py_eq(prog, mut vm, x, item)? {
+            if mut_i < vm.sets[sid.to_u64()].len() { return .Some(mut_i) }
+            return .None
+        }
+        mut_i += 1
     }
     .None
 }
@@ -202,14 +232,18 @@ pub fn set_add(prog: Program, mut vm: Vm, sid: u32, item: Value) -> bool needs {
 
 // ---- class attribute lookup ----------------------------------------------
 
-/// Best-effort C3 linearization (stops early if no consistent head exists).
+/// Best-effort C3 linearization (stops early if no consistent head exists or depth exceeded).
 pub fn mro_best(vm: Vm, cls: u32) -> Vec<u32> {
+    mro_best_depth(vm, cls, 0)
+}
+
+priv fn mro_best_depth(vm: Vm, cls: u32, depth: u32) -> Vec<u32> {
     let result: Vec<u32> = [cls]
-    if cls.to_u64() >= vm.classes.len() { return result }
+    if depth > 128 || cls.to_u64() >= vm.classes.len() { return result }
     let bases = vm.classes[cls.to_u64()].bases.clone()
     if bases.len() == 0 { return result }
     let seqs: Vec<Vec<u32>> = Vec.new()
-    for b in bases { seqs.push(mro_best(vm, b)) }
+    for b in bases { seqs.push(mro_best_depth(vm, b, depth + 1)) }
     seqs.push(bases.clone())
     let cur_seqs = seqs
     let going = true
@@ -315,6 +349,7 @@ pub fn lookup_class_attr_sym(vm: Vm, cls: u32, sym: u32) -> Option<Value> {
         if nb == 0 { return .None }
         if nb > 1 { return lookup_class_attr_sym_mro(vm, cls, sym) }
         mut_c = vm.classes[mut_c.to_u64()].bases[0]
+        guard += 1
     }
     .None
 }
@@ -395,7 +430,8 @@ fn unbound_builtin_method(cid: u32, name: str) -> Option<BuiltinId> {
         return .None
     }
     if cid == CLS_STR { return str_method_id(name) }
-    if cid == CLS_BYTES || cid == CLS_BYTEARRAY { return bytes_method_id(name) }
+    if cid == CLS_BYTES { return bytes_method_id(name) }
+    if cid == CLS_BYTEARRAY { return bytearray_method_id(name) }
     if cid == CLS_RANGE { return range_method_id(name) }
     if cid == CLS_LIST { return list_method_id(name) }
     if cid == CLS_TUPLE { return tuple_method_id(name) }
@@ -426,7 +462,7 @@ pub fn func_dict_fid(vm: Vm, obj: Value) -> Option<u32> {
             let attrs = inst_attr_all(vm, iid)
             for pair in attrs {
                 if sym_name(vm, pair.0) == "__func_id" {
-                    if pair.1 is .Int(n) { return .Some(n.to_u32()) }
+                    if pair.1 is .Int(n) && n >= 0 && n.to_u64() < vm.funcs.len() { return .Some(n.to_u32()) }
                 }
             }
         }
@@ -434,7 +470,7 @@ pub fn func_dict_fid(vm: Vm, obj: Value) -> Option<u32> {
     .None
 }
 
-fn func_dict_attr(prog: Program, mut vm: Vm, obj: Value, fid: u32, name: str) -> Option<Value> fails { PyErr } {
+fn func_dict_attr(prog: Program, mut vm: Vm, obj: Value, fid: u32, name: str) -> Option<Value> {
     let _ = prog
     let _ = fid
     if name == "update" { return .Some(new_bound(mut vm, .Builtin(.FuncDictUpdate), obj)) }
@@ -575,7 +611,7 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
                 fail make_err(CLS_ATTRIBUTE_ERROR, "'async_generator_asend' object has no attribute '${name}'")
             }
             if func_dict_fid(vm, obj) is .Some(fid0) {
-                match func_dict_attr(prog, mut vm, obj, fid0, name)? {
+                match func_dict_attr(prog, mut vm, obj, fid0, name) {
                     .Some(v) => return v,
                     .None => {}
                 }
@@ -720,7 +756,7 @@ pub fn get_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> Value n
                 fail make_err(CLS_ATTRIBUTE_ERROR, "'frozenset' object has no attribute '${name}'")
             }
             if cls == CLS_BYTEARRAY {
-                if bytes_method_id(name) is .Some(b) {
+                if bytearray_method_id(name) is .Some(b) {
                     return new_bound(mut vm, .Builtin(b), obj)
                 }
                 fail make_err(CLS_ATTRIBUTE_ERROR, "'bytearray' object has no attribute '${name}'")
@@ -1210,10 +1246,29 @@ for pair in _iattrs_1 {
     }
 }
 
+priv fn is_protected_builtin_instance_cls(cls: u32) -> bool {
+    cls == CLS_FROZENSET || cls == CLS_BYTEARRAY || cls == CLS_MEMORYVIEW
+        || cls == CLS_DICT || cls == CLS_DICT_KEYS || cls == CLS_DICT_VALUES || cls == CLS_DICT_ITEMS
+        || cls == CLS_CLASSMETHOD || cls == CLS_STATICMETHOD || cls == CLS_PROPERTY
+        || cls == CLS_SUPPRESS || cls == CLS_CM_WRAPPER || cls == CLS_CM_INSTANCE
+        || cls == CLS_STDOUT || cls == CLS_STDERR || cls == CLS_STDIN
+        || cls == CLS_TRACEBACK || cls == CLS_FRAME || cls == CLS_GENERIC_ALIAS
+        || cls == CLS_ASYNC_OP || cls == CLS_CODE || cls == CLS_DESCRIPTOR
+}
+
+priv fn is_internal_hidden_attr(vm: Vm, name_sym: u32) -> bool {
+    sym_is(vm, name_sym, "_set") || sym_is(vm, name_sym, "_bytes") || sym_is(vm, name_sym, "_dict")
+        || sym_is(vm, name_sym, "_base") || sym_is(vm, name_sym, "__func_id") || sym_is(vm, name_sym, "__gen")
+}
+
 pub fn set_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32, val: Value) -> () needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     match obj {
         .Instance(id) => {
             let cls = inst_class(vm, id.to_u64())
+            if is_protected_builtin_instance_cls(cls) || is_internal_hidden_attr(vm, name_sym) {
+                let nm = sym_name(vm, name_sym)
+                fail make_err(CLS_ATTRIBUTE_ERROR, "'${class_name(vm, cls)}' object attribute '${nm}' is read-only")
+            }
             if !vm.classes[cls.to_u64()].setattr_checked {
                 let mut_has_sa = false
                 if sym_lookup(vm, "__setattr__") is .Some(sa_sym) {
@@ -1323,6 +1378,9 @@ pub fn del_attr(prog: Program, mut vm: Vm, obj: Value, name_sym: u32) -> () need
     match obj {
         .Instance(id) => {
             let icls = inst_class(vm, id.to_u64())
+            if is_protected_builtin_instance_cls(icls) || is_internal_hidden_attr(vm, name_sym) {
+                fail make_err(CLS_ATTRIBUTE_ERROR, "'${class_name(vm, icls)}' object attribute '${name}' is read-only")
+            }
             if lookup_attr_fast_sym(vm, icls, name_sym) is .Some(cv) {
                 if cv is .Instance(pid) {
                     let pcls = inst_class(vm, pid.to_u64())
@@ -1480,17 +1538,26 @@ pub fn subscript_get(prog: Program, mut vm: Vm, obj: Value, key: Value) -> Value
             let n = range_len(r)
             if key is .Slice(sid) {
                 let (start, stop, step, count) = slice_bounds(vm, sid, n)?
-                let new_step = r.step * step
-                let new_start = r.start + start * r.step
-                return new_range(mut vm, new_start, new_start + count.to_i64() * new_step, new_step)
+                let _ = stop
+                let new_step = mul_checked(r.step, step) ?? fail make_err(CLS_OVERFLOW_ERROR, "range step out of range")
+                let start_off = mul_checked(start, r.step) ?? fail make_err(CLS_OVERFLOW_ERROR, "range start out of range")
+                let new_start = add_checked(r.start, start_off) ?? fail make_err(CLS_OVERFLOW_ERROR, "range start out of range")
+                let span = mul_checked(count.to_i64(), new_step) ?? fail make_err(CLS_OVERFLOW_ERROR, "range stop out of range")
+                let new_stop = add_checked(new_start, span) ?? fail make_err(CLS_OVERFLOW_ERROR, "range stop out of range")
+                return new_range(mut vm, new_start, new_stop, new_step)
             }
             let idx = py_index(vm, key)?
-            let n2 = n.to_i64()
-            let adj = if idx < 0 { idx + n2 } else { idx }
-            if adj < 0 || adj >= n2 {
-                fail make_err(CLS_INDEX_ERROR, "range object index out of range")
+            let adj_u: u64 = if idx < 0 {
+                let neg_u = (0i64.wrapping_sub(idx)).to_u64()
+                if neg_u > n { fail make_err(CLS_INDEX_ERROR, "range object index out of range") }
+                n - neg_u
+            } else {
+                let pos_u = idx.to_u64()
+                if pos_u >= n { fail make_err(CLS_INDEX_ERROR, "range object index out of range") }
+                pos_u
             }
-            .Int(r.start + adj * r.step)
+            let val_u = r.start.to_u64().wrapping_add(adj_u.wrapping_mul(r.step.to_u64()))
+            .Int(val_u.to_i64())
         }
         .Class(cid) => {
             let meta0 = vm.classes[cid.to_u64()].metaclass
@@ -1501,7 +1568,7 @@ pub fn subscript_get(prog: Program, mut vm: Vm, obj: Value, key: Value) -> Value
                 }
             }
             if cid == CLS_LIST || cid == CLS_DICT || cid == CLS_TUPLE || cid == CLS_SET || cid == CLS_FROZENSET || cid == CLS_TYPE {
-                return new_generic_alias(prog, mut vm, .Class(cid), key)?
+                return new_generic_alias(prog, mut vm, .Class(cid), key)
             }
             let cg_sym = vm_intern(mut vm, "__class_getitem__")
             let cg: Option<Value> = try {
@@ -1714,19 +1781,24 @@ pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Val
     }
     match obj {
         .List(lid) => {
-            let n = vm.lists[lid.to_u64()].len()
             if key is .Slice(sl) {
-                let (start, stop, step, count) = slice_bounds(vm, sl, n)?
                 let repl = collect_iter(prog, mut vm, val)?
+                let n = vm.lists[lid.to_u64()].len()
+                let (start, stop, step, count) = slice_bounds(vm, sl, n)?
                 let items = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
                 if step == 1 {
                     if start < 0 { return () }
                     let s = start.to_u64()
                     let e = stop.to_u64()
+                    let s_clamped = if s > items.len() { items.len() } else { s }
+                    let e_clamped = if e > items.len() { items.len() } else { e }
+                    if s_clamped + repl.len() + (items.len() - e_clamped) > 20_000_000 {
+                        fail make_err(CLS_MEMORY_ERROR, "list size exceeds limit")
+                    }
                     let out: Vec<Value> = Vec.new()
-                    for i in 0..s { out.push(items[i]) }
+                    for i in 0..s_clamped { out.push(items[i]) }
                     for x in repl { out.push(x) }
-                    for i in e..n { out.push(items[i]) }
+                    for i in e_clamped..items.len() { out.push(items[i]) }
                     vm.lists[lid.to_u64()] = out
                 } else {
                     if repl.len() != count {
@@ -1734,13 +1806,14 @@ pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Val
                     }
                     for i in 0..count {
                         let idx = start + (i.to_i64() * step)
-                        if idx >= 0 && idx.to_u64() < n {
+                        if idx >= 0 && idx.to_u64() < vm.lists[lid.to_u64()].len() {
                             vm.lists[lid.to_u64()][idx.to_u64()] = repl[i]
                         }
                     }
                 }
                 return
             }
+            let n = vm.lists[lid.to_u64()].len()
             let i = int_index_of(vm, key, "list")?
             let adj = adjust_index(i, n)
             if adj < 0 || adj >= n.to_i64() {
@@ -1751,10 +1824,7 @@ pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Val
         .Dict(did) => dict_set(prog, mut vm, did, key, val)?,
         .Instance(_) => {
             if bytearray_id(vm, obj) is .Some(bid) {
-                let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
-                let n = bs.len()
                 if key is .Slice(sl) {
-                    let (start, stop, step, count) = slice_bounds(vm, sl, n)?
                     let repl: Vec<u8> = Vec.new()
                     if byteslike_id(vm, val) is .Some(vid) {
                         let raw = vm.bytes_objs.get_cloned(vid.to_u64()) ?? Vec.new()
@@ -1767,10 +1837,16 @@ pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Val
                             repl.push_byte(x.to_u8())
                         }
                     }
+                    let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+                    let n = bs.len()
+                    let (start, stop, step, count) = slice_bounds(vm, sl, n)?
                     if step == 1 {
                         if start < 0 { return () }
-                        let s0 = start.to_u64()
-                        let e0 = stop.to_u64()
+                        let s0 = if start.to_u64() > n { n } else { start.to_u64() }
+                        let e0 = if stop.to_u64() > n { n } else { stop.to_u64() }
+                        if s0 + repl.len() + (n - e0) > 20_000_000 {
+                            fail make_err(CLS_MEMORY_ERROR, "bytearray size exceeds limit")
+                        }
                         let out: Vec<u8> = Vec.new()
                         for i in 0..s0 { out.push_byte(bs[i]) }
                         for c in repl { out.push_byte(c) }
@@ -1782,13 +1858,15 @@ pub fn subscript_set(prog: Program, mut vm: Vm, obj: Value, key: Value, val: Val
                         }
                         for i in 0..count {
                             let idx = start + (i.to_i64() * step)
-                            if idx >= 0 && idx.to_u64() < n {
+                            if idx >= 0 && idx.to_u64() < vm.bytes_objs[bid.to_u64()].len() {
                                 vm.bytes_objs[bid.to_u64()][idx.to_u64()] = repl[i]
                             }
                         }
                     }
                     return
                 }
+                let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+                let n = bs.len()
                 let i = py_index(vm, key)?
                 let adj = adjust_index(i, n)
                 if adj < 0 || adj >= n.to_i64() { fail make_err(CLS_INDEX_ERROR, "bytearray index out of range") }
@@ -1909,7 +1987,7 @@ fn re_fast_kind_match(kind: u8, b: u8) -> bool {
     return !((b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95)
 }
 
-pub fn builtin_re_fast(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+pub fn builtin_re_fast(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 5 { fail make_err(CLS_TYPE_ERROR, "re_fast expected 5 arguments") }
@@ -1921,7 +1999,11 @@ pub fn re_fast_values(mut vm: Vm, a0: Value, a1: Value, a2: Value, a3: Value, a4
     let tsid = match a1 { .Str(x) => x, _ => fail make_err(CLS_TYPE_ERROR, "re_fast text must be str") }
     let pos_in = match a2 { .Int(x) => x, _ => fail make_err(CLS_TYPE_ERROR, "re_fast pos must be int") }
     let end_in = match a3 { .Int(x) => x, _ => fail make_err(CLS_TYPE_ERROR, "re_fast endpos must be int") }
-    let ngroups = match a4 { .Int(x) => x.to_u64(), _ => fail make_err(CLS_TYPE_ERROR, "re_fast groups must be int") }
+    let ngroups_i = match a4 { .Int(x) => x, _ => fail make_err(CLS_TYPE_ERROR, "re_fast groups must be int") }
+    if ngroups_i < 0 || ngroups_i > 1024 {
+        fail make_err(CLS_VALUE_ERROR, "re_fast groups out of range")
+    }
+    let ngroups = ngroups_i.to_u64()
     let tlen = vm.strings[tsid.to_u64()].len().to_i64()
     let mut_pos = pos_in
     let mut_end = end_in
@@ -2024,29 +2106,35 @@ pub fn re_fast_values(mut vm: Vm, a0: Value, a1: Value, a2: Value, a3: Value, a4
             if mut_pi < plen && prog_s.byte(mut_pi) == 7 { mut_pi += 1 }
             if mut_idx < ngroups { cap_e[mut_idx] = mut_pos }
         } else if code == 9 {
-            let kind = prog_s.byte(mut_pi)
-            mut_pi += 1
-            if mut_pos >= mut_end {
-                mut_failed = true
-            } else {
-                let b = vm.strings[tsid.to_u64()].byte(mut_pos.to_u64())
-                if !re_fast_kind_match(kind, b) { mut_failed = true } else { mut_pos += 1 }
+            if mut_pi >= plen { mut_failed = true } else {
+                let kind = prog_s.byte(mut_pi)
+                mut_pi += 1
+                if mut_pos >= mut_end {
+                    mut_failed = true
+                } else {
+                    let b = vm.strings[tsid.to_u64()].byte(mut_pos.to_u64())
+                    if !re_fast_kind_match(kind, b) { mut_failed = true } else { mut_pos += 1 }
+                }
             }
         } else if code == 10 {
-            let kind = prog_s.byte(mut_pi)
-            let mn = prog_s.byte(mut_pi + 1)
-            mut_pi += 2
-            let p0 = mut_pos
-            while mut_pos < mut_end && re_fast_kind_match(kind, vm.strings[tsid.to_u64()].byte(mut_pos.to_u64())) {
-                mut_pos += 1
+            if mut_pi + 1 >= plen { mut_failed = true } else {
+                let kind = prog_s.byte(mut_pi)
+                let mn = prog_s.byte(mut_pi + 1)
+                mut_pi += 2
+                let p0 = mut_pos
+                while mut_pos < mut_end && re_fast_kind_match(kind, vm.strings[tsid.to_u64()].byte(mut_pos.to_u64())) {
+                    mut_pos += 1
+                }
+                if mn == 49 && mut_pos == p0 { mut_failed = true }
             }
-            if mn == 49 && mut_pos == p0 { mut_failed = true }
         } else if code == 11 {
             if mut_pos != 0 { mut_failed = true }
         } else if code == 12 {
             if !(mut_pos == mut_end || (mut_pos + 1 == mut_end && mut_pos < mut_end && vm.strings[tsid.to_u64()].byte(mut_pos.to_u64()) == 10)) {
                 mut_failed = true
             }
+        } else if code == 13 {
+            if mut_pos != mut_end { mut_failed = true }
         } else {
             mut_failed = true
         }
@@ -2081,6 +2169,11 @@ pub fn re_groups_values(mut vm: Vm, spans: Value, text: Value) -> Value fails { 
         let sp = vm.lists[lid.to_u64()][mut_i]
         if sp is .Tuple(pid) {
             let tid = pid.to_u64()
+            if tid >= vm.tuples.len() || vm.tuples[tid].len() < 2 {
+                out.push(.None)
+                mut_i += 1
+                continue
+            }
             let sb = vm.tuples[tid][0]
             let eb = vm.tuples[tid][1]
             let mut_ok = true
@@ -2116,7 +2209,7 @@ pub fn re_groups_values(mut vm: Vm, spans: Value, text: Value) -> Value fails { 
     new_tuple(mut vm, move out)
 }
 
-pub fn builtin_re_groups(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+pub fn builtin_re_groups(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 2 { fail make_err(CLS_TYPE_ERROR, "re_groups expected 2 arguments") }
@@ -2134,26 +2227,36 @@ pub fn csv_row_value(mut vm: Vm, row: Value, lt: Value) -> Option<Value> {
         let item = vm.lists[lid.to_u64()][mut_i]
         if item is .None {
         } else if item is .Str(sid) {
-            let slen = vm.strings[sid.to_u64()].len()
+            let s = vm.strings[sid.to_u64()]
+            let slen = s.len()
             let mut_needq = false
             let mut_j: u64 = 0
             while mut_j < slen {
-                let c = vm.strings[sid.to_u64()].byte(mut_j)
-                if c == 44 || c == 34 || c == 10 || c == 13 { mut_needq = true } else { mut_j += 1; continue }
-                if mut_needq { mut_j = slen } else { mut_j += 1 }
+                let c = s.byte(mut_j)
+                if c == 44 || c == 34 || c == 10 || c == 13 { mut_needq = true; mut_j = slen } else { mut_j += 1 }
             }
             if mut_needq {
                 mut_out.push_scalar(34)
+                let mut_seg: u64 = 0
                 let mut_k: u64 = 0
                 while mut_k < slen {
-                    let c = vm.strings[sid.to_u64()].byte(mut_k)
-                    if c == 34 { mut_out.push_scalar(34) }
-                    mut_out.push_scalar(c.to_u32())
+                    if s.byte(mut_k) == 34 {
+                        if mut_k > mut_seg {
+                            let piece: view str = s[mut_seg..mut_k]
+                            mut_out.push(piece)
+                        }
+                        mut_out.push("\"\"")
+                        mut_seg = mut_k + 1
+                    }
                     mut_k += 1
+                }
+                if slen > mut_seg {
+                    let tail: view str = s[mut_seg..slen]
+                    mut_out.push(tail)
                 }
                 mut_out.push_scalar(34)
             } else {
-                mut_out.push(vm.strings[sid.to_u64()])
+                mut_out.push(s)
             }
         } else if item is .Int(v) {
             std.text.push_i64(mut mut_out, v)
@@ -2170,7 +2273,7 @@ pub fn csv_row_value(mut vm: Vm, row: Value, lt: Value) -> Option<Value> {
     .Some(new_str_owned(mut vm, mut_out))
 }
 
-pub fn builtin_csv_row(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+pub fn builtin_csv_row(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 2 { fail make_err(CLS_TYPE_ERROR, "csv_row expected 2 arguments") }
@@ -2243,7 +2346,7 @@ pub fn csv_parse_unquoted(mut vm: Vm, text: Value, delim: Value, skipspace: bool
     .Some(new_list(mut vm, move rows))
 }
 
-pub fn builtin_csv_parse(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+pub fn builtin_csv_parse(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 3 { fail make_err(CLS_TYPE_ERROR, "csv_parse expected 3 arguments") }
@@ -2275,16 +2378,19 @@ pub fn csv_write_value(mut vm: Vm, file: Value, row: Value, lt: Value) -> Option
     let pos = match inst_attr_find(vm, iid, pos_sym) { .Some(.Int(x)) => x, _ => return .None }
     let buflen = match inst_attr_find(vm, iid, buf_sym) { .Some(.Str(bs)) => vm.strings[bs.to_u64()].len().to_i64(), _ => return .None }
     let clen = match inst_attr_find(vm, iid, clen_sym) { .Some(.Int(x)) => x, _ => return .None }
-    if pos != buflen + clen { return .None }
+    let total_cur = add_checked(buflen, clen) ?? return .None
+    if pos != total_cur { return .None }
     let cid = match inst_attr_find(vm, iid, chunks_sym) { .Some(.List(x)) => x, _ => return .None }
     let n = vm.strings[line_sid.to_u64()].len().to_i64()
+    let new_pos = add_checked(pos, n) ?? return .None
+    let new_clen = add_checked(clen, n) ?? return .None
     vm.lists[cid.to_u64()].push(linev)
-    inst_attr_set(mut vm, iid, pos_sym, .Int(pos + n))
-    inst_attr_set(mut vm, iid, clen_sym, .Int(clen + n))
+    inst_attr_set(mut vm, iid, pos_sym, .Int(new_pos))
+    inst_attr_set(mut vm, iid, clen_sym, .Int(new_clen))
     .Some(.Int(n))
 }
 
-pub fn builtin_csv_write(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+pub fn builtin_csv_write(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let _ = prog
     let _ = kwargs
     if args.len() != 3 { fail make_err(CLS_TYPE_ERROR, "csv_write expected 3 arguments") }

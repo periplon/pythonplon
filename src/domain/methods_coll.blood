@@ -326,18 +326,21 @@ pub fn coll_method(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Value
 fn list_method(prog: Program, mut vm: Vm, b: BuiltinId, lid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     if b is .ListAppend {
         need_count("append", args, 2, 2)?
+        if vm.lists[lid.to_u64()].len() >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "list size exceeds limit") }
         vm.lists[lid.to_u64()].push(args[1])
         return .None
     }
     if b is .ListExtend {
         need_count("extend", args, 2, 2)?
         let extra = collect_iter(prog, mut vm, args[1])?
+        if vm.lists[lid.to_u64()].len() + extra.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "list size exceeds limit") }
         for x in extra { vm.lists[lid.to_u64()].push(x) }
         return .None
     }
     if b is .ListInsert {
         need_count("insert", args, 3, 3)?
         let n = vm.lists[lid.to_u64()].len()
+        if n >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "list size exceeds limit") }
         let mut_i = py_index(vm, args[1])?
         let len = n.to_i64()
         if mut_i < 0 { mut_i += len; if mut_i < 0 { mut_i = 0 } }
@@ -423,10 +426,11 @@ fn list_method(prog: Program, mut vm: Vm, b: BuiltinId, lid: u32, args: Vec<Valu
 
 fn list_index_impl(prog: Program, mut vm: Vm, args: Vec<Value>, is_list: bool) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     need_count("index", args, 2, 4)?
+    let recv = inst_base_value(vm, args[0]) ?? args[0]
     let items = if is_list {
-        match args[0] { .List(lid) => vm.lists.get_cloned(lid.to_u64()) ?? Vec.new(), _ => Vec.new() }
+        match recv { .List(lid) => vm.lists.get_cloned(lid.to_u64()) ?? Vec.new(), _ => Vec.new() }
     } else {
-        match args[0] { .Tuple(tid) => vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new(), _ => Vec.new() }
+        match recv { .Tuple(tid) => vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new(), _ => Vec.new() }
     }
     let n = items.len().to_i64()
     let mut_start: i64 = if args.len() > 2 { py_index(vm, args[2])? } else { 0 }
@@ -564,8 +568,13 @@ fn dict_method(prog: Program, mut vm: Vm, b: BuiltinId, did: u32, args: Vec<Valu
 fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = kwargs
     let recv0 = args[0]
-    let is_frozen = recv0 is .Instance(_)
+    let is_frozen = frozenset_id(vm, recv0) is .Some(_)
     let sid = if is_frozen { frozenset_id(vm, recv0) ?? recv_sid } else { recv_sid }
+    let is_mutating = b is .SetAdd || b is .SetRemove || b is .SetDiscard || b is .SetPop || b is .SetClear
+        || b is .SetUpdate || b is .SetIntersectionUpdate || b is .SetDifferenceUpdate || b is .SetSymmetricDifferenceUpdate
+    if is_frozen && is_mutating {
+        fail make_err(CLS_TYPE_ERROR, "'frozenset' object does not support mutating set methods")
+    }
     if b is .SetAdd {
         need_count("add", args, 2, 2)?
         let _ = set_add(prog, mut vm, sid, args[1])?
@@ -631,33 +640,47 @@ fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<
             if b is .SetUnion || b is .SetUpdate {
                 let items = collect_iter(prog, mut vm, other)?
                 for x in items { let _ = set_add(prog, mut vm, wid, x)? }
-            } else if b is .SetIntersection || b is .SetIntersectionUpdate {
-                let cur = vm.sets.get_cloned(wid.to_u64()) ?? Vec.new()
-                let out: Vec<Value> = Vec.new()
-                for x in cur {
-                    if set_membership(prog, mut vm, other, x)? { out.push(x) }
-                }
-                set_contents_to(mut vm, wid, move out)
-            } else if b is .SetDifference || b is .SetDifferenceUpdate {
-                let cur = vm.sets.get_cloned(wid.to_u64()) ?? Vec.new()
-                let out: Vec<Value> = Vec.new()
-                for x in cur {
-                    if !(set_membership(prog, mut vm, other, x)?) { out.push(x) }
-                }
-                set_contents_to(mut vm, wid, move out)
             } else {
-                let other_items = collect_iter(prog, mut vm, other)?
-                for x in other_items {
-                    match set_index(prog, mut vm, wid, x)? {
-                        .Some(i) => {
-                            let cur = vm.sets.get_cloned(wid.to_u64()) ?? Vec.new()
-                            let out: Vec<Value> = Vec.new()
-                            for j in 0..cur.len() {
-                                if j != i { out.push(cur[j]) }
+                // Materialize non-set iterables once into a temporary set so
+                // single-pass iterators aren't exhausted and duplicates don't double-toggle.
+                let other_set: Value = if other is .Set(_) || frozenset_id(vm, other) is .Some(_) {
+                    other
+                } else {
+                    let tmp = new_set_empty(mut vm)
+                    let tid = match tmp { .Set(t) => t, _ => 0 }
+                    let items = collect_iter(prog, mut vm, other)?
+                    for x in items { let _ = set_add(prog, mut vm, tid, x)? }
+                    tmp
+                }
+                if b is .SetIntersection || b is .SetIntersectionUpdate {
+                    let cur = vm.sets.get_cloned(wid.to_u64()) ?? Vec.new()
+                    let out: Vec<Value> = Vec.new()
+                    for x in cur {
+                        if set_membership(prog, mut vm, other_set, x)? { out.push(x) }
+                    }
+                    set_contents_to(mut vm, wid, move out)
+                } else if b is .SetDifference || b is .SetDifferenceUpdate {
+                    let cur = vm.sets.get_cloned(wid.to_u64()) ?? Vec.new()
+                    let out: Vec<Value> = Vec.new()
+                    for x in cur {
+                        if !(set_membership(prog, mut vm, other_set, x)?) { out.push(x) }
+                    }
+                    set_contents_to(mut vm, wid, move out)
+                } else {
+                    let other_sid = match other_set { .Set(t) => t, _ => frozenset_id(vm, other_set) ?? 0 }
+                    let other_items = vm.sets.get_cloned(other_sid.to_u64()) ?? Vec.new()
+                    for x in other_items {
+                        match set_index(prog, mut vm, wid, x)? {
+                            .Some(i) => {
+                                let cur = vm.sets.get_cloned(wid.to_u64()) ?? Vec.new()
+                                let out: Vec<Value> = Vec.new()
+                                for j in 0..cur.len() {
+                                    if j != i { out.push(cur[j]) }
+                                }
+                                set_contents_to(mut vm, wid, move out)
                             }
-                            set_contents_to(mut vm, wid, move out)
+                            .None => { let _ = set_add(prog, mut vm, wid, x)? }
                         }
-                        .None => { let _ = set_add(prog, mut vm, wid, x)? }
                     }
                 }
             }
@@ -675,8 +698,17 @@ fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<
         let other = args[1]
         let mine = vm.sets.get_cloned(sid.to_u64()) ?? Vec.new()
         if b is .SetIssubset {
+            let other_set: Value = if other is .Set(_) || frozenset_id(vm, other) is .Some(_) {
+                other
+            } else {
+                let tmp = new_set_empty(mut vm)
+                let tid = match tmp { .Set(t) => t, _ => 0 }
+                let items = collect_iter(prog, mut vm, other)?
+                for x in items { let _ = set_add(prog, mut vm, tid, x)? }
+                tmp
+            }
             for x in mine {
-                if !(set_membership(prog, mut vm, other, x)?) { return Value.Bool(false) }
+                if !(set_membership(prog, mut vm, other_set, x)?) { return Value.Bool(false) }
             }
             return Value.Bool(true)
         }
@@ -735,20 +767,14 @@ fn int_to_bytes_impl(mut vm: Vm, recv: Value, args: Vec<Value>, kwargs: Vec<(u32
     let len_i = py_index(vm, args[1])?
     if len_i < 0 { fail make_err(CLS_VALUE_ERROR, "length argument must be non-negative") }
     let length = len_i.to_u64()
+    if length > 1_048_576 { fail make_err(CLS_MEMORY_ERROR, "to_bytes() length exceeds limit") }
     let bo = match args[2] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "byteorder must be str") }
     let little = if bo == "little" { true } else if bo == "big" { false } else { fail make_err(CLS_VALUE_ERROR, "byteorder must be either 'little' or 'big'") }
-    let signed = if args.len() >= 4 { truthy_dummy() } else { false }
-    let _ = signed
     let mut_b = as_big(vm, recv) ?? big_zero()
     let neg = mut_b.neg
     let bits = length * 8
-    if signed {
-        // unreachable placeholder; signed parsed below
-    }
-    // signed parsed by caller helper; this branch handles unsigned
     if neg { fail make_err(CLS_OVERFLOW_ERROR, "can't convert negative int to unsigned") }
-    let limit = big_shl(big_one(), bits.to_i64())
-    if big_cmp(mut_b, limit) >= 0 { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
+    if big_bit_len(mut_b.clone()) > bits { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
     let out: Vec<u8> = Vec.filled(length, 0)
     let mut_i: u64 = 0
     while mut_i < length {
@@ -768,6 +794,7 @@ fn int_to_bytes_signed(mut vm: Vm, recv: Value, args: Vec<Value>, kwargs: Vec<(u
     let len_i = py_index(vm, args[1])?
     if len_i < 0 { fail make_err(CLS_VALUE_ERROR, "length argument must be non-negative") }
     let length = len_i.to_u64()
+    if length > 1_048_576 { fail make_err(CLS_MEMORY_ERROR, "to_bytes() length exceeds limit") }
     let bo = match args[2] { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "byteorder must be str") }
     let little = if bo == "little" { true } else if bo == "big" { false } else { fail make_err(CLS_VALUE_ERROR, "byteorder must be either 'little' or 'big'") }
     let signed = if args.len() >= 4 { (as_int(args[3]) ?? 0) != 0 } else { false }
@@ -775,20 +802,22 @@ fn int_to_bytes_signed(mut vm: Vm, recv: Value, args: Vec<Value>, kwargs: Vec<(u
     let neg = mut_b.neg
     let mut_mag = if neg { big_neg(mut_b) } else { mut_b }
     let bits = length * 8
-    let signed_arg = signed
-    if signed_arg {
-        let half = big_shl(big_one(), (if bits > 0 { bits - 1 } else { 0 }).to_i64())
+    if signed {
+        if bits == 0 {
+            if !big_is_zero(mut_mag) { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
+            return new_bytes(mut vm, Vec.new())
+        }
+        let half = big_shl(big_one(), (bits - 1).to_i64())
         if neg {
-            if big_cmp(mut_mag, half) > 0 { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
+            if big_cmp(mut_mag.clone(), half) > 0 { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
             let full = big_shl(big_one(), bits.to_i64())
             mut_mag = big_sub(full, mut_mag)
         } else {
-            if big_cmp(mut_mag, half) >= 0 { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
+            if big_cmp(mut_mag.clone(), half) >= 0 { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
         }
     } else {
         if neg { fail make_err(CLS_OVERFLOW_ERROR, "can't convert negative int to unsigned") }
-        let limit = big_shl(big_one(), bits.to_i64())
-        if big_cmp(mut_mag, limit) >= 0 { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
+        if big_bit_len(mut_mag.clone()) > bits { fail make_err(CLS_OVERFLOW_ERROR, "int too big to convert") }
     }
     let out: Vec<u8> = Vec.filled(length, 0)
     let mut_i: u64 = 0
@@ -802,8 +831,6 @@ fn int_to_bytes_signed(mut vm: Vm, recv: Value, args: Vec<Value>, kwargs: Vec<(u
     }
     new_bytes(mut vm, move out)
 }
-
-fn truthy_dummy() -> bool { false }
 
 fn int_to_bytes(prog: Program, mut vm: Vm, recv: Value, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let len_v: Value = if args.len() >= 2 { args[1] }
@@ -892,11 +919,10 @@ fn float_as_integer_ratio(mut vm: Vm, x: f64) -> Value fails { PyErr } {
         mut_e += 1
     }
     let num_big = if neg { big_neg(big_from_u64(mut_mant, false)) } else { big_from_u64(mut_mant, false) }
-    let num = big_to_value(mut vm, num_big)
-    let den = if mut_e >= 0 {
-        big_to_value(mut vm, big_shl(big_one(), mut_e))
+    let (num, den) = if mut_e >= 0 {
+        (big_to_value(mut vm, big_shl(num_big, mut_e)), Value.Int(1))
     } else {
-        big_to_value(mut vm, big_shl(big_one(), - mut_e))
+        (big_to_value(mut vm, num_big), big_to_value(mut vm, big_shl(big_one(), - mut_e)))
     }
     let pair: Vec<Value> = [num, den]
     new_tuple(mut vm, move pair)

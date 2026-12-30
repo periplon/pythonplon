@@ -3,23 +3,36 @@
 /// decision into a Python `PermissionError`.
 namespace pythonplon.domain
 
-/// Bound a guard target so audit records and error messages stay small.
+/// Bound a guard target so audit records and error messages stay small,
+/// always respecting UTF-8 character boundaries.
 pub fn guard_target(s: str) -> str {
-    if s.len() > 512 && s.is_char_boundary(512) { s[0..512].clone() } else { s.clone() }
+    if s.len() > 512 {
+        let cut = s.floor_char_boundary(512)
+        let v: view str = s[0..cut]
+        v.to_owned()
+    } else {
+        s.clone()
+    }
 }
 
-/// Ask the host guard. `None` means allowed; `Some(reason)` means denied.
-pub fn guard_denial_reason(channel: str, op: str, target: str, detail: str) -> Option<str> needs { pythonplon.ports.HostGuard, std.sys.Clock } {
-    let req = pythonplon.ports.GuardRequest { op: op.clone(), target: target.clone(), detail: guard_target(detail.clone()), channel: channel.clone() }
+/// Ask the host guard using a constructed `GuardRequest`.
+/// `None` means allowed; `Some(reason)` means denied.
+pub fn guard_check_reason(req: pythonplon.ports.GuardRequest) -> Option<str> needs { pythonplon.ports.HostGuard } {
     match pythonplon.ports.HostGuard.check(req) {
         .Allow => .None
         .Deny { reason } => .Some(reason.clone())
     }
 }
 
+/// Ask the host guard. `None` means allowed; `Some(reason)` means denied.
+pub fn guard_denial_reason(channel: str, op: str, target: str, detail: str) -> Option<str> needs { pythonplon.ports.HostGuard } {
+    let req = pythonplon.ports.GuardRequest { op: op.clone(), target: target.clone(), detail: guard_target(detail), channel: channel.clone() }
+    guard_check_reason(req)
+}
+
 /// Denial as a ready Python `PermissionError`.
-pub fn guard_denial(channel: str, op: str, target: str, detail: str) -> Option<PyErr> needs { pythonplon.ports.HostGuard, std.sys.Clock } {
-    if guard_denial_reason(channel, op.clone(), target.clone(), detail) is .Some(reason) {
+pub fn guard_denial(channel: str, op: str, target: str, detail: str) -> Option<PyErr> needs { pythonplon.ports.HostGuard } {
+    if guard_denial_reason(channel, op, target, detail) is .Some(reason) {
         .Some(make_err(CLS_PERMISSION_ERROR, "Permission denied: ${op} ${guard_target(target)} (${reason})"))
     } else {
         .None
@@ -28,22 +41,169 @@ pub fn guard_denial(channel: str, op: str, target: str, detail: str) -> Option<P
 
 /// Denial for filesystem operations: an `IoError` with kind `Denied`, which
 /// `host_io_error` maps to `PermissionError` with `errno` 13 and `filename`.
-pub fn guard_io_denial(channel: str, op: str, target: str) -> Option<std.sys.IoError> needs { pythonplon.ports.HostGuard, std.sys.Clock } {
-    if guard_denial_reason(channel, op, target.clone(), "".clone()) is .Some(_reason) {
+pub fn guard_io_denial(channel: str, op: str, target: str) -> Option<std.sys.IoError> needs { pythonplon.ports.HostGuard } {
+    if guard_denial_reason(channel, op, target, "") is .Some(_reason) {
         .Some(std.sys.io(.Denied, target.clone()))
     } else {
         .None
     }
 }
 
-/// Filesystem guard that resolves symbolic links and `..` before asking the
-/// host policy, so a symlink inside an allowed prefix cannot alias a path
-/// outside it. The policy sees the canonical target; errors report the
-/// original path.
-pub fn guard_fs_denial(channel: str, op: str, path: str) -> Option<std.sys.IoError> needs { pythonplon.ports.HostGuard, std.sys.Fs, std.sys.Clock } {
-    let resolved: Option<str> = try { .Some(std.sys.Fs.resolve(path.clone())?) } catch { _ => .None }
-    let canonical = resolved ?? path.clone()
-    if guard_denial_reason(channel, op, canonical.clone(), "requested:${guard_target(path.clone())}".clone()) is .Some(_reason) {
+priv fn path_split_last(p: str) -> (str, str) {
+    let end = p.len()
+    while end > 1 && p.byte(end - 1) == 47 { end -= 1 }
+    let trimmed: view str = p[0..end]
+    let ts = trimmed.to_owned()
+    let slash = ts.rfind("/") ?? std.u64.MAX
+    if slash == std.u64.MAX {
+        return (".", ts)
+    }
+    if slash == 0 {
+        let leaf: view str = ts[1..ts.len()]
+        return ("/", leaf.to_owned())
+    }
+    let parent: view str = ts[0..slash]
+    let leaf: view str = ts[slash + 1..ts.len()]
+    (parent.to_owned(), leaf.to_owned())
+}
+
+priv fn lexical_normalize(p: str) -> str {
+    let is_abs = p.len() > 0 && p.byte(0) == 47
+    let parts = p.split("/")
+    let stack: Vec<str> = Vec.new()
+    for seg in parts {
+        if seg.len() == 0 || seg == "." { continue }
+        if seg == ".." {
+            if stack.len() > 0 && stack[stack.len() - 1] != ".." {
+                stack.truncate(stack.len() - 1)
+            } else if !is_abs {
+                stack.push("..")
+            }
+        } else {
+            stack.push(seg.clone())
+        }
+    }
+    let joined = std.text.join(stack, "/")
+    if is_abs { "/${joined}" } else if joined.len() == 0 { "." } else { joined }
+}
+
+/// Resolves `path` to a canonical path even when trailing components do not
+/// exist yet or the leaf is a dangling symlink. Walks upward to the deepest
+/// existing ancestor, resolves symlinks (including dangling leaf symlinks up
+/// to 32 hops), and lexically normalizes any non-existent suffix so `..` or
+/// symlinked parents can never mask the real destination from `HostGuard`.
+pub fn resolve_canonical_for_guard(path: str) -> str needs { std.sys.Fs } {
+    let mut_cur = path.clone()
+    let hops: u32 = 0
+    while hops < 32 {
+        let direct: Option<str> = try {
+            .Some(std.sys.Fs.resolve(mut_cur)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        if direct is .Some(r) {
+            return lexical_normalize(r)
+        }
+        // Make relative paths absolute against resolved CWD before walking up.
+        let abs_cur = if mut_cur.len() == 0 || mut_cur.byte(0) != 47 {
+            let cwd: str = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => "." }
+            if mut_cur.len() == 0 { cwd } else if cwd == "/" { "/${mut_cur}" } else { "${cwd}/${mut_cur}" }
+        } else {
+            mut_cur.clone()
+        }
+        // If `abs_cur` itself is a dangling symlink, expand its link target and retry.
+        let link_target: Option<str> = try {
+            .Some(std.sys.Fs.read_link(abs_cur)?)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        if link_target is .Some(lt) {
+            let (parent_dir, _leaf) = path_split_last(abs_cur)
+            if lt.len() > 0 && lt.byte(0) == 47 {
+                mut_cur = lt
+            } else if parent_dir == "/" {
+                mut_cur = "/${lt}"
+            } else {
+                mut_cur = "${parent_dir}/${lt}"
+            }
+            hops += 1
+            continue
+        }
+        // Walk upward to the deepest existing ancestor, collecting missing suffix segments.
+        let norm = lexical_normalize(abs_cur)
+        let tail: Vec<str> = Vec.new()
+        let walk = norm.clone()
+        let resolved_base = ""
+        let depth: u32 = 0
+        while walk.len() > 0 && walk != "/" && depth < 128 {
+            let (pdir, leaf) = path_split_last(walk)
+            tail.push(leaf)
+            let anc: Option<str> = try {
+                .Some(std.sys.Fs.resolve(pdir)?)
+            } catch {
+                std.sys.IoError { .. } => .None
+            }
+            if anc is .Some(ar) {
+                resolved_base = ar
+                break
+            }
+            if pdir == walk { break }
+            walk = pdir
+            depth += 1
+        }
+        if resolved_base.len() == 0 {
+            return norm
+        }
+        // Re-join remaining missing components in reverse order and check if the
+        // first missing component under the resolved ancestor is a dangling symlink.
+        let rebuilt = resolved_base
+        let ti = tail.len()
+        while ti > 0 {
+            ti -= 1
+            let seg = tail[ti]
+            if rebuilt == "/" {
+                rebuilt = "/${seg}"
+            } else {
+                rebuilt = "${rebuilt}/${seg}"
+            }
+            let seg_link: Option<str> = try {
+                .Some(std.sys.Fs.read_link(rebuilt)?)
+            } catch {
+                std.sys.IoError { .. } => .None
+            }
+            if seg_link is .Some(lt2) {
+                let (pdir2, _l2) = path_split_last(rebuilt)
+                let next_p = if lt2.len() > 0 && lt2.byte(0) == 47 {
+                    lt2
+                } else if pdir2 == "/" {
+                    "/${lt2}"
+                } else {
+                    "${pdir2}/${lt2}"
+                }
+                while ti > 0 {
+                    ti -= 1
+                    next_p = "${next_p}/${tail[ti]}"
+                }
+                mut_cur = next_p
+                hops += 1
+                rebuilt = ""
+                break
+            }
+        }
+        if rebuilt.len() > 0 {
+            return lexical_normalize(rebuilt)
+        }
+    }
+    lexical_normalize(mut_cur)
+}
+
+/// Filesystem guard that resolves symbolic links (including symlinked parents
+/// and dangling symlinks) and `..` before asking the host policy, so a symlink
+/// inside an allowed prefix cannot alias a path outside it. The policy sees the
+/// canonical target; errors report the original path.
+pub fn guard_fs_denial(channel: str, op: str, path: str) -> Option<std.sys.IoError> needs { pythonplon.ports.HostGuard, std.sys.Fs } {
+    let canonical = resolve_canonical_for_guard(path)
+    if guard_denial_reason(channel, op, canonical, "requested:${guard_target(path)}") is .Some(_reason) {
         .Some(std.sys.io(.Denied, path.clone()))
     } else {
         .None

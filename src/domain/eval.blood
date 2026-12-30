@@ -112,15 +112,17 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs {std.s
                             if p.0 == osym {
                                 if p.1 is .Instance(iid) {
                                     let cls = inst_class(vm, iid.to_u64())
-                                    if !vm.classes[cls.to_u64()].setattr_checked {
-                                        let sa_opt = sym_lookup(vm, "__setattr__")
-                                        let has_sa = if sa_opt is .Some(sa_sym) { lookup_attr_fast_sym(vm, cls, sa_sym) is .Some(_) } else { false }
-                                        vm.classes[cls.to_u64()].has_setattr = has_sa
-                                        vm.classes[cls.to_u64()].setattr_checked = true
-                                    }
-                                    if !vm.classes[cls.to_u64()].has_setattr && lookup_attr_fast_sym(vm, cls, name) is .None {
-                                        inst_attr_set(mut vm, iid, name, v)
-                                        mut_fast_attr = true
+                                    if cls >= CLS_COUNT && !sym_is(vm, name, "__class__") && !sym_is(vm, name, "__dict__") && !sym_is(vm, name, "_base") && !sym_is(vm, name, "_set") && !sym_is(vm, name, "_bytes") && !sym_is(vm, name, "_dict") && !sym_is(vm, name, "__func_id") && !sym_is(vm, name, "__gen") {
+                                        if !vm.classes[cls.to_u64()].setattr_checked {
+                                            let sa_opt = sym_lookup(vm, "__setattr__")
+                                            let has_sa = if sa_opt is .Some(sa_sym) { lookup_attr_fast_sym(vm, cls, sa_sym) is .Some(_) } else { false }
+                                            vm.classes[cls.to_u64()].has_setattr = has_sa
+                                            vm.classes[cls.to_u64()].setattr_checked = true
+                                        }
+                                        if !vm.classes[cls.to_u64()].has_setattr && lookup_attr_fast_sym(vm, cls, name) is .None {
+                                            inst_attr_set(mut vm, iid, name, v)
+                                            mut_fast_attr = true
+                                        }
                                     }
                                 }
                             }
@@ -439,8 +441,11 @@ fn frame_safe_stmt(prog: Program, sid: u32) -> bool {
         .While { cond, body, orelse } => frame_safe_expr(prog, cond) && frame_safe_block(prog, body) && frame_safe_block(prog, orelse),
         .For { target, iter, body, orelse } => frame_safe_expr(prog, target) && frame_safe_expr(prog, iter) && frame_safe_block(prog, body) && frame_safe_block(prog, orelse),
         .AsyncFor { target, iter, body, orelse } => frame_safe_expr(prog, target) && frame_safe_expr(prog, iter) && frame_safe_block(prog, body) && frame_safe_block(prog, orelse),
-        .Try { body, handler_blocks, orelse, finalbody, .. } => {
+        .Try { body, handlers, handler_blocks, orelse, finalbody } => {
             if !frame_safe_block(prog, body) { return false }
+            for h in handlers {
+                if h.typ != NO_ID && !frame_safe_expr(prog, h.typ) { return false }
+            }
             for hb in handler_blocks { if !frame_safe_block(prog, hb) { return false } }
             frame_safe_block(prog, orelse) && frame_safe_block(prog, finalbody)
         }
@@ -870,7 +875,10 @@ fn exec_for(prog: Program, mut vm: Vm, env: u32, target: u32, iter_e: u32, body:
             } else if f is .Return(_) {
                 return f
             }
-            cur += r.step
+            match add_checked(cur, r.step) {
+                .Some(nxt) => { cur = nxt }
+                .None => { going = false }
+            }
         }
         if !broke && orelse.len > 0 { return exec_block(prog, mut vm, env, orelse)? }
         return .Normal
@@ -1672,16 +1680,33 @@ fn aug_apply(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, cur: V
     if cur is .Instance(_) && bytearray_id(vm, cur) is .Some(bid) {
         if op is .Add && byteslike_id(vm, rhs) is .Some(rid) {
             let raw = vm.bytes_objs.get_cloned(rid.to_u64()) ?? Vec.new()
+            if vm.bytes_objs[bid.to_u64()].len() + raw.len() > 20_000_000 {
+                fail make_err(CLS_MEMORY_ERROR, "bytearray size exceeds limit")
+            }
             for c in raw { vm.bytes_objs[bid.to_u64()].push_byte(c) }
             store_aug_target(prog, mut vm, env, cache, cur)?
             return
         }
         if op is .Mul && is_intlike(rhs) {
-            let n = as_int(rhs) ?? 0
             let snap = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+            let n = match rhs {
+                .Big(bgid) => {
+                    let b = vm.bigs.get_cloned(bgid.to_u64()) ?? big_zero()
+                    if b.neg || snap.len() == 0 { 0i64 } else { fail make_err(CLS_OVERFLOW_ERROR, "cannot fit 'int' into an index-sized integer") }
+                }
+                _ => as_int(rhs) ?? 0
+            }
             let out: Vec<u8> = Vec.new()
-            if n > 0 {
-                for _ in 0..n.to_u64() { for c in snap { out.push_byte(c) } }
+            if n > 0 && snap.len() > 0 {
+                let nu = n.to_u64()
+                if snap.len() > 20_000_000 / nu {
+                    fail make_err(CLS_MEMORY_ERROR, "bytearray repetition exceeds limit")
+                }
+                out.reserve(snap.len() * nu)
+                for ri in 0..nu {
+                    if (ri & 1023) == 1023 { vm_tick(mut vm)? }
+                    for c in snap { out.push_byte(c) }
+                }
             }
             vm.bytes_objs[bid.to_u64()] = out
             store_aug_target(prog, mut vm, env, cache, cur)?
@@ -1693,6 +1718,10 @@ fn aug_apply(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, cur: V
             let extra = collect_iter(prog, mut vm, rhs)?
             let snapshot = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
             let same = rhs is .List(rid) && rid == lid
+            let add_len = if same { snapshot.len() } else { extra.len() }
+            if vm.lists[lid.to_u64()].len() + add_len > 20_000_000 {
+                fail make_err(CLS_MEMORY_ERROR, "list size exceeds limit")
+            }
             if same {
                 for x in snapshot { vm.lists[lid.to_u64()].push(x) }
             } else {
@@ -1702,11 +1731,23 @@ fn aug_apply(prog: Program, mut vm: Vm, env: u32, target: u32, op: BinOp, cur: V
             return
         }
         if op is .Mul && is_intlike(rhs) {
-            let n = as_int(rhs) ?? 0
             let snapshot = vm.lists.get_cloned(lid.to_u64()) ?? Vec.new()
+            let n = match rhs {
+                .Big(bgid) => {
+                    let b = vm.bigs.get_cloned(bgid.to_u64()) ?? big_zero()
+                    if b.neg || snapshot.len() == 0 { 0i64 } else { fail make_err(CLS_OVERFLOW_ERROR, "cannot fit 'int' into an index-sized integer") }
+                }
+                _ => as_int(rhs) ?? 0
+            }
             let out: Vec<Value> = Vec.new()
-            if n > 0 {
-                for _ in 0..n.to_u64() {
+            if n > 0 && snapshot.len() > 0 {
+                let nu = n.to_u64()
+                if snapshot.len() > 20_000_000 / nu {
+                    fail make_err(CLS_MEMORY_ERROR, "list repetition exceeds limit")
+                }
+                out.reserve(snapshot.len() * nu)
+                for ri in 0..nu {
+                    if (ri & 1023) == 1023 { vm_tick(mut vm)? }
                     for x in snapshot { out.push(x) }
                 }
             }
@@ -1765,15 +1806,28 @@ fn local_int_value(prog: Program, vm: Vm, env: u32, eid: u32) -> Option<i64> {
 
 @inline
 fn expr_slot_store(mut vm: Vm, eid: u32, depth: u64, slot: u64) {
-    if vm.cur_dyn_prog < 0 && eid.to_u64() < 1000000 && depth < 256 && slot < 16777215 {
+    if depth == 0 && vm.cur_dyn_prog < 0 && eid.to_u64() < 1000000 && slot < 16777215 {
         while vm.expr_slots.len() <= eid.to_u64() {
             vm.expr_slots.push(0)
         }
-        vm.expr_slots[eid.to_u64()] = ((depth << 24) | (slot + 1)).to_u32()
+        vm.expr_slots[eid.to_u64()] = (slot + 1).to_u32()
     }
 }
 
 fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+    if vm.expr_depth >= 500 {
+        fail make_err(CLS_RECURSION_ERROR, "maximum expression depth exceeded")
+    }
+    vm.expr_depth += 1
+    let r = eval_expr_inner(prog, mut vm, env, eid) catch { e => {
+        vm.expr_depth -= 1
+        fail e
+    }}
+    vm.expr_depth -= 1
+    r
+}
+
+fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     if vm.checks_on {
         if vm.has_threads { vm_thread_checkpoint(prog, mut vm)? }
         if vm.max_steps != 0 || vm.deadline_ns != 0 { vm_tick(mut vm)? }
@@ -2234,19 +2288,29 @@ fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.
                             let cenv = new_comp_env(mut vm, env)
                             vm.envs[cenv.to_u64()].vars.push((tsym, .Int(r.start)))
                             let nlen = range_len(r)
-                            let out: Vec<Value> = Vec.with_capacity(nlen)
+                            let init_cap = if nlen > 1024 { 1024 } else { nlen }
+                            let out: Vec<Value> = Vec.with_capacity(init_cap)
                             let mut_cur = r.start
+                            let mut_going = true
                             if r.step > 0 {
-                                while mut_cur < r.stop {
+                                while mut_going && mut_cur < r.stop {
+                                    if out.len() >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "list comprehension exceeds size limit") }
                                     vm.envs[cenv.to_u64()].vars[0] = (tsym, .Int(mut_cur))
                                     out.push(eval_expr(prog, mut vm, cenv, elt)?)
-                                    mut_cur = mut_cur.wrapping_add(r.step)
+                                    match add_checked(mut_cur, r.step) {
+                                        .Some(nxt) => { mut_cur = nxt }
+                                        .None => { mut_going = false }
+                                    }
                                 }
                             } else if r.step < 0 {
-                                while mut_cur > r.stop {
+                                while mut_going && mut_cur > r.stop {
+                                    if out.len() >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "list comprehension exceeds size limit") }
                                     vm.envs[cenv.to_u64()].vars[0] = (tsym, .Int(mut_cur))
                                     out.push(eval_expr(prog, mut vm, cenv, elt)?)
-                                    mut_cur = mut_cur.wrapping_add(r.step)
+                                    match add_checked(mut_cur, r.step) {
+                                        .Some(nxt) => { mut_cur = nxt }
+                                        .None => { mut_going = false }
+                                    }
                                 }
                             }
                             return new_list(mut vm, move out)
@@ -2314,13 +2378,21 @@ fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs {std.
                 async_value: .None,
                 async_started: false,
                 saved_envs: Vec.new(),
+                func_id: std.u32.MAX,
+                dyn_prog: vm.cur_dyn_prog,
             })
             .Gen(gid)
         }
         .NamedExpr { target, value } => {
             let v = eval_expr(prog, mut vm, env, value)?
-            let target_env = if vm.envs[env.to_u64()].is_comp { vm.envs[env.to_u64()].parent } else { env }
-            assign_target(prog, mut vm, target_env, target, v)?
+            let mut_target_env = env
+            let guard: u64 = 0
+            while mut_target_env != NO_ENV && vm.envs[mut_target_env.to_u64()].is_comp && guard < 1000 {
+                mut_target_env = vm.envs[mut_target_env.to_u64()].parent
+                guard += 1
+            }
+            if mut_target_env == NO_ENV { mut_target_env = 0 }
+            assign_target(prog, mut vm, mut_target_env, target, v)?
             v
         }
         .Starred(_) => fail make_err(CLS_SYNTAX_ERROR, "can't use starred expression here"),

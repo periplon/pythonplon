@@ -1,18 +1,16 @@
-/// Host environment enumeration for `os.environ` via `std.sys.Env`.
+/// Host environment enumeration for `os.environ` via the VM's env snapshot.
 namespace pythonplon.domain
 
-pub fn host_env_vars(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+pub fn host_env_vars(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { pythonplon.ports.HostGuard } {
     let _ = prog
     let _ = args
     let _ = kwargs
     let out: Vec<Value> = Vec.new()
     for pair in vm.env_vars.clone() {
-        let env_name = pair.0.clone()
-        if guard_denial(vm.guard_channel.clone(), "env.read".clone(), env_name, "".clone()) is .Some(_e) { continue }
-        let k = pair.0.clone()
-        let v = pair.1.clone()
-        let kv = new_str(mut vm, k)
-        let vv = new_str(mut vm, v)
+        let env_name = pair.0
+        if guard_denial(vm.guard_channel, "env.read", env_name, "") is .Some(_e) { continue }
+        let kv = new_str(mut vm, pair.0)
+        let vv = new_str(mut vm, pair.1)
         let tup: Vec<Value> = [kv, vv]
         out.push(new_tuple(mut vm, move tup))
     }

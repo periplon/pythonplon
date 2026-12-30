@@ -191,6 +191,7 @@ pub struct ModuleInfo {
     path: str
     is_pkg: bool
     body: Block
+    is_shim: bool = false
 }
 
 /// The compiled unit produced by the parser.
@@ -226,7 +227,13 @@ pub fn program_has_module(prog: Program, name: str) -> bool {
 
 pub fn program_add_module(mut prog: Program, name: str, path: str, is_pkg: bool, body: Block) -> u32 {
     let id = prog.mod_infos.len().to_u32()
-    prog.mod_infos.push(ModuleInfo { name: name.clone(), path: path.clone(), is_pkg, body })
+    prog.mod_infos.push(ModuleInfo { name: name.clone(), path: path.clone(), is_pkg, body, is_shim: false })
+    id
+}
+
+pub fn program_add_shim_module(mut prog: Program, name: str, path: str, is_pkg: bool, body: Block) -> u32 {
+    let id = prog.mod_infos.len().to_u32()
+    prog.mod_infos.push(ModuleInfo { name: name.clone(), path: path.clone(), is_pkg, body, is_shim: true })
     id
 }
 

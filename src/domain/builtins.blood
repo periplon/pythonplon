@@ -46,9 +46,9 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .FsSymlink => host_fs_symlink(prog, mut vm, args, kwargs)?,
         .FsUtime => host_fs_utime(prog, mut vm, args, kwargs)?,
         .ProcRun => host_proc_run(prog, mut vm, args, kwargs)?,
-        .ProcPid => host_proc_pid(prog, mut vm, args, kwargs)?,
+        .ProcPid => host_proc_pid(prog, mut vm, args, kwargs),
         .ProcKill => host_proc_kill(prog, mut vm, args, kwargs)?,
-        .EnvVars => host_env_vars(prog, mut vm, args, kwargs)?,
+        .EnvVars => host_env_vars(prog, mut vm, args, kwargs),
         .NetConnect => host_net_connect(prog, mut vm, args, kwargs)?,
         .NetListen => host_net_listen(prog, mut vm, args, kwargs)?,
         .NetAccept => host_net_accept(prog, mut vm, args, kwargs)?,
@@ -62,7 +62,7 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .RandBytes => host_random_bytes(prog, mut vm, args, kwargs)?,
         .ThreadStart => host_thread_start(prog, mut vm, args, kwargs)?,
         .ThreadYield => host_thread_yield(prog, mut vm, args, kwargs)?,
-        .ThreadIdent => host_thread_ident(prog, mut vm, args, kwargs)?,
+        .ThreadIdent => host_thread_ident(prog, mut vm, args, kwargs),
         .ParallelCall => host_parallel_call(prog, mut vm, args, kwargs)?,
         .ReFast => builtin_re_fast(prog, mut vm, args, kwargs)?,
         .ReGroups => builtin_re_groups(prog, mut vm, args, kwargs)?,
@@ -274,7 +274,23 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
                 }
             }
             if args.len() == 1 && args[0] is .Dict(src) {
-                return args[0]
+                let entries = vm.dicts[src.to_u64()].clone()
+                for pair in entries {
+                    let k: Value = match pair.0 {
+                        .Int(n) => Value.Int(n)
+                        .Str(sid) => {
+                            let ks = str_content(vm, sid)
+                            if str_char_len(ks) != 1 {
+                                fail make_err(CLS_VALUE_ERROR, "string keys in translate table must be of length 1")
+                            }
+                            let cp = str_char_at(ks, 0) ?? 0
+                            Value.Int(cp.to_i64())
+                        }
+                        _ => fail make_err(CLS_TYPE_ERROR, "keys in translate table must be strings or integers")
+                    }
+                    dict_set(prog, mut vm, did, k, pair.1)?
+                }
+                return d
             }
             d
         },
@@ -289,8 +305,11 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
         .SysGetRecursionLimit => .Int(vm.max_depth.to_i64()),
         .SysSetRecursionLimit => {
             need_count("setrecursionlimit", args, 1, 1)?
-            let lim = as_int(args[0]) ?? 0
-            if lim > 0 { vm.max_depth = lim.to_u32() }
+            let lim = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "setrecursionlimit() argument must be int")
+            if lim < 1 { fail make_err(CLS_VALUE_ERROR, "recursion limit must be greater or equal than 1") }
+            // Clamp to a host-safe ceiling so untrusted Python cannot smash the native stack.
+            let capped: u32 = if lim > 1000 { 1000 } else { lim.to_u32() }
+            vm.max_depth = capped
             .None
         },
         .SysExcInfo => builtin_sys_exc_info(mut vm),
@@ -335,7 +354,7 @@ fn builtin_open(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, V
 }
 
 
-fn output_push(mut vm: Vm, s: str, is_err: bool) fails { PyErr } {
+pub fn output_push(mut vm: Vm, s: str, is_err: bool) fails { PyErr } {
     if vm.out.len() + vm.err_out.len() + s.len() > 16_777_216 {
         fail make_err(CLS_MEMORY_ERROR, "output limit exceeded")
     }
@@ -351,7 +370,11 @@ fn builtin_print(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, 
     let text: str = ""
     for i in 0..args.len() {
         if i > 0 { text.push(sep) }
-        text.push(py_str(prog, mut vm, args[i])?)
+        let piece = py_str(prog, mut vm, args[i])?
+        if text.len() + piece.len() > 16_777_216 {
+            fail make_err(CLS_MEMORY_ERROR, "output limit exceeded")
+        }
+        text.push(piece)
     }
     text.push(end)
     if file_v is .Some(fv) && !(fv is .None) {
@@ -624,36 +647,67 @@ fn builtin_reversed(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u3
         if get_dunder(mut vm, v, "__reversed__") is .Some(m) {
             return call_value(prog, mut vm, m, Vec.new(), Vec.new())?
         }
-        let has_len = get_dunder(mut vm, v, "__len__") is .Some(_)
-        let has_get = get_dunder(mut vm, v, "__getitem__") is .Some(_)
-        if !(has_len && has_get) {
-            fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, v)}' object is not reversible")
+        let is_rev_builtin = bytearray_id(vm, v) is .Some(_) || memoryview_id(vm, v) is .Some(_) || match v {
+            .Instance(iid) => {
+                let c = inst_class(vm, iid.to_u64())
+                c == CLS_DICT_KEYS || c == CLS_DICT_VALUES || c == CLS_DICT_ITEMS
+            }
+            _ => false,
         }
+        if !is_rev_builtin {
+            let has_len = get_dunder(mut vm, v, "__len__") is .Some(_)
+            let has_get = get_dunder(mut vm, v, "__getitem__") is .Some(_)
+            if !(has_len && has_get) {
+                fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, v)}' object is not reversible")
+            }
+        }
+    }
+    if v is .Set(_) || v is .Iter(_) || v is .Gen(_) {
+        fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, v)}' object is not reversible")
     }
     if v is .Str(sid) {
         let s = str_content(vm, sid)
-        let n = str_char_len(s)
-        let out: Vec<Value> = Vec.new()
-        let mut_i: i64 = n.to_i64() - 1
-        while mut_i >= 0 {
-            if str_char_at(s, mut_i.to_u64()) is .Some(cp) {
-                let ch = new_str(mut vm, std.text.from_scalar(cp))
-                out.push(ch)
-            }
+        let cs = str_scalars(s)
+        let out: Vec<Value> = Vec.with_capacity(cs.len())
+        let mut_i: u64 = cs.len()
+        while mut_i > 0 {
             mut_i -= 1
+            let ch = new_str(mut vm, std.text.from_scalar(cs[mut_i]))
+            out.push(ch)
         }
         return new_seq_iter(mut vm, move out)
     }
     if v is .Range(rid) {
         let r = vm.ranges[rid.to_u64()]
         let n = range_len(r)
-        let out: Vec<Value> = Vec.new()
-        let mut_i: i64 = n.to_i64() - 1
-        while mut_i >= 0 {
-            out.push(.Int(r.start + mut_i * r.step))
-            mut_i -= 1
+        if n == 0 {
+            let it = new_iter(mut vm, .Range)
+            if it is .Iter(iid) { vm.iters[iid.to_u64()].pos = 0 }
+            return it
         }
-        return new_seq_iter(mut vm, move out)
+        if n == 1 {
+            let it = new_iter(mut vm, .Range)
+            if it is .Iter(iid) {
+                vm.iters[iid.to_u64()].a = r.start
+                vm.iters[iid.to_u64()].c = 0
+                vm.iters[iid.to_u64()].pos = 1
+            }
+            return it
+        }
+        if r.step == std.i64.MIN {
+            let second = r.start.to_u64().wrapping_add(r.step.to_u64()).to_i64()
+            let out: Vec<Value> = [.Int(second), .Int(r.start)]
+            return new_seq_iter(mut vm, move out)
+        }
+        let rev_step = - r.step
+        let last = r.start.to_u64().wrapping_add((n - 1).wrapping_mul(r.step.to_u64())).to_i64()
+        let it = new_iter(mut vm, .Range)
+        if it is .Iter(iid) {
+            vm.iters[iid.to_u64()].a = last
+            vm.iters[iid.to_u64()].c = rev_step
+            vm.iters[iid.to_u64()].pos = n
+        }
+        return it
     }
     let items = collect_iter(prog, mut vm, v)?
     let out: Vec<Value> = Vec.new()
@@ -764,7 +818,10 @@ fn meta_check_call(prog: Program, mut vm: Vm, tid: u32, method_name: str, second
     }
 }
 
-fn classinfo_match(prog: Program, mut vm: Vm, cls: u32, info: Value, allow_tuple: bool, is_instance: bool, inst_val: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+fn classinfo_match(prog: Program, mut vm: Vm, cls: u32, info: Value, allow_tuple: bool, is_instance: bool, inst_val: Value, depth: u32) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+    if depth >= 100 {
+        fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded in isinstance/issubclass")
+    }
     if info is .Class(tid) {
         let second: Value = if is_instance { inst_val } else { .Class(cls) }
         let mname = if is_instance { "__instancecheck__" } else { "__subclasscheck__" }
@@ -774,7 +831,7 @@ fn classinfo_match(prog: Program, mut vm: Vm, cls: u32, info: Value, allow_tuple
     if allow_tuple && info is .Tuple(tid) {
         let items = vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
         for it in items {
-            if classinfo_match(prog, mut vm, cls, it, true, is_instance, inst_val)? { return true }
+            if classinfo_match(prog, mut vm, cls, it, true, is_instance, inst_val, depth + 1)? { return true }
         }
         return false
     }
@@ -785,7 +842,7 @@ fn builtin_isinstance(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     no_kwargs("isinstance", kwargs)?
     need_count("isinstance", args, 2, 2)?
     let cls = class_of(vm, args[0])
-    .Bool(classinfo_match(prog, mut vm, cls, args[1], true, true, args[0])?)
+    .Bool(classinfo_match(prog, mut vm, cls, args[1], true, true, args[0], 0)?)
 }
 
 fn builtin_issubclass(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
@@ -795,7 +852,7 @@ fn builtin_issubclass(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
         fail make_err(CLS_TYPE_ERROR, "issubclass() arg 1 must be a class")
     }
     let cid = match args[0] { .Class(c) => c, _ => 0 }
-    .Bool(classinfo_match(prog, mut vm, cid, args[1], true, false, args[0])?)
+    .Bool(classinfo_match(prog, mut vm, cid, args[1], true, false, args[0], 0)?)
 }
 
 fn builtin_type_call(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
@@ -952,8 +1009,11 @@ fn builtin_chr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
     let _ = prog
     let _ = kwargs
     need_count("chr", args, 1, 1)?
+    if args[0] is .Big(_) {
+        fail make_err(CLS_VALUE_ERROR, "chr() arg not in range(0x110000)")
+    }
     let n = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "an integer is required")
-    if n < 0 || n > 0x10FFFF {
+    if n < 0 || n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF) {
         fail make_err(CLS_VALUE_ERROR, "chr() arg not in range(0x110000)")
     }
     new_str(mut vm, std.text.from_scalar(n.to_u32()))
@@ -961,11 +1021,11 @@ fn builtin_chr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
 
 fn value_identity(v: Value) -> i64 {
     match v {
-        .None => 1,
-        .Bool(b) => if b { 2 } else { 3 },
+        .None => 0x16000000000i64,
+        .Bool(b) => if b { 0x16000000001i64 } else { 0x16000000002i64 },
         .Int(n) => n,
         .Big(id) => 0x12000000000i64 + id.to_i64(),
-        .Float(x) => x.to_i64(),
+        .Float(x) => 0x17000000000i64 + (std.f64.to_bits(x) & 0xFFFFFFFFF).to_i64(),
         .Complex(id) => 0x13000000000i64 + id.to_i64(),
         .Str(id) => 0x1000000000i64 + id.to_i64(),
         .Bytes(id) => 0x2000000000i64 + id.to_i64(),
@@ -983,10 +1043,10 @@ fn value_identity(v: Value) -> i64 {
         .Slice(id) => 0xE000000000i64 + id.to_i64(),
         .Range(id) => 0xF000000000i64 + id.to_i64(),
         .Super(id) => 0x11000000000i64 + id.to_i64(),
-        .Unbound => 0x13000000000i64,
+        .Unbound => 0x15000000000i64,
         .Gen(id) => 0x14000000000i64 + id.to_i64(),
-        .NotImplemented => 11,
-        .Ellipsis => 12,
+        .NotImplemented => 0x16000000003i64,
+        .Ellipsis => 0x16000000004i64,
     }
 }
 
@@ -1002,38 +1062,85 @@ fn round_half_even(x: f64) -> f64 {
     }
 }
 
+fn round_big_neg_digits(mut vm: Vm, b: BigInt, shift: u64) -> Value {
+    if big_is_zero(b) || shift > 100000 { return .Int(0) }
+    // Fast bound: 10^shift has > 3 * shift bits; if b has far fewer bits than 10^shift / 2, result is 0.
+    let bits = big_bit_len(b)
+    if shift > 2 && bits + 4 < shift * 3 { return .Int(0) }
+    let p = big_pow(big_from_i64(10), shift)
+    let neg = b.neg
+    let mag = if neg { big_neg(b) } else { b }
+    let (mut_q, r) = big_divmod(mag, p.clone())
+    let two_r = big_shl(r, 1)
+    let cmp = big_cmp(two_r, p.clone())
+    let q_odd = mut_q.limbs.len() > 0 && (mut_q.limbs[0] & 1) == 1
+    if cmp > 0 || (cmp == 0 && q_odd) {
+        mut_q = big_add(mut_q, big_one())
+    }
+    let res = big_mul(mut_q, p)
+    big_to_value(mut vm, if neg { big_neg(res) } else { res })
+}
+
 fn builtin_round(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
-    let _ = kwargs
     need_count("round", args, 1, 2)?
     let v = args[0]
-    if v is .Big(_) { return v }
-    let has_nd = args.len() == 2 && !(args[1] is .None)
-    let nd: i64 = if has_nd { range_int(prog, mut vm, args[1])? } else { 0 }
-    if is_intlike(v) {
+    let nd_opt: Option<Value> = if args.len() == 2 { .Some(args[1]) } else { kw_lookup(vm, kwargs, "ndigits") }
+    let has_nd = nd_opt is .Some(nv) && !(nv is .None)
+    let nd: i64 = if nd_opt is .Some(nv) && !(nv is .None) {
+        if nv is .Big(bid) {
+            let b = vm.bigs.get_cloned(bid.to_u64()) ?? big_zero()
+            if b.neg { -1000000 } else { 1000000 }
+        } else {
+            range_int(prog, mut vm, nv)?
+        }
+    } else { 0 }
+    if v is .Big(_) || is_intlike(v) {
+        if !has_nd || nd >= 0 {
+            if v is .Bool(b) { return .Int(if b { 1 } else { 0 }) }
+            return v
+        }
+        let shift: u64 = if nd == std.i64.MIN { 1000000 } else { (- nd).to_u64() }
+        if v is .Big(_) || shift > 18 {
+            let b = as_big(vm, v) ?? big_zero()
+            return round_big_neg_digits(mut vm, b, shift)
+        }
         let n = as_int(v) ?? 0
-        if !has_nd { return .Int(n) }
-        if nd >= 0 { return .Int(n) }
-        let p = pow10_i64((- nd).to_u64())?
+        let p = pow10_i64(shift)?
         let q = n / p
         let r = n % p
         let half = p / 2
         let ar = if r < 0 { - r } else { r }
         let mut_res = q * p
         if ar > half || (ar == half && (q % 2 != 0)) {
-            if r > 0 { mut_res += p } else { mut_res -= p }
+            let delta = if r > 0 { p } else { - p }
+            match add_checked(mut_res, delta) {
+                .Some(s) => return .Int(s)
+                .None => {
+                    let b = as_big(vm, v) ?? big_zero()
+                    return round_big_neg_digits(mut vm, b, shift)
+                }
+            }
         }
         return .Int(mut_res)
     }
     if v is .Float(x) {
-        if std.f64.is_nan(x) { fail make_err(CLS_VALUE_ERROR, "cannot convert float NaN to integer") }
-        if std.f64.is_infinite(x) { fail make_err(CLS_OVERFLOW_ERROR, "cannot convert float infinity to integer") }
         if !has_nd {
-            return .Int(round_half_even(x).to_i64())
+            if std.f64.is_nan(x) { fail make_err(CLS_VALUE_ERROR, "cannot convert float NaN to integer") }
+            if std.f64.is_infinite(x) { fail make_err(CLS_OVERFLOW_ERROR, "cannot convert float infinity to integer") }
+            return float_to_py_int(mut vm, round_half_even(x))?
+        }
+        if std.f64.is_nan(x) || std.f64.is_infinite(x) {
+            return .Float(x)
         }
         if nd >= 0 {
+            if nd > 350 { return .Float(x) }
             let text = std.text.fmt_f64_fixed_ties_even(x, nd.to_u64())
             let r = std.num.parse_f64(text) ?? x
             return Value.Float(r)
+        }
+        if nd < -308 {
+            let neg_z = (std.f64.to_bits(x) >> 63) != 0
+            return Value.Float(if neg_z { -0.0 } else { 0.0 })
         }
         let p = std.f64.pow(10.0, (- nd).to_f64())
         return Value.Float(round_half_even(x / p) * p)
@@ -1063,30 +1170,91 @@ fn builtin_divmod(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
     new_tuple(mut vm, move pair)
 }
 
+fn big_mod_inverse(mut vm: Vm, a: BigInt, m: BigInt) -> BigInt fails { PyErr } {
+    let mm = if m.neg { big_neg(m) } else { m.clone() }
+    let (_q0, a0) = big_divmod(a, mm)
+    let mut_old_r = a0
+    let mut_r = mm.clone()
+    let mut_old_s = big_one()
+    let mut_s = big_zero()
+    let mut_iter: u64 = 0
+    while !big_is_zero(mut_r) {
+        if (mut_iter & 63) == 0 { vm_tick(mut vm)? }
+        mut_iter += 1
+        let (q, nr) = big_divmod(mut_old_r, mut_r)
+        mut_old_r = mut_r
+        mut_r = nr
+        let ns = big_sub(mut_old_s, big_mul(q, mut_s))
+        mut_old_s = mut_s
+        mut_s = ns
+    }
+    if big_cmp(mut_old_r, big_one()) != 0 {
+        fail make_err(CLS_VALUE_ERROR, "base is not invertible for the given modulus")
+    }
+    let (_q1, x) = big_divmod(mut_old_s, mm)
+    x
+}
+
+fn big_mod_pow(mut vm: Vm, base: BigInt, exp: BigInt, md: BigInt) -> BigInt fails { PyErr } {
+    let m = if md.neg { big_neg(md) } else { md.clone() }
+    if big_cmp(m, big_one()) == 0 { return big_zero() }
+    let mut_e = exp.clone()
+    let mut_b = base.clone()
+    if mut_e.neg {
+        mut_b = big_mod_inverse(mut vm, mut_b, m)?
+        mut_e = big_neg(mut_e)
+    }
+    let (_qb, b0) = big_divmod(mut_b, m)
+    mut_b = b0
+    let mut_r = big_one()
+    let mut_iter: u64 = 0
+    while !big_is_zero(mut_e) {
+        if (mut_iter & 63) == 0 { vm_tick(mut vm)? }
+        mut_iter += 1
+        if (mut_e.limbs[0] & 1) == 1 {
+            let (_q1, r1) = big_divmod(big_mul(mut_r, mut_b), m)
+            mut_r = r1
+        }
+        mut_e = big_shr(mut_e, 1)
+        if !big_is_zero(mut_e) {
+            let (_q2, b1) = big_divmod(big_mul(mut_b, mut_b), m)
+            mut_b = b1
+        }
+    }
+    if md.neg && !big_is_zero(mut_r) {
+        mut_r = big_add(mut_r, md)
+    }
+    mut_r
+}
+
 fn builtin_pow(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     let _ = kwargs
     need_count("pow", args, 2, 3)?
     if args.len() == 2 {
         return bin_op(prog, mut vm, .Pow, args[0], args[1])?
     }
-    // Three-argument pow: modular exponentiation for ints.
-    let base = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "pow() 3rd argument not allowed unless all arguments are integers")
-    let exp = as_int(args[1]) ?? fail make_err(CLS_TYPE_ERROR, "pow() 3rd argument not allowed unless all arguments are integers")
-    let md = as_int(args[2]) ?? fail make_err(CLS_TYPE_ERROR, "pow() 3rd argument not allowed unless all arguments are integers")
-    if md == 0 { fail make_err(CLS_VALUE_ERROR, "pow() 3rd argument cannot be 0") }
-    if md == std.i64.MIN {
-        if exp < 0 { fail make_err(CLS_VALUE_ERROR, "base is not invertible for the given modulus") }
-        let pw = big_pow(big_from_i64(base), exp.to_u64())
-        let (q, r) = big_divmod(pw, big_from_i64(md))
-        let _ = q
-        return big_to_value(mut vm, r)
+    // Three-argument pow: modular exponentiation for ints (including BigInts).
+    let b0 = as_big(vm, args[0]) ?? fail make_err(CLS_TYPE_ERROR, "pow() 3rd argument not allowed unless all arguments are integers")
+    let e0 = as_big(vm, args[1]) ?? fail make_err(CLS_TYPE_ERROR, "pow() 3rd argument not allowed unless all arguments are integers")
+    let m0 = as_big(vm, args[2]) ?? fail make_err(CLS_TYPE_ERROR, "pow() 3rd argument not allowed unless all arguments are integers")
+    if big_is_zero(m0) { fail make_err(CLS_VALUE_ERROR, "pow() 3rd argument cannot be 0") }
+    if args[0] is .Big(_) || args[1] is .Big(_) || args[2] is .Big(_) {
+        let res = big_mod_pow(mut vm, b0, e0, m0)?
+        return big_to_value(mut vm, res)
+    }
+    let base = as_int(args[0]) ?? 0
+    let exp = as_int(args[1]) ?? 0
+    let md = as_int(args[2]) ?? 0
+    if md == std.i64.MIN || exp == std.i64.MIN {
+        let res = big_mod_pow(mut vm, b0, e0, m0)?
+        return big_to_value(mut vm, res)
     }
     let mut_pos: Value = .Int(0)
     if exp < 0 {
         let inv = mod_inverse(base, md)?
-        mut_pos = mod_pow(inv, - exp, md)?
+        mut_pos = mod_pow(inv, - exp, md)
     } else {
-        mut_pos = mod_pow(base, exp, md)?
+        mut_pos = mod_pow(base, exp, md)
     }
     if md < 0 {
         if mut_pos is .Int(r) && r != 0 { return .Int(r + md) }
@@ -1118,7 +1286,7 @@ fn mul_mod(a: i64, b: i64, m: i64) -> i64 {
     result
 }
 
-fn mod_pow(base: i64, exp: i64, md: i64) -> Value fails { PyErr } {
+fn mod_pow(base: i64, exp: i64, md: i64) -> Value {
     let m = if md < 0 { - md } else { md }
     let mut_b = base % m
     let mut_b = if mut_b < 0 { mut_b + m } else { mut_b }
@@ -1279,8 +1447,12 @@ fn builtin_format(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
 fn builtin_base_repr(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, spec: str, name: str) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     no_kwargs(name, kwargs)?
     need_count(name, args, 1, 1)?
-    let n = range_int(prog, mut vm, args[0])?
-    let formatted = format_value(prog, mut vm, .Int(n), spec)?
+    let mut_v = args[0]
+    if !(mut_v is .Int(_) || mut_v is .Bool(_) || mut_v is .Big(_)) {
+        let n = range_int(prog, mut vm, mut_v)?
+        mut_v = .Int(n)
+    }
+    let formatted = format_value(prog, mut vm, mut_v, spec)?
     new_str(mut vm, formatted)
 }
 
@@ -1418,11 +1590,12 @@ fn builtin_super(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, 
         }
         mut_owner = vm.cur_owner
         // Find the first positional parameter value (self) in the active frame.
-        let fparams = vm.funcs[vm.cur_func.to_u64()].params.clone()
         let mut_self_sym: u32 = vm_intern(mut vm, "self")
-        for p in fparams {
-            if p.kind is .Pos { mut_self_sym = p.name }
-            if p.kind is .Pos { break }
+        if vm.cur_func.to_u64() < vm.funcs.len() {
+            let fparams = vm.funcs[vm.cur_func.to_u64()].params.clone()
+            for p in fparams {
+                if p.kind is .Pos { mut_self_sym = p.name; break }
+            }
         }
         let vars = vm.envs[vm.cur_env.to_u64()].vars.clone()
         let mut_found = false
@@ -1534,7 +1707,9 @@ fn parse_hex_float(s: str) -> f64 fails { PyErr } {
         for j in 0..digits.len() {
             let c = digits.byte(j)
             if c < '0' || c > '9' { fail make_err(CLS_VALUE_ERROR, bad) }
-            mut_e = mut_e * 10 + (c - '0').to_i64()
+            if mut_e < 1000000 {
+                mut_e = mut_e * 10 + (c - '0').to_i64()
+            }
         }
         if eneg { mut_e = - mut_e }
     } else if mut_k < p.len() {
@@ -1559,20 +1734,28 @@ fn range_index(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
     let rid = match args[0] { .Range(r) => r, _ => fail make_err(CLS_TYPE_ERROR, "descriptor requires a range") }
     let r = vm.ranges[rid.to_u64()]
     let x = range_int(prog, mut vm, args[1])?
-    let n = range_len(r)
-    let _ = n
-    let q: i64 = if r.step > 0 {
-        if x < r.start || x >= r.stop || (x - r.start) % r.step != 0 {
+    let q_u: u64 = if r.step > 0 {
+        if x < r.start || x >= r.stop {
             fail make_err(CLS_VALUE_ERROR, "${x} is not in range")
         }
-        (x - r.start) / r.step
+        let dist = x.to_u64().wrapping_sub(r.start.to_u64())
+        let st = r.step.to_u64()
+        if dist % st != 0 {
+            fail make_err(CLS_VALUE_ERROR, "${x} is not in range")
+        }
+        dist / st
     } else {
-        if x > r.start || x <= r.stop || (r.start - x) % (- r.step) != 0 {
+        if x > r.start || x <= r.stop {
             fail make_err(CLS_VALUE_ERROR, "${x} is not in range")
         }
-        (r.start - x) / (- r.step)
+        let dist = r.start.to_u64().wrapping_sub(x.to_u64())
+        let st = 0u64.wrapping_sub(r.step.to_u64())
+        if dist % st != 0 {
+            fail make_err(CLS_VALUE_ERROR, "${x} is not in range")
+        }
+        dist / st
     }
-    .Int(q)
+    big_to_value(mut vm, big_from_u64(q_u, false))
 }
 
 fn range_count(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
@@ -1583,9 +1766,9 @@ fn range_count(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Va
     let r = vm.ranges[rid.to_u64()]
     let x = range_int(prog, mut vm, args[1])?
     let inside = if r.step > 0 {
-        x >= r.start && x < r.stop && (x - r.start) % r.step == 0
+        x >= r.start && x < r.stop && (x.to_u64().wrapping_sub(r.start.to_u64()) % r.step.to_u64()) == 0
     } else {
-        x <= r.start && x > r.stop && (r.start - x) % (- r.step) == 0
+        x <= r.start && x > r.stop && (r.start.to_u64().wrapping_sub(x.to_u64()) % (0u64.wrapping_sub(r.step.to_u64()))) == 0
     }
     .Int(if inside { 1 } else { 0 })
 }
@@ -1629,6 +1812,7 @@ fn builtin_globals(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
             while mut_e != NO_ENV && guard < 10000 {
                 if vm.envs[mut_e.to_u64()].kind is .Module { mut_found = mut_e; break }
                 mut_e = vm.envs[mut_e.to_u64()].parent
+                guard += 1
             }
         }
     }
@@ -1657,9 +1841,13 @@ fn builtin_compile(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32
     let src = mut_src0
     let fname = if args.len() >= 2 && args[1] is .Str(fsid) { str_content(vm, fsid) } else { "<string>" }
     let mode = if args.len() >= 3 && args[2] is .Str(msid) { str_content(vm, msid) } else { "exec" }
-    let wrapped = if mode == "eval" { "__compile_result__ = (${src})" } else { src.clone() }
-    let dp: pythonplon.domain.Program = parse_source(wrapped, fname) catch { e => fail e }
-    let _ = dp
+    if mode == "eval" {
+        let dp = parse_source("", fname) catch { e => fail e }
+        let _ = parse_eval_into(mut dp, src, fname) catch { e => fail e }
+    } else {
+        let dp: pythonplon.domain.Program = parse_source(src, fname) catch { e => fail e }
+        let _ = dp
+    }
     let attrs: Vec<(u32, Value)> = Vec.new()
     let src_sym = vm_intern(mut vm, "co_source")
     attrs.push((src_sym, args[0]))
@@ -1730,7 +1918,8 @@ fn builtin_import(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
     }
     let mut_level: i64 = 0
     if args.len() >= 5 { mut_level = py_index(vm, args[4])? }
-    let level = if mut_level < 0 { 0 } else { mut_level.to_u32() }
+    if mut_level < 0 { fail make_err(CLS_VALUE_ERROR, "level must be >= 0") }
+    let level = mut_level.to_u32()
     let mut_pkg = ""
     if args.len() >= 2 && args[1] is .Dict(gid) {
         let pk = new_str(mut vm, "__package__")
@@ -1741,7 +1930,10 @@ fn builtin_import(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32,
             if dict_get_with_key(prog, mut vm, gid, nk)? is .Some(.Str(sid2)) {
                 let nm = str_content(vm, sid2)
                 let d = nm.rfind(".") ?? std.u64.MAX
-                mut_pkg = if d == std.u64.MAX { nm } else { str_char_slice(nm, 0, d) }
+                mut_pkg = if d == std.u64.MAX { nm } else {
+                    let pv: view str = nm[0..d]
+                    pv.to_owned()
+                }
             }
         }
     }
@@ -1841,18 +2033,25 @@ fn math_arg(args: [Value], i: u64, vm: Vm) -> f64 fails { PyErr } {
     if args.len() <= i {
         fail make_err(CLS_TYPE_ERROR, "math function takes ${i + 1} argument(s)")
     }
+    if args[i] is .Big(bid) {
+        let bf = big_to_f64(vm.bigs.get_cloned(bid.to_u64()) ?? big_zero())
+        if std.f64.is_infinite(bf) { fail make_err(CLS_OVERFLOW_ERROR, "int too large to convert to float") }
+        return bf
+    }
     as_float(args[i]) ?? fail make_err(CLS_TYPE_ERROR, "must be real number, not ${type_name(vm, args[i])}")
 }
 
 fn math_round_like(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, kind: MathUnary) -> Value fails { PyErr } {
-    let _ = vm
     let _ = kwargs
     need_count("math", args, 1, 1)?
+    if args[0] is .Int(n) { return .Int(n) }
+    if args[0] is .Bool(b) { return .Int(if b { 1 } else { 0 }) }
+    if args[0] is .Big(_) { return args[0] }
     let x = math_arg(args, 0, vm)?
     if std.f64.is_nan(x) { fail make_err(CLS_VALUE_ERROR, "cannot convert float NaN to integer") }
     if std.f64.is_infinite(x) { fail make_err(CLS_OVERFLOW_ERROR, "cannot convert float infinity to integer") }
     let r: f64 = if kind is .Floor { std.f64.floor(x) } else if kind is .Ceil { std.f64.ceil(x) } else { if x >= 0.0 { std.f64.floor(x) } else { std.f64.ceil(x) } }
-    .Int(r.to_i64())
+    float_to_py_int(mut vm, r)?
 }
 
 fn math_unary(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, kind: MathUnary) -> Value fails { PyErr } {
@@ -1875,13 +2074,21 @@ fn math_unary(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, kind: Mat
     else if kind is .Sinh { (std.f64.exp(x) - std.f64.exp(- x)) * 0.5 }
     else if kind is .Cosh { (std.f64.exp(x) + std.f64.exp(- x)) * 0.5 }
     else if kind is .Tanh {
-        let ep = std.f64.exp(x)
-        let em = std.f64.exp(- x)
-        (ep - em) / (ep + em)
+        if x > 20.0 { 1.0 }
+        else if x < -20.0 { -1.0 }
+        else {
+            let ep = std.f64.exp(x)
+            let em = std.f64.exp(- x)
+            (ep - em) / (ep + em)
+        }
     }
     else if kind is .Erf { std.f64.erf(x) }
     else if kind is .Erfc { std.f64.erfc(x) }
-    else if kind is .Asinh { std.f64.ln(x + std.f64.sqrt(x * x + 1.0)) }
+    else if kind is .Asinh {
+        let ax = if x < 0.0 { - x } else { x }
+        let r0 = std.f64.ln(ax + std.f64.sqrt(ax * ax + 1.0))
+        if x < 0.0 { - r0 } else { r0 }
+    }
     else if kind is .Acosh {
         if x < 1.0 { fail make_err(CLS_VALUE_ERROR, "math domain error") }
         std.f64.ln(x + std.f64.sqrt(x * x - 1.0))
@@ -1917,14 +2124,30 @@ fn math_binary_f(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>, kind: 
 
 fn math_hypot(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
     let _ = kwargs
-    if args.len() < 1 { fail make_err(CLS_TYPE_ERROR, "hypot expected at least 1 argument") }
-    let total: f64 = 0.0
-    let mut_t = total
-    for a in args {
-        let x = as_float(a) ?? fail make_err(CLS_TYPE_ERROR, "must be real number, not ${type_name(vm, a)}")
-        mut_t += x * x
+    if args.len() == 0 { return .Float(0.0) }
+    let vals: Vec<f64> = Vec.with_capacity(args.len())
+    let mut_max: f64 = 0.0
+    let mut_has_inf = false
+    let mut_has_nan = false
+    for i in 0..args.len() {
+        let x = math_arg(args, i, vm)?
+        if std.f64.is_infinite(x) { mut_has_inf = true }
+        else if std.f64.is_nan(x) { mut_has_nan = true }
+        else {
+            let ax = if x < 0.0 { - x } else { x }
+            if ax > mut_max { mut_max = ax }
+            vals.push(ax)
+        }
     }
-    .Float(std.f64.sqrt(mut_t))
+    if mut_has_inf { return .Float(std.f64.INFINITY) }
+    if mut_has_nan { return .Float(std.f64.NAN) }
+    if mut_max == 0.0 { return .Float(0.0) }
+    let mut_t: f64 = 0.0
+    for ax in vals {
+        let s = ax / mut_max
+        mut_t += s * s
+    }
+    .Float(mut_max * std.f64.sqrt(mut_t))
 }
 
 fn math_frexp(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
@@ -2089,12 +2312,23 @@ fn math_isclose(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Valu
     need_count("isclose", args, 2, 2)?
     let a = math_arg(args, 0, vm)?
     let b = math_arg(args, 1, vm)?
-    let rel_tol = if kw_lookup(vm, kwargs, "rel_tol") is .Some(v) { as_float(v) ?? 1e-09 } else { 1e-09 }
-    let abs_tol = if kw_lookup(vm, kwargs, "abs_tol") is .Some(v) { as_float(v) ?? 0.0 } else { 0.0 }
-    if std.f64.is_nan(a) || std.f64.is_nan(b) { return .Bool(false) }
+    let rel_tol = if kw_lookup(vm, kwargs, "rel_tol") is .Some(v) {
+        as_float(v) ?? fail make_err(CLS_TYPE_ERROR, "must be real number, not ${type_name(vm, v)}")
+    } else { 1e-09 }
+    let abs_tol = if kw_lookup(vm, kwargs, "abs_tol") is .Some(v) {
+        as_float(v) ?? fail make_err(CLS_TYPE_ERROR, "must be real number, not ${type_name(vm, v)}")
+    } else { 0.0 }
+    if rel_tol < 0.0 || abs_tol < 0.0 {
+        fail make_err(CLS_VALUE_ERROR, "tolerances must be non-negative")
+    }
     if a == b { return .Bool(true) }
+    if std.f64.is_infinite(a) || std.f64.is_infinite(b) || std.f64.is_nan(a) || std.f64.is_nan(b) {
+        return .Bool(false)
+    }
     let diff = if a > b { a - b } else { b - a }
-    let tol = rel_tol * (if a > b { a } else { b })
+    let aa = if a < 0.0 { - a } else { a }
+    let ab = if b < 0.0 { - b } else { b }
+    let tol = rel_tol * (if aa > ab { aa } else { ab })
     .Bool(diff <= (if tol > abs_tol { tol } else { abs_tol }))
 }
 
@@ -2109,7 +2343,10 @@ fn math_modf(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value f
     let _ = kwargs
     need_count("modf", args, 1, 1)?
     let x = math_arg(args, 0, vm)?
-    if std.f64.is_infinite(x) { fail make_err(CLS_VALUE_ERROR, "math domain error") }
+    if std.f64.is_infinite(x) {
+        let pair: Vec<Value> = [.Float(std.f64.copysign(0.0, x)), .Float(x)]
+        return new_tuple(mut vm, move pair)
+    }
     let ip = if x >= 0.0 { std.f64.floor(x) } else { std.f64.ceil(x) }
     let frac = x - ip
     let pair: Vec<Value> = [.Float(frac), .Float(ip)]
@@ -2129,24 +2366,27 @@ fn math_remainder(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Va
 }
 
 fn math_lcm(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value fails { PyErr } {
-    let _ = vm
     let _ = kwargs
-    let result: i64 = 1
-    let mut_r = result
+    let mut_r = big_one()
     for a in args {
-        let n = as_int(a) ?? fail make_err(CLS_TYPE_ERROR, "lcm() takes integer arguments")
-        let an = if n < 0 { - n } else { n }
-        if an == 0 { return .Int(0) }
-        // gcd(mut_r, an)
-        let mut_a = mut_r
-        let mut_b = an
-        let going = true
-        while going {
-            if mut_b == 0 { going = false } else { let t = mut_a % mut_b; mut_a = mut_b; mut_b = t }
+        if !is_intlike(a) { fail make_err(CLS_TYPE_ERROR, "lcm() takes integer arguments") }
+        let mut_n = as_big(vm, a) ?? big_zero()
+        if mut_n.neg { mut_n = big_neg(mut_n) }
+        if big_is_zero(mut_n) { return .Int(0) }
+        let mut_x = mut_r.clone()
+        let mut_y = mut_n.clone()
+        while !big_is_zero(mut_y) {
+            let (_q, rem) = big_divmod(mut_x, mut_y.clone())
+            mut_x = mut_y
+            mut_y = rem
         }
-        mut_r = mut_r / mut_a * an
+        let (q, _rem2) = big_divmod(mut_r, mut_x)
+        if big_bit_len(q.clone()) + big_bit_len(mut_n.clone()) > MAX_BIG_BITS {
+            fail make_err(CLS_OVERFLOW_ERROR, "lcm result exceeds maximum integer size")
+        }
+        mut_r = big_mul(q, mut_n)
     }
-    .Int(mut_r)
+    big_to_value(mut vm, mut_r)
 }
 
 fn math_dist(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
@@ -2263,12 +2503,16 @@ fn math_factorial(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Va
     if !is_intlike(args[0]) { fail make_err(CLS_TYPE_ERROR, "factorial() only accepts integral values") }
     let n = as_int(args[0]) ?? fail make_err(CLS_OVERFLOW_ERROR, "factorial argument too large")
     if n < 0 { fail make_err(CLS_VALUE_ERROR, "factorial() not defined for negative values") }
+    if n > 20000 { fail make_err(CLS_OVERFLOW_ERROR, "factorial() argument too large") }
     if n > 20 {
-        let acc = big_one()
-        let mut_a = acc
+        let mut_a = big_one()
         let mut_i: i64 = 2
         while mut_i <= n {
+            if (mut_i & 63) == 0 { vm_tick(mut vm)? }
             mut_a = big_mul(mut_a, big_from_i64(mut_i))
+            if big_bit_len(mut_a) > MAX_BIG_BITS {
+                fail make_err(CLS_OVERFLOW_ERROR, "factorial() result exceeds maximum integer size")
+            }
             mut_i += 1
         }
         return big_to_value(mut vm, mut_a)
@@ -2312,11 +2556,15 @@ fn math_comb(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value f
     if k < 0 { fail make_err(CLS_VALUE_ERROR, "k must be a non-negative integer") }
     if k > n { return .Int(0) }
     let kk = if k > n - k { n - k } else { k }
-    let acc = big_one()
-    let mut_r = acc
+    if kk > 100000 { fail make_err(CLS_OVERFLOW_ERROR, "comb() result exceeds maximum integer size") }
+    let mut_r = big_one()
     for i in 1..=kk {
+        if (i & 63) == 0 { vm_tick(mut vm)? }
         mut_r = big_mul(mut_r, big_from_i64(n - kk + i))
         mut_r = big_div_small(mut_r, i.to_u32())
+        if big_bit_len(mut_r) > MAX_BIG_BITS {
+            fail make_err(CLS_OVERFLOW_ERROR, "comb() result exceeds maximum integer size")
+        }
     }
     big_to_value(mut vm, mut_r)
 }
@@ -2335,10 +2583,14 @@ fn math_perm(mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value f
     if n < 0 { fail make_err(CLS_VALUE_ERROR, "n must be a non-negative integer") }
     if k < 0 { fail make_err(CLS_VALUE_ERROR, "k must be a non-negative integer") }
     if k > n { return .Int(0) }
-    let acc = big_one()
-    let mut_r = acc
+    if k > 20000 { fail make_err(CLS_OVERFLOW_ERROR, "perm() result exceeds maximum integer size") }
+    let mut_r = big_one()
     for i in 0..k {
+        if (i & 63) == 0 { vm_tick(mut vm)? }
         mut_r = big_mul(mut_r, big_from_i64(n - i))
+        if big_bit_len(mut_r) > MAX_BIG_BITS {
+            fail make_err(CLS_OVERFLOW_ERROR, "perm() result exceeds maximum integer size")
+        }
     }
     big_to_value(mut vm, mut_r)
 }
@@ -2349,7 +2601,7 @@ pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Va
     if cid == CLS_GENERIC_ALIAS {
         need_count("GenericAlias", args, 2, 2)?
         let _ = kwargs
-        return new_generic_alias(prog, mut vm, args[0], args[1])?
+        return new_generic_alias(prog, mut vm, args[0], args[1])
     }
     if cid == CLS_PROPERTY {
         return builtin_descriptor_ctor(mut vm, .PropertyCtor, args, kwargs)?
@@ -2431,10 +2683,13 @@ pub fn call_builtin_class(prog: Program, mut vm: Vm, cid: u32, move args: Vec<Va
         }
         let v = args[0]
         if v is .Int(n) {
-            let out: Vec<u8> = Vec.new()
             if n < 0 { fail make_err(CLS_VALUE_ERROR, "negative count") }
-            for _ in 0..n.to_u64() { out.push_byte(0) }
+            if n > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "bytes size exceeds limit") }
+            let out: Vec<u8> = Vec.filled(n.to_u64(), 0)
             return if as_ba { new_bytearray(mut vm, move out) } else { new_bytes(mut vm, move out) }
+        }
+        if v is .Big(_) {
+            fail make_err(CLS_OVERFLOW_ERROR, "cannot fit 'int' into an index-sized integer")
         }
         if v is .Str(_) {
             fail make_err(CLS_TYPE_ERROR, "string argument without an encoding")
@@ -2604,6 +2859,7 @@ fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
     need_count("int", args, 0, 2)?
     let base_v: Option<Value> = if args.len() == 2 { Option.Some(args[1]) } else { kw_lookup(vm, kwargs, "base") }
     if args.len() == 0 {
+        if base_v is .Some(_) { fail make_err(CLS_TYPE_ERROR, "int() missing string argument") }
         return .Int(0)
     }
     let v = args[0]
@@ -2612,7 +2868,10 @@ fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
             if args.len() == 2 || base_v is .Some(_) { fail make_err(CLS_TYPE_ERROR, "int() can't convert non-string with explicit base") }
             .Int(n)
         }
-        .Bool(b) => .Int(if b { 1 } else { 0 }),
+        .Bool(b) => {
+            if args.len() == 2 || base_v is .Some(_) { fail make_err(CLS_TYPE_ERROR, "int() can't convert non-string with explicit base") }
+            .Int(if b { 1 } else { 0 })
+        }
         .Big(_) => {
             if args.len() == 2 || base_v is .Some(_) { fail make_err(CLS_TYPE_ERROR, "int() can't convert non-string with explicit base") }
             v
@@ -2637,19 +2896,59 @@ fn ctor_int(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value
             }
             match parsed {
                 .Some(n) => .Int(n),
-                .None => big_to_value(mut vm, big_from_string(s.trim(), base))
+                .None => big_to_value(mut vm, big_from_string_strict(s.trim(), base)?)
             }
         }
         .Bytes(bid) => {
             let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
-            let s = std.text.from_utf8_lossy(bs)
-            let base: i64 = if base_v is .Some(bv) && !(bv is .None) { as_int(bv) ?? 10 } else { 10 }
-            .Int(parse_py_int(s, base)?)
+            let s = std.text.from_utf8_slice(bs) catch {
+                std.Malformed { .. } => fail make_err(CLS_VALUE_ERROR, "invalid literal for int()")
+            }
+            let base: i64 = if base_v is .Some(bv) && !(bv is .None) { as_int(bv) ?? fail make_err(CLS_TYPE_ERROR, "int() base must be integer") } else { 10 }
+            let parsed: Option<i64> = try {
+                Option.Some(parse_py_int(s, base)?)
+            } catch {
+                e => {
+                    if e.cls == CLS_OVERFLOW_ERROR {
+                        Option.None
+                    } else {
+                        fail e
+                    }
+                }
+            }
+            match parsed {
+                .Some(n) => .Int(n),
+                .None => big_to_value(mut vm, big_from_string_strict(s.trim(), base)?)
+            }
         }
         .Instance(_) => {
+            if byteslike_id(vm, v) is .Some(bid) {
+                let bs = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+                let s = std.text.from_utf8_slice(bs) catch {
+                    std.Malformed { .. } => fail make_err(CLS_VALUE_ERROR, "invalid literal for int()")
+                }
+                let base: i64 = if base_v is .Some(bv) && !(bv is .None) { as_int(bv) ?? fail make_err(CLS_TYPE_ERROR, "int() base must be integer") } else { 10 }
+                let parsed: Option<i64> = try {
+                    Option.Some(parse_py_int(s, base)?)
+                } catch {
+                    e => {
+                        if e.cls == CLS_OVERFLOW_ERROR {
+                            Option.None
+                        } else {
+                            fail e
+                        }
+                    }
+                }
+                return match parsed {
+                    .Some(n) => .Int(n),
+                    .None => big_to_value(mut vm, big_from_string_strict(s.trim(), base)?)
+                }
+            }
+            if args.len() == 2 || base_v is .Some(_) { fail make_err(CLS_TYPE_ERROR, "int() can't convert non-string with explicit base") }
             if get_dunder(mut vm, v, "__int__") is .Some(m) {
                 let r = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
                 if r is .Int(n) { return .Int(n) }
+                if r is .Big(_) { return r }
                 if r is .Bool(b) { return .Int(if b { 1 } else { 0 }) }
             }
             if get_dunder(mut vm, v, "__index__") is .Some(m) {

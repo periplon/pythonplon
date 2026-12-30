@@ -230,9 +230,17 @@ pub fn split_ascii_sep(prog: Program, mut vm: Vm, sid: u32, pid: u32) -> Option<
 
 pub fn join_list_fast(mut vm: Vm, sep_sid: u32, lid: u32) -> Option<Value> {
     let n = vm.lists[lid.to_u64()].len()
+    let sep_len = vm.strings[sep_sid.to_u64()].len()
+    let mut_total: u64 = 0
     let mut_i: u64 = 0
     while mut_i < n {
-        if !(vm.lists[lid.to_u64()][mut_i] is .Str(_)) { return .None }
+        if vm.lists[lid.to_u64()][mut_i] is .Str(sid) {
+            if mut_i > 0 { mut_total += sep_len }
+            mut_total += vm.strings[sid.to_u64()].len()
+            if mut_total > 20_000_000 { return .None }
+        } else {
+            return .None
+        }
         mut_i += 1
     }
     let out: str = ""
@@ -369,8 +377,11 @@ fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Va
         let out: str = ""
         for i in 0..items.len() {
             if items[i] is .Str(sid) {
+                let piece = str_content(vm, sid)
+                let add_len = (if i > 0 { s.len() } else { 0 }) + piece.len()
+                if out.len() + add_len > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "join() output exceeds limit") }
                 if i > 0 { out.push(s) }
-                out.push(str_content(vm, sid))
+                out.push(piece)
             } else {
                 fail make_err(CLS_TYPE_ERROR, "sequence item ${i}: expected str instance, ${type_name(vm, items[i])} found")
             }
@@ -382,7 +393,7 @@ fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Va
         let old = str_arg(vm, args[1], "replace")?
         let new = str_arg(vm, args[2], "replace")?
         let count: i64 = if args.len() == 4 { py_index(vm, args[3])? } else { -1 }
-        return new_str(mut vm, replace_str(s, old, new, count))
+        return new_str(mut vm, replace_str(s, old, new, count)?)
     }
     if b is .StrFind || b is .StrRfind || b is .StrIndex || b is .StrRindex {
         if args.len() < 2 { fail make_err(CLS_TYPE_ERROR, "find() takes at least 1 argument (0 given)") }
@@ -493,6 +504,7 @@ fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Va
         let mut_w = width
         if mut_w <= nchars.to_i64() { return new_str(mut vm, s) }
         let sw = mut_w.to_u64()
+        if sw > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "string width exceeds limit") }
         if b is .StrZfill {
             let sign: u64 = if n > 0 && (s.byte(0) == '+' || s.byte(0) == '-') { 1 } else { 0 }
             let out: str = ""
@@ -501,9 +513,14 @@ fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Va
             out.push(str_char_slice(s, sign, nchars))
             return new_str(mut vm, out)
         }
-        let fill_cp: u32 = if args.len() == 3 { str_char_at(str_arg(vm, args[2], "pad")?, 0) ?? 32 } else { 32 }
+        let fill_cp: u32 = if args.len() == 3 {
+            let fs = str_arg(vm, args[2], "pad")?
+            if str_char_len(fs) != 1 { fail make_err(CLS_TYPE_ERROR, "The fill character must be exactly one character long") }
+            str_char_at(fs, 0) ?? 32
+        } else { 32 }
         let fill: str = std.text.from_scalar(fill_cp)
         let pad = sw - nchars
+        if s.len() + pad * fill.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "string width exceeds limit") }
         let out: str = ""
         if b is .StrLjust {
             out.push(s)
@@ -587,9 +604,13 @@ fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Va
         for cp in str_scalars(s) {
             if cp == 9 {
                 let nsp = if tabsize > 0 { tabsize - (col % tabsize) } else { 0 }
+                if nsp < 0 || out.len() + nsp.to_u64() > 20_000_000 {
+                    fail make_err(CLS_MEMORY_ERROR, "expandtabs() output exceeds limit")
+                }
                 for _ in 0..nsp { out.push(" ") }
-                col += nsp
+                col = add_checked(col, nsp) ?? fail make_err(CLS_OVERFLOW_ERROR, "new string is too long")
             } else {
+                if out.len() + 4 > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "expandtabs() output exceeds limit") }
                 out.push_scalar(cp)
                 if cp == 10 || cp == 13 { col = 0 } else { col += 1 }
             }
@@ -601,40 +622,67 @@ fn str_method_core(prog: Program, mut vm: Vm, b: BuiltinId, s: str, args: Vec<Va
         let table = args[1]
         if table is .Dict(did) {
             let out = ""
-            let n = str_char_len(s)
-            for i in 0..n {
-                let cp = str_char_at(s, i) ?? 0
+            let cs = str_scalars(s)
+            for cp in cs {
                 let key: Value = .Int(cp.to_i64())
                 match dict_get_with_key(prog, mut vm, did, key)? {
                     .Some(v) => {
                         if v is .None {
                         } else if v is .Int(nv) {
+                            if nv < 0 || nv > 0x10FFFF || (nv >= 0xD800 && nv <= 0xDFFF) {
+                                fail make_err(CLS_VALUE_ERROR, "character mapping must be in range(0x110000)")
+                            }
+                            if out.len() + 4 > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "translate() output exceeds limit") }
                             out.push_scalar(nv.to_u32())
                         } else if v is .Str(sid2) {
-                            out.push(str_content(vm, sid2))
+                            let rep = str_content(vm, sid2)
+                            if out.len() + rep.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "translate() output exceeds limit") }
+                            out.push(rep)
                         } else {
                             fail make_err(CLS_TYPE_ERROR, "character mapping must return integer, None or str")
                         }
                     }
-                    .None => out.push_scalar(cp)
+                    .None => {
+                        if out.len() + 4 > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "translate() output exceeds limit") }
+                        out.push_scalar(cp)
+                    }
                 }
             }
             return new_str(mut vm, out)
         }
         if table is .Instance(_) {
             let out = ""
-            let n = str_char_len(s)
-            for i in 0..n {
-                let cp = str_char_at(s, i) ?? 0
+            let cs = str_scalars(s)
+            for cp in cs {
                 let key: Value = .Int(cp.to_i64())
-                let v = subscript_get(prog, mut vm, table, key)?
-                if v is .None {
-                } else if v is .Int(nv) {
-                    out.push_scalar(nv.to_u32())
-                } else if v is .Str(sid2) {
-                    out.push(str_content(vm, sid2))
-                } else {
-                    fail make_err(CLS_TYPE_ERROR, "character mapping must return integer, None or str")
+                let opt_v: Option<Value> = try {
+                    .Some(subscript_get(prog, mut vm, table, key)?)
+                } catch {
+                    e => {
+                        if is_subclass(vm, e.cls, CLS_LOOKUP_ERROR)? { .None } else { fail e }
+                    }
+                }
+                match opt_v {
+                    .None => {
+                        if out.len() + 4 > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "translate() output exceeds limit") }
+                        out.push_scalar(cp)
+                    }
+                    .Some(v) => {
+                        if v is .None {
+                        } else if v is .Int(nv) {
+                            if nv < 0 || nv > 0x10FFFF || (nv >= 0xD800 && nv <= 0xDFFF) {
+                                fail make_err(CLS_VALUE_ERROR, "character mapping must be in range(0x110000)")
+                            }
+                            if out.len() + 4 > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "translate() output exceeds limit") }
+                            out.push_scalar(nv.to_u32())
+                        } else if v is .Str(sid2) {
+                            let rep = str_content(vm, sid2)
+                            if out.len() + rep.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "translate() output exceeds limit") }
+                            out.push(rep)
+                        } else {
+                            fail make_err(CLS_TYPE_ERROR, "character mapping must return integer, None or str")
+                        }
+                    }
                 }
             }
             return new_str(mut vm, out)
@@ -685,7 +733,7 @@ fn str_arg(vm: Vm, v: Value, name: str) -> str fails { PyErr } {
     }
 }
 
-fn map_case(s: str, upper: bool, _dummy: bool) -> str {
+priv fn map_case(s: str, upper: bool, _dummy: bool) -> str {
     let out: str = ""
     for cp in str_scalars(s) {
         if upper {
@@ -826,10 +874,8 @@ fn split_impl(prog: Program, mut vm: Vm, s: str, args: Vec<Value>, kwargs: Vec<(
                 if mut_end < 0 { going = false } else {
                     let e = mut_end.to_u64() + 1
                     if maxsplit >= 0 && splits >= maxsplit {
-                        // Remaining leading part (with leading spaces stripped)
-                        let mut_st: u64 = 0
-                        while mut_st < e && is_space_cp(cs[mut_st]) { mut_st += 1 }
-                        parts.push(new_str(mut vm, scalars_str(cs[mut_st..e])))
+                        // Remaining leading part preserves leading whitespace (CPython rsplit).
+                        parts.push(new_str(mut vm, scalars_str(cs[0..e])))
                         going = false
                     } else {
                         let mut_st = mut_end.to_u64()
@@ -946,17 +992,20 @@ fn splitlines_impl(prog: Program, mut vm: Vm, s: str, args: Vec<Value>) -> Value
     new_list(mut vm, move parts)
 }
 
-fn replace_str(s: str, old: str, new: str, count: i64) -> str {
+fn replace_str(s: str, old: str, new: str, count: i64) -> str fails { PyErr } {
     if count == 0 { return s.clone() }
     if old.len() == 0 {
         let out: str = ""
         let cs = str_scalars(s)
         let mut_left = count
+        if new.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
         out.push(new)
         if mut_left > 0 { mut_left -= 1 }
         for i in 0..cs.len() {
+            if out.len() + 4 > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
             out.push_scalar(cs[i])
             if mut_left != 0 {
+                if out.len() + new.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
                 out.push(new)
                 if mut_left > 0 { mut_left -= 1 }
             }
@@ -969,18 +1018,24 @@ fn replace_str(s: str, old: str, new: str, count: i64) -> str {
     let going = true
     while going {
         if count >= 0 && done >= count {
-            out.push(part_str(s, mut_pos, s.len()))
+            let tail = part_str(s, mut_pos, s.len())
+            if out.len() + tail.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
+            out.push(tail)
             going = false
         } else {
             match find_from_byte(s, old, mut_pos) {
                 .Some(pos) => {
-                    out.push(part_str(s, mut_pos, pos))
+                    let seg = part_str(s, mut_pos, pos)
+                    if out.len() + seg.len() + new.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
+                    out.push(seg)
                     out.push(new)
                     mut_pos = pos + old.len()
                     done = done + 1
                 }
                 .None => {
-                    out.push(part_str(s, mut_pos, s.len()))
+                    let tail = part_str(s, mut_pos, s.len())
+                    if out.len() + tail.len() > 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "replace() output exceeds limit") }
+                    out.push(tail)
                     going = false
                 }
             }

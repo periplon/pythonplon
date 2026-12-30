@@ -22,7 +22,7 @@ last_total = total
     if !(quick.exit_code == 0 && limited.exit_code == 0 && clocked.exit_code == 0) { return 1 }
     let r = pythonplon.app.run_embedded(source, bindings)
     if r.outcome.stdout.len() > 0 { std.sys.Stdio.write_out(r.outcome.stdout)? }
-    if r.outcome.stderr.len() > 0 { std.sys.Stdio.write_out(r.outcome.stderr)? }
+    if r.outcome.stderr.len() > 0 { std.sys.Stdio.eprintln(r.outcome.stderr) }
     // Read a scalar back out of the Python namespace.
     for pair in r.globals {
         if pair.0 == "last_total" {

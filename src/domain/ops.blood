@@ -282,8 +282,29 @@ pub fn truthy(prog: Program, mut vm: Vm, v: Value) -> bool needs {std.sys.Fs, st
 // ---- equality and ordering -----------------------------------------------
 
 pub fn py_eq(prog: Program, mut vm: Vm, a: Value, b: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+    if vm.eq_depth >= 200 {
+        fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded in comparison")
+    }
+    vm.eq_depth += 1
+    let r = py_eq_inner(prog, mut vm, a, b) catch { e => {
+        vm.eq_depth -= 1
+        fail e
+    }}
+    vm.eq_depth -= 1
+    r
+}
+
+priv fn py_eq_inner(prog: Program, mut vm: Vm, a: Value, b: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     // Numeric cross-type equality (bool is an int; big ints compare exactly).
     if is_numlike(a) && is_numlike(b) {
+        if a is .Complex(ca_id) && is_intlike(b) {
+            let ca = complex_value(vm, ca_id)
+            return ca.im == 0.0 && eq_int_float(vm, b, ca.re)
+        }
+        if b is .Complex(cb_id) && is_intlike(a) {
+            let cb = complex_value(vm, cb_id)
+            return cb.im == 0.0 && eq_int_float(vm, a, cb.re)
+        }
         if a is .Complex(_) || b is .Complex(_) {
             let ca = to_complex(vm, a) ?? ComplexObj { re: 0.0, im: 0.0 }
             let cb = to_complex(vm, b) ?? ComplexObj { re: 0.0, im: 0.0 }
@@ -368,11 +389,7 @@ fn bytes_equal(vm: Vm, x: u32, y: u32) -> bool {
 }
 
 fn list_eq(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
-    vm.eq_depth += 1
-    if vm.eq_depth > 200 { vm.eq_depth -= 1; fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded in comparison") }
-    let r = list_eq_inner(prog, mut vm, x, y) catch { e => { vm.eq_depth -= 1; fail e } }
-    vm.eq_depth -= 1
-    r
+    list_eq_inner(prog, mut vm, x, y)?
 }
 
 fn list_eq_inner(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
@@ -381,17 +398,14 @@ fn list_eq_inner(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool needs {std.s
     let b = vm.lists.get_cloned(y.to_u64()) ?? Vec.new()
     if a.len() != b.len() { return false }
     for i in 0..a.len() {
-        if !py_eq(prog, mut vm, a[i], b[i])? { return false }
+        if (i & 63) == 63 { vm_tick(mut vm)? }
+        if !values_identical(a[i], b[i]) && !py_eq(prog, mut vm, a[i], b[i])? { return false }
     }
     true
 }
 
 fn tuple_eq(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
-    vm.eq_depth += 1
-    if vm.eq_depth > 200 { vm.eq_depth -= 1; fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded in comparison") }
-    let r = tuple_eq_inner(prog, mut vm, x, y) catch { e => { vm.eq_depth -= 1; fail e } }
-    vm.eq_depth -= 1
-    r
+    tuple_eq_inner(prog, mut vm, x, y)?
 }
 
 fn tuple_eq_inner(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
@@ -400,17 +414,14 @@ fn tuple_eq_inner(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool needs {std.
     let b = vm.tuples.get_cloned(y.to_u64()) ?? Vec.new()
     if a.len() != b.len() { return false }
     for i in 0..a.len() {
-        if !py_eq(prog, mut vm, a[i], b[i])? { return false }
+        if (i & 63) == 63 { vm_tick(mut vm)? }
+        if !values_identical(a[i], b[i]) && !py_eq(prog, mut vm, a[i], b[i])? { return false }
     }
     true
 }
 
 fn dict_eq(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
-    vm.eq_depth += 1
-    if vm.eq_depth > 200 { vm.eq_depth -= 1; fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded in comparison") }
-    let r = dict_eq_inner(prog, mut vm, x, y) catch { e => { vm.eq_depth -= 1; fail e } }
-    vm.eq_depth -= 1
-    r
+    dict_eq_inner(prog, mut vm, x, y)?
 }
 
 fn dict_eq_inner(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
@@ -418,9 +429,12 @@ fn dict_eq_inner(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool needs {std.s
     let a = vm.dicts.get_cloned(x.to_u64()) ?? Vec.new()
     let b = vm.dicts.get_cloned(y.to_u64()) ?? Vec.new()
     if a.len() != b.len() { return false }
+    let mut_i: u64 = 0
     for pair in a {
+        if (mut_i & 63) == 63 { vm_tick(mut vm)? }
+        mut_i += 1
         match dict_get_with_key(prog, mut vm, y, pair.0)? {
-            .Some(v) => if !py_eq(prog, mut vm, pair.1, v)? { return false }
+            .Some(v) => if !values_identical(pair.1, v) && !py_eq(prog, mut vm, pair.1, v)? { return false }
             .None => return false
         }
     }
@@ -432,7 +446,10 @@ fn set_eq(prog: Program, mut vm: Vm, x: u32, y: u32) -> bool needs {std.sys.Fs, 
     let a = vm.sets.get_cloned(x.to_u64()) ?? Vec.new()
     let b = vm.sets.get_cloned(y.to_u64()) ?? Vec.new()
     if a.len() != b.len() { return false }
+    let mut_i: u64 = 0
     for item in a {
+        if (mut_i & 63) == 63 { vm_tick(mut vm)? }
+        mut_i += 1
         if set_index(prog, mut vm, y, item)? is .None { return false }
     }
     true
@@ -483,6 +500,19 @@ fn instance_eq(prog: Program, mut vm: Vm, inst: Value, other: Value) -> bool nee
 
 /// Python ordering for `<`, `<=`, `>`, `>=`: -1, 0, 1.
 pub fn py_order(prog: Program, mut vm: Vm, a: Value, b: Value, opname: str) -> i32 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+    if vm.eq_depth >= 200 {
+        fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded in comparison")
+    }
+    vm.eq_depth += 1
+    let r = py_order_inner(prog, mut vm, a, b, opname) catch { e => {
+        vm.eq_depth -= 1
+        fail e
+    }}
+    vm.eq_depth -= 1
+    r
+}
+
+priv fn py_order_inner(prog: Program, mut vm: Vm, a: Value, b: Value, opname: str) -> i32 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     if a is .Complex(_) || b is .Complex(_) {
         if is_numlike(a) && is_numlike(b) {
             fail make_err(CLS_TYPE_ERROR, "'${opname}' not supported between instances of '${type_name(vm, a)}' and '${type_name(vm, b)}'")
@@ -585,7 +615,7 @@ fn seq_order_lists(prog: Program, mut vm: Vm, x: u32, y: u32, opname: str) -> i3
     let b = vm.lists.get_cloned(y.to_u64()) ?? Vec.new()
     let n = if a.len() < b.len() { a.len() } else { b.len() }
     for i in 0..n {
-        if !py_eq(prog, mut vm, a[i], b[i])? {
+        if !values_identical(a[i], b[i]) && !py_eq(prog, mut vm, a[i], b[i])? {
             return py_order(prog, mut vm, a[i], b[i], opname)?
         }
     }
@@ -597,7 +627,7 @@ fn seq_order_tuples(prog: Program, mut vm: Vm, x: u32, y: u32, opname: str) -> i
     let b = vm.tuples.get_cloned(y.to_u64()) ?? Vec.new()
     let n = if a.len() < b.len() { a.len() } else { b.len() }
     for i in 0..n {
-        if !py_eq(prog, mut vm, a[i], b[i])? {
+        if !values_identical(a[i], b[i]) && !py_eq(prog, mut vm, a[i], b[i])? {
             return py_order(prog, mut vm, a[i], b[i], opname)?
         }
     }
@@ -711,7 +741,24 @@ pub fn rich_cmp(prog: Program, mut vm: Vm, op: CmpOp, a: Value, b: Value) -> boo
     }
 }
 
+priv fn set_cmp_op(prog: Program, mut vm: Vm, op: CmpOp, xa: u32, xb: u32) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+    let la = vm.sets[xa.to_u64()].len()
+    let lb = vm.sets[xb.to_u64()].len()
+    match op {
+        .Lt => la < lb && set_subset_of(prog, mut vm, xa, xb)?,
+        .Le => la <= lb && set_subset_of(prog, mut vm, xa, xb)?,
+        .Gt => la > lb && set_subset_of(prog, mut vm, xb, xa)?,
+        .Ge => la >= lb && set_subset_of(prog, mut vm, xb, xa)?,
+        _ => false,
+    }
+}
+
 pub fn compare_op(prog: Program, mut vm: Vm, op: CmpOp, a: Value, b: Value) -> bool needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+    if (op is .Lt || op is .Le || op is .Gt || op is .Ge) {
+        if setlike_id(vm, a) is .Some(xa) && setlike_id(vm, b) is .Some(xb) {
+            return set_cmp_op(prog, mut vm, op, xa, xb)?
+        }
+    }
     match op {
         .Eq => py_eq(prog, mut vm, a, b)?,
         .Ne => !py_eq(prog, mut vm, a, b)?,
@@ -781,18 +828,10 @@ pub fn py_contains(prog: Program, mut vm: Vm, container: Value, item: Value) -> 
             false
         }
         .Set(id) => {
-            let items = vm.sets.get_cloned(id.to_u64()) ?? Vec.new()
-            for x in items {
-                if values_identical(x, item) || py_eq(prog, mut vm, x, item)? { return true }
-            }
-            false
+            set_index(prog, mut vm, id, item)? is .Some(_)
         }
         .Dict(id) => {
-            let entries = vm.dicts.get_cloned(id.to_u64()) ?? Vec.new()
-            for pair in entries {
-                if values_identical(pair.0, item) || py_eq(prog, mut vm, pair.0, item)? { return true }
-            }
-            false
+            dict_find(prog, mut vm, id, item)? is .Some(_)
         }
         .Str(id) => {
             if item is .Str(sub) {
@@ -828,26 +867,23 @@ pub fn py_contains(prog: Program, mut vm: Vm, container: Value, item: Value) -> 
                 fail make_err(CLS_TYPE_ERROR, "a bytes-like object is required, not '${type_name(vm, item)}'")
             }
             if frozenset_id(vm, container) is .Some(fsid) {
-                let items = vm.sets.get_cloned(fsid.to_u64()) ?? Vec.new()
-                for x in items { if py_eq(prog, mut vm, x, item)? { return true } }
-                return false
+                return set_index(prog, mut vm, fsid, item)? is .Some(_)
             }
             if container is .Instance(iid) {
                 let vcls = inst_class(vm, iid.to_u64())
                 if (vcls == CLS_DICT_KEYS || vcls == CLS_DICT_VALUES || vcls == CLS_DICT_ITEMS) && dict_view_dict_id(vm, iid) is .Some(did) {
-                    let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
                     if vcls == CLS_DICT_KEYS {
-                        for pair in entries { if py_eq(prog, mut vm, pair.0, item)? { return true } }
-                        return false
+                        return dict_find(prog, mut vm, did, item)? is .Some(_)
                     }
+                    let entries = vm.dicts.get_cloned(did.to_u64()) ?? Vec.new()
                     if vcls == CLS_DICT_VALUES {
-                        for pair in entries { if py_eq(prog, mut vm, pair.1, item)? { return true } }
+                        for pair in entries { if values_identical(pair.1, item) || py_eq(prog, mut vm, pair.1, item)? { return true } }
                         return false
                     }
                     for pair in entries {
                         if item is .Tuple(tid) {
                             let elems = vm.tuples.get_cloned(tid.to_u64()) ?? Vec.new()
-                            if elems.len() == 2 && py_eq(prog, mut vm, elems[0], pair.0)? && py_eq(prog, mut vm, elems[1], pair.1)? { return true }
+                            if elems.len() == 2 && (values_identical(elems[0], pair.0) || py_eq(prog, mut vm, elems[0], pair.0)?) && (values_identical(elems[1], pair.1) || py_eq(prog, mut vm, elems[1], pair.1)?) { return true }
                         }
                     }
                     return false
@@ -860,8 +896,9 @@ pub fn py_contains(prog: Program, mut vm: Vm, container: Value, item: Value) -> 
             let it = py_iter(prog, mut vm, container)?
             let searching = true
             while searching {
+                vm_tick(mut vm)?
                 match py_next(prog, mut vm, it)? {
-                    .Some(x) => if py_eq(prog, mut vm, x, item)? { return true }
+                    .Some(x) => if values_identical(x, item) || py_eq(prog, mut vm, x, item)? { return true }
                     .None => searching = false
                 }
             }
@@ -871,8 +908,9 @@ pub fn py_contains(prog: Program, mut vm: Vm, container: Value, item: Value) -> 
             let it = py_iter(prog, mut vm, container)?
             let searching = true
             while searching {
+                vm_tick(mut vm)?
                 match py_next(prog, mut vm, it)? {
-                    .Some(x) => if py_eq(prog, mut vm, x, item)? { return true }
+                    .Some(x) => if values_identical(x, item) || py_eq(prog, mut vm, x, item)? { return true }
                     .None => searching = false
                 }
             }
@@ -955,6 +993,9 @@ pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value
     match op {
         .Add => {
             if a is .Str(x) && b is .Str(y) {
+                if vm.strings[x.to_u64()].len() + vm.strings[y.to_u64()].len() > 20_000_000 {
+                    fail make_err(CLS_MEMORY_ERROR, "concatenated string exceeds limit")
+                }
                 let s = str_content(vm, x)
                 s.push(vm.strings[y.to_u64()])
                 return new_str_owned(mut vm, s)
@@ -963,6 +1004,9 @@ pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value
                 fail make_err(CLS_TYPE_ERROR, "can only concatenate str (not \"${type_name(vm, b)}\") to str")
             }
             if byteslike_id(vm, a) is .Some(x) && byteslike_id(vm, b) is .Some(y) {
+                if vm.bytes_objs[x.to_u64()].len() + vm.bytes_objs[y.to_u64()].len() > 20_000_000 {
+                    fail make_err(CLS_MEMORY_ERROR, "concatenated bytes exceeds limit")
+                }
                 let mut_b = vm.bytes_objs.get_cloned(x.to_u64()) ?? Vec.new()
                 let bs = vm.bytes_objs.get_cloned(y.to_u64()) ?? Vec.new()
                 for c in bs { mut_b.push_byte(c) }
@@ -970,12 +1014,18 @@ pub fn bin_op(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value
                 return new_bytes(mut vm, move mut_b)
             }
             if a is .List(x) && b is .List(y) {
+                if vm.lists[x.to_u64()].len() + vm.lists[y.to_u64()].len() > 20_000_000 {
+                    fail make_err(CLS_MEMORY_ERROR, "concatenated list exceeds limit")
+                }
                 let mut_l = vm.lists.get_cloned(x.to_u64()) ?? Vec.new()
                 let ys = vm.lists.get_cloned(y.to_u64()) ?? Vec.new()
                 for e in ys { mut_l.push(e) }
                 return new_list(mut vm, move mut_l)
             }
             if a is .Tuple(x) && b is .Tuple(y) {
+                if vm.tuples[x.to_u64()].len() + vm.tuples[y.to_u64()].len() > 20_000_000 {
+                    fail make_err(CLS_MEMORY_ERROR, "concatenated tuple exceeds limit")
+                }
                 let mut_l = vm.tuples.get_cloned(x.to_u64()) ?? Vec.new()
                 let ys = vm.tuples.get_cloned(y.to_u64()) ?? Vec.new()
                 for e in ys { mut_l.push(e) }
@@ -1098,40 +1148,42 @@ fn repeat_n(mut vm: Vm, v: Value) -> i64 fails { PyErr } {
 
 fn str_repeat(mut vm: Vm, sval: Value, n: i64) -> Value fails { PyErr } {
     let s = if sval is .Str(id) { str_content(vm, id) } else { "" }
-    if n > 0 && s.len() > 0 && n.to_u64() > 20_000_000 / s.len() {
+    if n <= 0 || s.len() == 0 { return new_str(mut vm, "") }
+    if n.to_u64() > 20_000_000 / s.len() {
         fail make_err(CLS_MEMORY_ERROR, "repeated sequence is too long")
     }
     let out: str = ""
-    if n > 0 {
-        for _ in 0..n.to_u64() { out.push(s) }
+    for ri in 0..n.to_u64() {
+        if (ri & 4095) == 4095 { vm_tick(mut vm)? }
+        out.push(s)
     }
     new_str(mut vm, out)
 }
 
 fn list_repeat(mut vm: Vm, lval: Value, n: i64) -> Value fails { PyErr } {
     let items = if lval is .List(id) { vm.lists.get_cloned(id.to_u64()) ?? Vec.new() } else { Vec.new() }
-    if n > 0 && items.len() > 0 && n.to_u64() > 20_000_000 / items.len() {
+    if n <= 0 || items.len() == 0 { return new_list(mut vm, Vec.new()) }
+    if n.to_u64() > 20_000_000 / items.len() {
         fail make_err(CLS_MEMORY_ERROR, "repeated sequence is too long")
     }
-    let out: Vec<Value> = Vec.new()
-    if n > 0 {
-        for _ in 0..n.to_u64() {
-            for x in items { out.push(x) }
-        }
+    let out: Vec<Value> = Vec.with_capacity(n.to_u64() * items.len())
+    for ri in 0..n.to_u64() {
+        if (ri & 4095) == 4095 { vm_tick(mut vm)? }
+        for x in items { out.push(x) }
     }
     new_list(mut vm, move out)
 }
 
 fn tuple_repeat(mut vm: Vm, lval: Value, n: i64) -> Value fails { PyErr } {
     let items = if lval is .Tuple(id) { vm.tuples.get_cloned(id.to_u64()) ?? Vec.new() } else { Vec.new() }
-    if n > 0 && items.len() > 0 && n.to_u64() > 20_000_000 / items.len() {
+    if n <= 0 || items.len() == 0 { return new_tuple(mut vm, Vec.new()) }
+    if n.to_u64() > 20_000_000 / items.len() {
         fail make_err(CLS_MEMORY_ERROR, "repeated sequence is too long")
     }
-    let out: Vec<Value> = Vec.new()
-    if n > 0 {
-        for _ in 0..n.to_u64() {
-            for x in items { out.push(x) }
-        }
+    let out: Vec<Value> = Vec.with_capacity(n.to_u64() * items.len())
+    for ri in 0..n.to_u64() {
+        if (ri & 4095) == 4095 { vm_tick(mut vm)? }
+        for x in items { out.push(x) }
     }
     new_tuple(mut vm, move out)
 }
@@ -1141,14 +1193,16 @@ fn bytes_repeat(mut vm: Vm, lval: Value, n: i64) -> Value fails { PyErr } {
         .Some(id) => vm.bytes_objs.get_cloned(id.to_u64()) ?? Vec.new(),
         .None => Vec.new(),
     }
-    if n > 0 && items.len() > 0 && n.to_u64() > 20_000_000 / items.len() {
+    if n <= 0 || items.len() == 0 {
+        return if lval is .Instance(_) { new_bytearray(mut vm, Vec.new()) } else { new_bytes(mut vm, Vec.new()) }
+    }
+    if n.to_u64() > 20_000_000 / items.len() {
         fail make_err(CLS_MEMORY_ERROR, "repeated sequence is too long")
     }
-    let out: Vec<u8> = Vec.new()
-    if n > 0 {
-        for _ in 0..n.to_u64() {
-            for x in items { out.push_byte(x) }
-        }
+    let out: Vec<u8> = Vec.with_capacity(n.to_u64() * items.len())
+    for ri in 0..n.to_u64() {
+        if (ri & 4095) == 4095 { vm_tick(mut vm)? }
+        for x in items { out.push_byte(x) }
     }
     if lval is .Instance(_) { return new_bytearray(mut vm, move out) }
     new_bytes(mut vm, move out)
@@ -1203,25 +1257,23 @@ fn int_bin(prog: Program, mut vm: Vm, op: BinOp, x: i64, y: i64) -> Value fails 
     }
 }
 
-@overflow(wrap)
 fn wrap_div(a: i64, b: i64) -> i64 { a / b }
 
-@overflow(wrap)
 fn wrap_rem(a: i64, b: i64) -> i64 { a % b }
 
-fn overflow_int(mut vm: Vm, x: i64, y: i64, op: BinOp) -> Value fails { PyErr } {
-    fail num_bin_err(dunder_symbol(op), .Int(x), .Int(y), vm)
-}
-
 fn pow_int(prog: Program, mut vm: Vm, base: i64, exp: i64) -> Value fails { PyErr } {
+    let _ = prog
     if exp < 0 {
         if base == 0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "0.0 cannot be raised to a negative power") }
         if base == 1 { return .Float(1.0) }
         if base == -1 { return .Float(if (exp & 1) == 0 { 1.0 } else { -1.0 }) }
-        if exp == std.i64.MIN { fail make_err(CLS_OVERFLOW_ERROR, "integer overflow in pow") }
+        if exp < -1074 { return .Float(0.0) }
         let bp = big_pow(big_from_i64(base), (- exp).to_u64())
         return .Float(1.0 / big_to_f64(bp))
     }
+    if base == 0 { return .Int(if exp == 0 { 1 } else { 0 }) }
+    if base == 1 { return .Int(1) }
+    if base == -1 { return .Int(if (exp & 1) == 0 { 1 } else { -1 }) }
     let result: i64 = 1
     let b0 = base
     let e0 = exp
@@ -1250,7 +1302,13 @@ fn pow_int(prog: Program, mut vm: Vm, base: i64, exp: i64) -> Value fails { PyEr
         }
     }
     if overflow {
-        return big_to_value(mut vm, big_pow(big_from_i64(base), exp.to_u64()))
+        let ab = big_from_i64(base)
+        let bbits = big_bit_len(ab)
+        let eu = exp.to_u64()
+        if bbits > 1 && eu > MAX_BIG_BITS / (bbits - 1) {
+            fail make_err(CLS_MEMORY_ERROR, "integer exponentiation result exceeds size limit")
+        }
+        return big_to_value(mut vm, big_pow(ab, eu))
     }
     .Int(mut_r)
 }
@@ -1292,6 +1350,30 @@ fn float_bin(prog: Program, mut vm: Vm, op: BinOp, x: f64, y: f64) -> Value fail
     }
 }
 
+priv fn big_true_div(a: BigInt, b: BigInt) -> f64 fails { PyErr } {
+    if big_is_zero(a) { return if b.neg { -0.0 } else { 0.0 } }
+    let fa = big_to_f64(a)
+    let fb = big_to_f64(b)
+    if std.f64.is_finite(fa) && std.f64.is_finite(fb) {
+        let q = fa / fb
+        if std.f64.is_infinite(q) { fail make_err(CLS_OVERFLOW_ERROR, "integer division result too large for a float") }
+        return q
+    }
+    let ba_bits = big_bit_len(a).to_i64()
+    let bb_bits = big_bit_len(b).to_i64()
+    let diff = ba_bits - bb_bits
+    if diff > 1024 { fail make_err(CLS_OVERFLOW_ERROR, "integer division result too large for a float") }
+    if diff < -1076 { return if a.neg != b.neg { -0.0 } else { 0.0 } }
+    let shift_a: i64 = if ba_bits > 64 { ba_bits - 64 } else { 0 }
+    let shift_b: i64 = if bb_bits > 64 { bb_bits - 64 } else { 0 }
+    let ta = big_to_f64(big_shr(BigInt { neg: false, limbs: a.limbs.clone() }, shift_a))
+    let tb = big_to_f64(big_shr(BigInt { neg: false, limbs: b.limbs.clone() }, shift_b))
+    let scale = shift_a - shift_b
+    let res = (ta / tb) * std.f64.exp2(scale.to_f64())
+    if std.f64.is_infinite(res) { fail make_err(CLS_OVERFLOW_ERROR, "integer division result too large for a float") }
+    if a.neg != b.neg { - res } else { res }
+}
+
 fn big_bin(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value fails { PyErr } {
     let _ = prog
     let ba = as_big(vm, a) ?? big_zero()
@@ -1299,13 +1381,18 @@ fn big_bin(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value fa
     match op {
         .Add => big_to_value(mut vm, big_add(ba, bb)),
         .Sub => big_to_value(mut vm, big_sub(ba, bb)),
-        .Mul => big_to_value(mut vm, big_mul(ba, bb)),
+        .Mul => {
+            if big_bit_len(ba) + big_bit_len(bb) > MAX_BIG_BITS {
+                fail make_err(CLS_MEMORY_ERROR, "integer multiplication result exceeds size limit")
+            }
+            big_to_value(mut vm, big_mul(ba, bb))
+        }
         .Div => {
             if big_is_zero(bb) {
                 if a is .Float(_) || b is .Float(_) { fail make_err(CLS_ZERO_DIVISION_ERROR, "float division by zero") }
                 fail make_err(CLS_ZERO_DIVISION_ERROR, "division by zero")
             }
-            .Float(num_to_f64(vm, a) / num_to_f64(vm, b))
+            .Float(big_true_div(ba, bb)?)
         }
         .FloorDiv => {
             if big_is_zero(bb) {
@@ -1328,23 +1415,45 @@ fn big_bin(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Value fa
         .Pow => {
             if bb.neg {
                 if big_is_zero(ba) { fail make_err(CLS_ZERO_DIVISION_ERROR, "0.0 cannot be raised to a negative power") }
-                let e = big_fits_i64(bb) ?? fail make_err(CLS_OVERFLOW_ERROR, "exponent too large")
-                if e == std.i64.MIN { fail make_err(CLS_OVERFLOW_ERROR, "exponent too large") }
-                let bp = big_pow(ba, (- e).to_u64())
-                return .Float(1.0 / big_to_f64(bp))
+                let abs_one = big_bit_len(ba) == 1
+                if abs_one {
+                    let is_odd = bb.limbs.len() > 0 && (bb.limbs[0] & 1) != 0
+                    return .Float(if ba.neg && is_odd { -1.0 } else { 1.0 })
+                }
+                let e_opt = big_fits_i64(bb)
+                match e_opt {
+                    .None => return .Float(0.0)
+                    .Some(e) => {
+                        if e < -1074 { return .Float(0.0) }
+                        let bp = big_pow(ba, (- e).to_u64())
+                        return .Float(1.0 / big_to_f64(bp))
+                    }
+                }
+            }
+            if big_is_zero(ba) { return .Int(if big_is_zero(bb) { 1 } else { 0 }) }
+            if big_bit_len(ba) == 1 {
+                let is_odd = bb.limbs.len() > 0 && (bb.limbs[0] & 1) != 0
+                return .Int(if ba.neg && is_odd { -1 } else { 1 })
             }
             let e = big_fits_i64(bb) ?? fail make_err(CLS_OVERFLOW_ERROR, "exponent too large")
-            big_to_value(mut vm, big_pow(ba, e.to_u64()))
+            let eu = e.to_u64()
+            let bbits = big_bit_len(ba)
+            if bbits > 1 && eu > MAX_BIG_BITS / (bbits - 1) {
+                fail make_err(CLS_MEMORY_ERROR, "integer exponentiation result exceeds size limit")
+            }
+            big_to_value(mut vm, big_pow(ba, eu))
         }
         .LShift => {
             if bb.neg { fail make_err(CLS_VALUE_ERROR, "negative shift count") }
+            if big_is_zero(ba) { return .Int(0) }
             let e = big_fits_i64(bb)
             if e is .None {
-                if big_is_zero(ba) { return .Int(0) }
                 fail make_err(CLS_OVERFLOW_ERROR, "shift count too large")
             }
             let n = e ?? 0
-            if n > 1000000 { fail make_err(CLS_OVERFLOW_ERROR, "shift count too large") }
+            if n < 0 || n.to_u64() > MAX_BIG_BITS || big_bit_len(ba) + n.to_u64() > MAX_BIG_BITS {
+                fail make_err(CLS_OVERFLOW_ERROR, "shift count too large")
+            }
             big_to_value(mut vm, big_shl(ba, n))
         }
         .RShift => {
@@ -1399,7 +1508,7 @@ fn numeric_bin(prog: Program, mut vm: Vm, op: BinOp, a: Value, b: Value) -> Valu
 
 pub fn py_neg(prog: Program, mut vm: Vm, v: Value) -> Value needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     match v {
-        .Int(n) => if n == std.i64.MIN { big_to_value(mut vm, big_from_i64(n)) } else { .Int(- n) },
+        .Int(n) => if n == std.i64.MIN { big_to_value(mut vm, big_neg(big_from_i64(n))) } else { .Int(- n) },
         .Big(id) => big_to_value(mut vm, big_neg(vm.bigs.get_cloned(id.to_u64()) ?? big_zero())),
         .Bool(b) => .Int(if b { -1 } else { 0 }),
         .Float(x) => .Float(- x),
@@ -1461,6 +1570,19 @@ pub fn py_invert(prog: Program, mut vm: Vm, v: Value) -> Value needs {std.sys.Fs
 // ---- hashing (for hash() builtin) ----------------------------------------
 
 pub fn py_hash(prog: Program, mut vm: Vm, v: Value) -> i64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
+    if vm.eq_depth >= 200 {
+        fail make_err(CLS_RECURSION_ERROR, "maximum recursion depth exceeded while calling a Python object")
+    }
+    vm.eq_depth += 1
+    let r = py_hash_inner(prog, mut vm, v) catch { e => {
+        vm.eq_depth -= 1
+        fail e
+    }}
+    vm.eq_depth -= 1
+    r
+}
+
+priv fn py_hash_inner(prog: Program, mut vm: Vm, v: Value) -> i64 needs {std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, std.sys.Clock } fails { PyErr } {
     match v {
         .None => 0,
         .Bool(b) => if b { 1 } else { 0 },
@@ -1468,15 +1590,19 @@ pub fn py_hash(prog: Program, mut vm: Vm, v: Value) -> i64 needs {std.sys.Fs, st
         .Big(id) => hash_big(vm.bigs.get_cloned(id.to_u64()) ?? big_zero()),
         .Float(x) => {
             if x == 0.0 { 0 }
-            else if std.f64.is_finite(x) && x == std.f64.floor(x) {
+            else if std.f64.is_nan(x) { 0 }
+            else if std.f64.is_infinite(x) { if x > 0.0 { 314159 } else { -314159 } }
+            else if x == std.f64.floor(x) {
                 hash_big(big_from_f64_int(x))
             } else {
-                x.to_i64()
+                let bits = std.f64.to_bits(x)
+                (bits ^ (bits >> 32)).wrapping_mul(0x9E3779B97F4A7C15).to_i64()
             }
         }
         .Complex(id) => {
             let z = complex_value(vm, id)
             let hr = py_hash(prog, mut vm, .Float(z.re))?
+            if z.im == 0.0 { return hr }
             let hi = py_hash(prog, mut vm, .Float(z.im))?
             hr.wrapping_add(hi.wrapping_mul(1000003))
         }
@@ -1491,7 +1617,7 @@ pub fn py_hash(prog: Program, mut vm: Vm, v: Value) -> i64 needs {std.sys.Fs, st
             }
             h.to_i64()
         }
-        .Instance(_) => {
+        .Instance(iid) => {
             if bytearray_id(vm, v) is .Some(_) { fail make_err(CLS_TYPE_ERROR, "unhashable type: 'bytearray'") }
             if frozenset_id(vm, v) is .Some(fsid) {
                 let items = vm.sets.get_cloned(fsid.to_u64()) ?? Vec.new()
@@ -1504,11 +1630,18 @@ pub fn py_hash(prog: Program, mut vm: Vm, v: Value) -> i64 needs {std.sys.Fs, st
                 let hf = (h ^ (h >> 32)).wrapping_mul(0xC2B2AE3D27D4EB4F)
                 return hf.to_i64()
             }
+            let cls = inst_class(vm, iid.to_u64())
+            if lookup_class_attr(vm, cls, "__hash__") is .Some(.None) {
+                fail make_err(CLS_TYPE_ERROR, "unhashable type: '${class_name(vm, cls)}'")
+            }
             if get_dunder(mut vm, v, "__hash__") is .Some(m) {
                 let r = call_value(prog, mut vm, m, [], [])?
                 if r is .Int(n) { return n }
+                if r is .Big(bid) { return hash_big(vm.bigs.get_cloned(bid.to_u64()) ?? big_zero()) }
+                if r is .Bool(b) { return if b { 1 } else { 0 } }
+                fail make_err(CLS_TYPE_ERROR, "__hash__ method should return an integer")
             }
-            class_of(vm, v).to_i64()
+            (0x12000000000i64 + iid.to_i64())
         }
         .List(_) | .Dict(_) | .Set(_) => fail make_err(CLS_TYPE_ERROR, "unhashable type: '${type_name(vm, v)}'"),
         .Gen(id) => 0x14000000000i64 + id.to_i64(),

@@ -191,6 +191,8 @@ pub struct Vm {
     expr_depth: u32
     repr_depth: u32
     eq_depth: u32
+    iter_depth: u32
+    repr_active: Vec<(u8, u32)>
     codes: Vec<GenCode>
     gens: Vec<GenObj>
     genexp_codes: Map<u32, u32>
@@ -206,6 +208,7 @@ pub struct Vm {
     deadline_ns: i64
     limit_hit: bool
     guard_channel: str
+    net_fds: Vec<Option<i32>>
     thread_holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>
     thread_registry: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Thread<u64>>>>
     env_vars: Vec<(str, str)>
@@ -273,6 +276,8 @@ pub fn vm_init(prog: Program) -> Vm {
         expr_depth: 0,
         repr_depth: 0,
         eq_depth: 0,
+        iter_depth: 0,
+        repr_active: Vec.new(),
         codes: Vec.new(),
         gens: Vec.new(),
         genexp_codes: Map.new(),
@@ -293,7 +298,8 @@ pub fn vm_init(prog: Program) -> Vm {
         has_threads: false,
         checks_on: false,
         thread_quantum: 0,
-        guard_channel: "".clone(),
+        guard_channel: "",
+        net_fds: Vec.new(),
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -407,6 +413,8 @@ pub fn vm_clone(vm: Vm) -> Vm {
         expr_depth: 0,
         repr_depth: 0,
         eq_depth: 0,
+        iter_depth: 0,
+        repr_active: Vec.new(),
         codes: vm.codes.clone(),
         gens: vm.gens.clone(),
         genexp_codes: vm.genexp_codes.clone(),
@@ -428,6 +436,7 @@ pub fn vm_clone(vm: Vm) -> Vm {
         checks_on: vm.max_steps != 0 || vm.deadline_ns != 0,
         thread_quantum: 0,
         guard_channel: vm.guard_channel.clone(),
+        net_fds: Vec.new(),
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -485,6 +494,8 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         expr_depth: 0,
         repr_depth: 0,
         eq_depth: 0,
+        iter_depth: 0,
+        repr_active: Vec.new(),
         codes: Vec.new(),
         gens: Vec.new(),
         genexp_codes: Map.new(),
@@ -505,7 +516,8 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         has_threads: false,
         checks_on: false,
         thread_quantum: 0,
-        guard_channel: "".clone(),
+        guard_channel: "",
+        net_fds: Vec.new(),
     }
 }
 
@@ -524,8 +536,19 @@ pub fn vm_take_blocking(holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>) -> 
     }
 }
 
-pub fn vm_dispose(move vm: Vm) needs { std.sys.Clock } {
+fn close_vm_net_fds(mut vm: Vm) needs { std.sys.Net } {
+    for i in 0..vm.net_fds.len() {
+        if vm.net_fds[i] is .Some(raw) {
+            vm.net_fds[i] = .None
+            let fd = std.os.from_raw(raw)
+            std.sys.Net.close_quiet(move fd)
+        }
+    }
+}
+
+pub fn vm_dispose(move vm: Vm) needs { std.sys.Clock, std.sys.Net } {
     if !vm.has_threads {
+        close_vm_net_fds(mut vm)
         std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
         std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
         return ()
@@ -550,6 +573,7 @@ pub fn vm_dispose(move vm: Vm) needs { std.sys.Clock } {
     let back = vm_take_blocking(vm.thread_holder)
     let old = std.mem.replace(mut vm, move back)
     vm_dispose_placeholder(move old)
+    close_vm_net_fds(mut vm)
     std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
 }
@@ -680,6 +704,11 @@ fn init_classes(mut vm: Vm) {
     add_class(mut vm, "code", [CLS_OBJECT])
     add_class(mut vm, "member_descriptor", [CLS_OBJECT])
     add_exc_class(mut vm, "TimeoutError", CLS_OS_ERROR)
+    add_exc_class(mut vm, "BlockingIOError", CLS_OS_ERROR)
+    add_exc_class(mut vm, "ConnectionError", CLS_OS_ERROR)
+    add_exc_class(mut vm, "ConnectionRefusedError", CLS_CONNECTION_ERROR)
+    add_exc_class(mut vm, "ConnectionResetError", CLS_CONNECTION_ERROR)
+    add_exc_class(mut vm, "BrokenPipeError", CLS_CONNECTION_ERROR)
 }
 
 @inline
@@ -697,8 +726,11 @@ pub fn builtin_vars_has(vm: Vm, sym: u32) -> bool {
 
 pub fn builtin_vars_set(mut vm: Vm, sym: u32, v: Value) {
     let idx = sym.to_u64()
-    while vm.builtin_vars.len() <= idx {
-        vm.builtin_vars.push(Option.None)
+    if idx >= vm.builtin_vars.len() {
+        vm.builtin_vars.reserve(idx + 1 - vm.builtin_vars.len())
+        while vm.builtin_vars.len() <= idx {
+            vm.builtin_vars.push(Option.None)
+        }
     }
     vm.builtin_vars[idx] = .Some(v)
 }
@@ -883,6 +915,12 @@ fn init_builtins(mut vm: Vm, has_modules: bool) {
     register_class_name(mut vm, "DeprecationWarning", CLS_DEPRECATION_WARNING)
     register_class_name(mut vm, "MemoryError", CLS_MEMORY_ERROR)
     register_class_name(mut vm, "BufferError", CLS_BUFFER_ERROR)
+    register_class_name(mut vm, "TimeoutError", CLS_TIMEOUT_ERROR)
+    register_class_name(mut vm, "BlockingIOError", CLS_BLOCKING_IO_ERROR)
+    register_class_name(mut vm, "ConnectionError", CLS_CONNECTION_ERROR)
+    register_class_name(mut vm, "ConnectionRefusedError", CLS_CONNECTION_REFUSED_ERROR)
+    register_class_name(mut vm, "ConnectionResetError", CLS_CONNECTION_RESET_ERROR)
+    register_class_name(mut vm, "BrokenPipeError", CLS_BROKEN_PIPE_ERROR)
     let ni_sym = vm_intern(mut vm, "NotImplemented")
     builtin_vars_set(mut vm, ni_sym, .NotImplemented)
     let el_sym = vm_intern(mut vm, "Ellipsis")
@@ -960,6 +998,9 @@ pub fn vm_sleep(mut vm: Vm, ns: u64) needs { std.sys.Clock } fails { PyErr } {
 }
 
 pub fn vm_tick(mut vm: Vm) fails { PyErr } {
+    if vm.limit_hit {
+        fail make_err(CLS_TIMEOUT_ERROR, "execution limit exceeded")
+    }
     vm.steps += 1
     if vm.max_steps > 0 && vm.steps > vm.max_steps {
         vm.limit_hit = true
@@ -1092,9 +1133,9 @@ pub fn frozenset_id(vm: Vm, v: Value) -> Option<u32> {
     if v is .Instance(iid) {
         if inst_class(vm, iid.to_u64()) == CLS_FROZENSET {
             let _iattrs_1 = inst_attr_all(vm, iid)
-for pair in _iattrs_1 {
+            for pair in _iattrs_1 {
                 if sym_name(vm, pair.0) == "_set" {
-                    if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+                    if pair.1 is .Int(n) && n >= 0 && n.to_u64() < vm.sets.len() { return Option.Some(n.to_u32()) }
                 }
             }
         }
@@ -1120,9 +1161,9 @@ pub fn bytearray_id(vm: Vm, v: Value) -> Option<u32> {
     if v is .Instance(iid) {
         if inst_class(vm, iid.to_u64()) == CLS_BYTEARRAY {
             let _iattrs_2 = inst_attr_all(vm, iid)
-for pair in _iattrs_2 {
+            for pair in _iattrs_2 {
                 if sym_name(vm, pair.0) == "_bytes" {
-                    if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+                    if pair.1 is .Int(n) && n >= 0 && n.to_u64() < vm.bytes_objs.len() { return Option.Some(n.to_u32()) }
                 }
             }
         }
@@ -1133,8 +1174,11 @@ for pair in _iattrs_2 {
 pub fn inst_base_value(vm: Vm, v: Value) -> Option<Value> {
     if v is .Instance(iid) {
         let _iattrs_3 = inst_attr_all(vm, iid)
-for pair in _iattrs_3 {
-            if sym_name(vm, pair.0) == "_base" { return Option.Some(pair.1) }
+        for pair in _iattrs_3 {
+            if sym_name(vm, pair.0) == "_base" {
+                if pair.1 is .Instance(bi) && bi == iid { return Option.None }
+                return Option.Some(pair.1)
+            }
         }
     }
     Option.None
@@ -1161,9 +1205,9 @@ pub fn memoryview_id(vm: Vm, v: Value) -> Option<u32> {
     if v is .Instance(iid) {
         if inst_class(vm, iid.to_u64()) == CLS_MEMORYVIEW {
             let _iattrs_4 = inst_attr_all(vm, iid)
-for pair in _iattrs_4 {
+            for pair in _iattrs_4 {
                 if sym_name(vm, pair.0) == "_bytes" {
-                    if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+                    if pair.1 is .Int(n) && n >= 0 && n.to_u64() < vm.bytes_objs.len() { return Option.Some(n.to_u32()) }
                 }
             }
         }
@@ -1200,9 +1244,9 @@ pub fn new_dict_view(mut vm: Vm, cls: u32, did: u32) -> Value {
 
 pub fn dict_view_dict_id(vm: Vm, inst_id: u32) -> Option<u32> {
     let _iattrs_5 = inst_attr_all(vm, inst_id)
-for pair in _iattrs_5 {
+    for pair in _iattrs_5 {
         if sym_name(vm, pair.0) == "_dict" {
-            if pair.1 is .Int(n) { return Option.Some(n.to_u32()) }
+            if pair.1 is .Int(n) && n >= 0 && n.to_u64() < vm.dicts.len() { return Option.Some(n.to_u32()) }
         }
     }
     Option.None
@@ -1222,7 +1266,8 @@ pub fn new_set_empty(mut vm: Vm) -> Value {
     .Set(id)
 }
 
-pub fn new_generic_alias(prog: Program, mut vm: Vm, origin: Value, args_val: Value) -> Value fails { PyErr } {
+pub fn new_generic_alias(prog: Program, mut vm: Vm, origin: Value, args_val: Value) -> Value {
+    let _ = prog
     let attrs: Vec<(u32, Value)> = Vec.new()
     let osym = vm_intern(mut vm, "__origin__")
     attrs.push((osym, origin))
@@ -1741,15 +1786,17 @@ pub fn module_env_root(vm: Vm, env_id: u32) -> u32 {
     while mut_e != NO_ENV && guard < 100000 {
         if vm.envs[mut_e.to_u64()].kind is .Module { return mut_e }
         mut_e = vm.envs[mut_e.to_u64()].parent
+        guard += 1
     }
     0
 }
 
 pub fn is_internal_builtin_name(nm: str) -> bool {
-    nm.starts_with("__pythonplon_".clone())
+    nm.starts_with("__pythonplon_")
 }
 
 fn env_in_shim_module(vm: Vm, env_id: u32) -> bool {
+    if env_id == NO_ENV { return false }
     let root = module_env_root(vm, env_id)
     for m in vm.modules {
         if m.env == root && m.is_shim { return true }
@@ -1762,7 +1809,7 @@ fn env_in_shim_module(vm: Vm, env_id: u32) -> bool {
 pub fn builtin_lookup_allowed(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
     if builtin_vars_get(vm, sym) is .Some(v) {
         let nm = sym_name(vm, sym)
-        if is_internal_builtin_name(nm.clone()) && !env_in_shim_module(vm, env_id) {
+        if is_internal_builtin_name(nm) && !env_in_shim_module(vm, env_id) {
             return .None
         }
         return .Some(v)
@@ -1792,6 +1839,7 @@ pub fn env_get(vm: Vm, env_id: u32, sym: u32) -> Option<Value> {
             if pair.0 == sym { return .Some(pair.1) }
         }
         mut_e = frame.parent
+        guard += 1
     }
     builtin_lookup_allowed(vm, env_id, sym)
 }
@@ -1920,13 +1968,28 @@ pub fn type_name(vm: Vm, v: Value) -> str {
     class_name(vm, class_of(vm, v))
 }
 
-/// True when class `sub` is `sup` or derives from it (depth-first over bases).
+/// True when class `sub` is `sup` or derives from it (iterative, cycle-safe).
 pub fn is_subclass(vm: Vm, sub: u32, sup: u32) -> bool fails { PyErr } {
     if sub == sup { return true }
-    if sub.to_u64() >= vm.classes.len() { return false }
-    let bases = vm.classes[sub.to_u64()].bases.clone()
-    for b in bases {
-        if is_subclass(vm, b, sup)? { return true }
+    let stack: Vec<u32> = [sub]
+    let visited: Set<u32> = Set.new()
+    let steps: u64 = 0
+    while stack.len() > 0 {
+        let cur = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        if cur == sup { return true }
+        if visited.contains(cur) { continue }
+        let _ = visited.insert(cur)
+        steps += 1
+        if steps > 10000 {
+            fail make_err(CLS_RECURSION_ERROR, "maximum class hierarchy depth exceeded")
+        }
+        if cur.to_u64() < vm.classes.len() {
+            for b in vm.classes[cur.to_u64()].bases {
+                if b == sup { return true }
+                if !visited.contains(b) { stack.push(b) }
+            }
+        }
     }
     false
 }
@@ -1958,14 +2021,14 @@ pub fn materialize_err(mut vm: Vm, e: PyErr) -> Value {
     if e.has_obj { return e.obj }
     let args: Vec<Value> = Vec.new()
     if e.msg.len() > 0 {
-        args.push(new_str(mut vm, e.msg.clone()))
+        args.push(new_str(mut vm, e.msg))
     }
     let inst = make_exc_instance(mut vm, e.cls, args)
     if e.err_no != 0 && inst is .Instance(iid) {
         let en_sym = vm_intern(mut vm, "errno")
         inst_attr_set(mut vm, iid, en_sym, .Int(e.err_no))
         let fn_sym = vm_intern(mut vm, "filename")
-        let fnv = new_str(mut vm, e.err_filename.clone())
+        let fnv = new_str(mut vm, e.err_filename)
         inst_attr_set(mut vm, iid, fn_sym, fnv)
     }
     inst
@@ -2003,6 +2066,7 @@ fn value_str_simple(vm: Vm, v: Value) -> str {
     match v {
         .Str(id) => str_content(vm, id)
         .Int(n) => std.text.show(n)
+        .Big(id) => big_to_str(vm.bigs.get_cloned(id.to_u64()) ?? big_zero())
         .Float(x) => std.text.show(x)
         .Bool(b) => if b { "True" } else { "False" }
         .None => "None"

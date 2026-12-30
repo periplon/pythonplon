@@ -10,7 +10,7 @@ pythonplon is a Python 3 interpreter written in Blood. It follows **hexagonal ar
                                         | implements ports, calls
                                         v
                  +-----------------------------------------------+
-                 |  ports/  (traits: SourceLoader, Reporter)     |
+                 |  ports/  (SourceLoader, HostGuard)            |
                  +----------------------+------------------------+
                                         | used by
                                         v
@@ -43,7 +43,7 @@ Dependencies point **inward** only:
   `run_source`, `run_string`, `run_embedded`, `run_with_bindings`), which requires
   `std.sys.{Fs,Process,Net,Random,Threads}` for host access; a host `main` auto-wires the default layers
   (see `docs/EMBEDDING.md`).
-- `ports/` contains narrow traits (`SourceLoader`) that the outside world implements.
+- `ports/` contains narrow service ports (`SourceLoader`, `HostGuard`) that the outside world implements.
 - `adapters/` touch `std.sys.{Fs, Stdio, Env, Clock, Process, Net}` and process exit codes; the
   `os`/`io`/`subprocess`/`socket`/`os.environ`/`threading` shims sit on the host bridges in
   `domain/host_*.blood`; the CLI snapshots `std.sys.Env` into `Program.env_vars` for `_vfs.environ`.

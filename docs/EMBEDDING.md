@@ -1,14 +1,17 @@
 # Embedding pythonplon in Blood applications
 
 `pythonplon` is built as a library-first interpreter. Lexing, parsing, VM arenas and helpers are
-pure, while execution that may run `open`/`os`/`io`, `subprocess`, `os.environ` or `socket`
-declares the `std.sys.{Fs,Process,Net,Random,Threads}` capabilities. `pythonplon.app` exposes the embedding
-surface as plain Blood functions; captures stdout/stderr into buffers and returns them to the host.
-In a `main` entry point the default layers are auto-wired (`SystemFs`, `SystemProcess`, `Net.Live`,
-`Random.Live`, `Threads.Live`, `Clock.Live`); a test or helper host can `provide { std.sys.Clock.Live, std.sys.SystemFs,
-std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live }`. Host
+pure, while execution that may run `open`/`os`/`io`, `subprocess`, `os.environ`, `socket`, or
+threads declares the `std.sys.{Fs,Process,Net,Random,Threads,Clock}` and `pythonplon.ports.HostGuard`
+capabilities. `pythonplon.app` exposes the embedding surface as plain Blood functions, capturing
+stdout/stderr into buffers and returning them to the host.
+In a `main` entry point the default host layers are auto-wired (`SystemFs`, `SystemProcess`,
+`Net.Live`, `Random.Live`, `Threads.Live`, `Clock.Live`) alongside a `HostGuard` layer (e.g.
+`pythonplon.ports.HostGuard.Allow` or a custom policy layer); a test or helper host can
+`provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live,
+std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow }`. Host
 environment snapshotting is a CLI-adapter concern (`program_set_env`) so embedded runs use
-deterministic default environment values unless a host populates `Program.env_vars`.
+deterministic default environment values unless a host populates `Program.env_vars` or `RunOptions.env_vars`.
 
 ## Public API (`pythonplon.app`)
 
@@ -26,6 +29,8 @@ pub enum Binding {
     Int { value: i64 }
     Float { value: f64 }
     Bool { value: bool }
+    None
+    BigInt { value: str }
 }
 
 pub struct EmbeddedOutcome {
@@ -33,11 +38,25 @@ pub struct EmbeddedOutcome {
     globals: Vec<(str, Binding)>
 }
 
+pub struct RunOptions {
+    filename: str = "<string>"
+    argv: Vec<str> = Vec.new()
+    bindings: Vec<(str, Binding)> = Vec.new()
+    max_steps: u64 = 0
+    timeout_ms: u64 = 0
+    wall_ns: Option<i64> = .None
+    guard_channel: str = ""
+    env_vars: Vec<(str, str)> = Vec.new()
+}
+
+pub fn run(source: str, opts: RunOptions) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard }
+pub fn run_program_with(prog: Program, opts: RunOptions) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard }
 pub fn run_source(source: str, filename: str, argv: Vec<str>) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard }
 pub fn run_string(source: str) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard }
 pub fn run_embedded(source: str, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard }
 pub fn run_with_bindings(source: str, filename: str, argv: Vec<str>, bindings: Vec<(str, Binding)>) -> EmbeddedOutcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard }
 pub fn run_source_with_limits(source: str, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard }
+pub fn run_source_with_limits_channel(source: str, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64, guard_channel: str) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard }
 pub fn run_string_with_limits(source: str, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard }
 pub fn run_program_with_limits(prog: Program, filename: str, argv: Vec<str>, max_steps: u64, timeout_ms: u64) -> Outcome needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard }
 ```
@@ -58,7 +77,7 @@ pub fn run_program_with_limits(prog: Program, filename: str, argv: Vec<str>, max
 ```blood
 namespace my.host
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, pythonplon.ports.HostGuard } fails { std.sys.IoError } {
     let bindings: Vec<(str, pythonplon.app.Binding)> = [
         ("tax_rate", pythonplon.app.Binding.Float { value: 0.2 }),
         ("label", pythonplon.app.Binding.Str { value: "Total" }),
@@ -70,7 +89,7 @@ print(f"{label}: {total:.2f}")
 """
     let r = pythonplon.app.run_embedded(source, bindings)
     if r.outcome.stdout.len() > 0 { std.sys.Stdio.write_out(r.outcome.stdout)? }
-    if r.outcome.stderr.len() > 0 { std.sys.Stdio.write_out(r.outcome.stderr)? }
+    if r.outcome.stderr.len() > 0 { std.sys.Stdio.eprintln(r.outcome.stderr) }
     r.outcome.exit_code
 }
 ```
@@ -95,12 +114,13 @@ Package {
 }
 ```
 
-Then call `pythonplon.app.run_source(...)` (or `run_embedded` / `run_with_bindings`); the host's
-`main` adds `needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Stdio }`
+Then call `pythonplon.app.run(...)` or `run_source(...)` / `run_embedded` / `run_with_bindings`; the host's
+`main` adds `needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, std.sys.Clock, std.sys.Stdio, pythonplon.ports.HostGuard }`
 (auto-wired to the default layers) so Python `open`/`os`/`io`/`subprocess`/`os.environ`/`socket`/
-`urandom` can access the host. In tests, wrap the call in `provide { std.sys.Clock.Live, std.sys.SystemFs,
-std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.Threads.Live }`. Use
-`run_string_with_limits` / `run_source_with_limits` to cap steps and wall-clock time.
+`urandom` can access the host subject to the active `HostGuard` policy. In tests, wrap the call in
+`provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Net.Live,
+std.sys.Random.Live, std.sys.Threads.Live, pythonplon.ports.HostGuard.Allow }`. Use `RunOptions`
+or `run_string_with_limits` / `run_source_with_limits` to cap steps and wall-clock time.
 If the host wants pythonplon to read script files through the `SourceLoader` port, it can use
 `pythonplon.ports.SourceLoader` / the `pythonplon.adapters.loaders.SourceLoader.Live` layer, or read
 the text itself and pass it to `run_source`.
