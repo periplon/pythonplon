@@ -172,15 +172,20 @@ try {
     New-Item -ItemType Directory -Force -Path $objDir, $ResolvedOutDir | Out-Null
 
     try {
-        $llPaths | ForEach-Object -ThrottleLimit ([Environment]::ProcessorCount) -ErrorAction Stop -Parallel {
+        $compileErrors = [System.Collections.Concurrent.ConcurrentBag[string]]::new()
+        $llPaths | ForEach-Object -ThrottleLimit ([Environment]::ProcessorCount) -Parallel {
             $ErrorActionPreference = "Stop"
             $base = [System.IO.Path]::GetFileNameWithoutExtension($_)
             $obj  = Join-Path $using:objDir ($base + ".obj")
             $flags = @($using:irCflags)
+            $errs = $using:compileErrors
             & $using:clang -c @flags $_ -o $obj
             if ($LASTEXITCODE -ne 0) {
-                throw "clang.exe failed on $_ (exit $LASTEXITCODE)"
+                $errs.Add("clang.exe failed on $_ (exit $LASTEXITCODE)")
             }
+        }
+        if ($compileErrors.Count -gt 0) {
+            throw ($compileErrors.ToArray() -join "`n")
         }
 
         # Compile any staged native C sources listed in MANIFEST.txt (strictly confined inside $ResolvedIrDir).
@@ -234,15 +239,20 @@ try {
             }
 
             Write-Host "==> Compiling $($nativeSrcs.Count) native C source(s)"
-            $nativeSrcs | ForEach-Object -ThrottleLimit ([Environment]::ProcessorCount) -ErrorAction Stop -Parallel {
+            $nativeErrors = [System.Collections.Concurrent.ConcurrentBag[string]]::new()
+            $nativeSrcs | ForEach-Object -ThrottleLimit ([Environment]::ProcessorCount) -Parallel {
                 $ErrorActionPreference = "Stop"
                 $cname = ($_.Rel -replace '[/\\:]', '_')
                 $obj = Join-Path $using:objDir ("native_" + $cname + ".obj")
                 $flags = @($using:nativeCflags)
+                $errs = $using:nativeErrors
                 & $using:clang -c @flags $_.FullPath -o $obj
                 if ($LASTEXITCODE -ne 0) {
-                    throw "clang.exe failed on native source $($_.Rel) (exit $LASTEXITCODE)"
+                    $errs.Add("clang.exe failed on native source $($_.Rel) (exit $LASTEXITCODE)")
                 }
+            }
+            if ($nativeErrors.Count -gt 0) {
+                throw ($nativeErrors.ToArray() -join "`n")
             }
         }
 
