@@ -794,6 +794,7 @@ for pair in _iattrs_1 {
                 fail make_err(CLS_ATTRIBUTE_ERROR, "'memoryview' object has no attribute '${name}'")
             }
             if inst_base_value(vm, obj) is .Some(bv) {
+                if name == "from_bytes" && (bv is .Int(_) || bv is .Bool(_) || bv is .Big(_)) { return .Builtin(.IntFromBytes) }
                 if builtin_method_for(bv, name) is .Some(bm) { return new_bound(mut vm, .Builtin(bm), bv) }
                 if frozenset_id(vm, bv) is .Some(_) && frozenset_method(name) is .Some(fm) { return new_bound(mut vm, .Builtin(fm), bv) }
                 if name == "__len__" { return new_bound(mut vm, .Builtin(.Len), bv) }
@@ -1110,6 +1111,9 @@ for pair in _iattrs_1 {
             if name == "__repr__" { return new_bound(mut vm, .Builtin(.Repr), obj) }
             if name == "__str__" { return new_bound(mut vm, .Builtin(.StrDunder), obj) }
             if name == "__hash__" { return new_bound(mut vm, .Builtin(.Hash), obj) }
+            if name == "from_bytes" && (obj is .Int(_) || obj is .Bool(_) || obj is .Big(_)) {
+                return .Builtin(.IntFromBytes)
+            }
             if builtin_method_for(obj, name) is .Some(b) {
                 return new_bound(mut vm, .Builtin(b), obj)
             }

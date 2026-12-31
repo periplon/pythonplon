@@ -662,6 +662,37 @@ try:
     assert False
 except RecursionError:
     pass
+def boom_varargs(n, *rest):
+    return boom_varargs(n + 1)
+try:
+    boom_varargs(0)
+    assert False
+except RecursionError:
+    pass
+# int.from_bytes accepts bytes-like objects and iterables of ints
+assert int.from_bytes(map(int, ["1", "2"]), "big") == 258
+assert int.from_bytes([0, 255], "big") == 255
+assert int.from_bytes((1, 0), "little") == 1
+assert int.from_bytes(bytes=b"\x01\x02", byteorder="big") == 258
+assert (10**30).from_bytes([255], "big", signed=True) == -1
+class Idx:
+    def __init__(self, v):
+        self.v = v
+    def __index__(self):
+        return self.v
+assert int.from_bytes([Idx(1), Idx(2)], "big") == 258
+for bad in ["ab", 5, ["a"]]:
+    try:
+        int.from_bytes(bad, "big")
+        assert False
+    except TypeError:
+        pass
+for bad_range in [[256], [-1], [10**30]]:
+    try:
+        int.from_bytes(bad_range, "big")
+        assert False
+    except ValueError:
+        pass
 # Nested tuple isinstance depth cap
 t = (int,)
 for _ in range(150):

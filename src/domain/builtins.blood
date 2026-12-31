@@ -314,7 +314,7 @@ pub fn call_builtin(prog: Program, mut vm: Vm, b: BuiltinId, move args: Vec<Valu
             let lim = as_int(args[0]) ?? fail make_err(CLS_TYPE_ERROR, "setrecursionlimit() argument must be int")
             if lim < 1 { fail make_err(CLS_VALUE_ERROR, "recursion limit must be greater or equal than 1") }
             // Clamp to a host-safe ceiling so untrusted Python cannot smash the native stack.
-            let capped: u32 = if lim > 1000 { 1000 } else { lim.to_u32() }
+            let capped: u32 = if lim > MAX_RECURSION_LIMIT.to_i64() { MAX_RECURSION_LIMIT } else { lim.to_u32() }
             vm.max_depth = capped
             .None
         },

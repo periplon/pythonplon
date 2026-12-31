@@ -113,6 +113,185 @@ pub fn exec_program(prog: Program, mut vm: Vm) -> Flow needs { std.sys.Fs, std.s
     exec_program_block(prog, mut vm, prog.body)?
 }
 
+fn exec_expr_repl_echo(prog: Program, mut vm: Vm, expr_v: Value) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let hook = sys_displayhook_attr(vm)
+    if hook is .Some(.Builtin(hb)) && hb == .DisplayHook {
+        if !(expr_v is .None) { let _ = repl_display_value(prog, mut vm, expr_v)? }
+    } else if hook is .Some(hv) {
+        let _ = call_value(prog, mut vm, hv, [expr_v], Vec.new())?
+    } else if !(expr_v is .None) {
+        let _ = repl_display_value(prog, mut vm, expr_v)?
+    }
+}
+
+fn exec_assign(prog: Program, mut vm: Vm, env: u32, targets: Vec<u32>, value: u32) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let v = eval_expr(prog, mut vm, env, value)?
+    if targets.len() == 1 && prog.exprs[targets[0].to_u64()].kind is .Name(sym) {
+        let teid = targets[0]
+        let mut_done = false
+        if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+            let nv = vm.envs[env.to_u64()].vars.len()
+            if vm.cur_dyn_prog < 0 && teid.to_u64() < vm.expr_slots.len() {
+                let sv = vm.expr_slots[teid.to_u64()]
+                if sv != 0 {
+                    let idx = (sv - 1).to_u64()
+                    if idx < nv && vm.envs[env.to_u64()].vars[idx].0 == sym {
+                        vm.envs[env.to_u64()].vars[idx] = (sym, v)
+                        mut_done = true
+                    }
+                }
+            }
+            if !mut_done {
+                let mut_i: u64 = 0
+                while mut_i < nv {
+                    if vm.envs[env.to_u64()].vars[mut_i].0 == sym {
+                        vm.envs[env.to_u64()].vars[mut_i] = (sym, v)
+                        expr_slot_store(mut vm, teid, 0, mut_i)
+                        mut_done = true
+                        mut_i = nv
+                    } else {
+                        mut_i += 1
+                    }
+                }
+            }
+        }
+        if !mut_done { env_set(mut vm, env, sym, v)? }
+    } else if targets.len() == 1 && prog.exprs[targets[0].to_u64()].kind is .Subscript { obj, index } {
+        let o = eval_expr(prog, mut vm, env, obj)?
+        let k = eval_expr(prog, mut vm, env, index)?
+        if o is .Dict(did) && k is .Int(n) {
+            dict_set(prog, mut vm, did, k, v)?
+        } else if o is .List(lid) && k is .Int(i) {
+            let n = vm.lists[lid.to_u64()].len()
+            let mut_idx = i
+            if mut_idx < 0 { mut_idx += n.to_i64() }
+            if mut_idx < 0 || mut_idx >= n.to_i64() {
+                fail make_err(CLS_INDEX_ERROR, "list assignment index out of range")
+            }
+            vm.lists[lid.to_u64()][mut_idx.to_u64()] = v
+        } else {
+            subscript_set(prog, mut vm, o, k, v)?
+        }
+    } else if targets.len() == 1 && prog.exprs[targets[0].to_u64()].kind is .Attr { obj, name } {
+        let mut_fast_attr = false
+        if prog.exprs[obj.to_u64()].kind is .Name(osym) {
+            if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+                let nv = vm.envs[env.to_u64()].vars.len()
+                let mut_i: u64 = 0
+                while mut_i < nv && !mut_fast_attr {
+                    let p = vm.envs[env.to_u64()].vars[mut_i]
+                    if p.0 == osym {
+                        if p.1 is .Instance(iid) {
+                            let cls = inst_class(vm, iid.to_u64())
+                            if cls >= CLS_COUNT && !sym_is(vm, name, "__class__") && !sym_is(vm, name, "__dict__") && !sym_is(vm, name, "_base") && !sym_is(vm, name, "_set") && !sym_is(vm, name, "_bytes") && !sym_is(vm, name, "_dict") && !sym_is(vm, name, "__func_id") && !sym_is(vm, name, "__gen") {
+                                if !vm.classes[cls.to_u64()].setattr_checked {
+                                    let sa_opt = sym_lookup(vm, "__setattr__")
+                                    let has_sa = if sa_opt is .Some(sa_sym) { lookup_attr_fast_sym(vm, cls, sa_sym) is .Some(_) } else { false }
+                                    vm.classes[cls.to_u64()].has_setattr = has_sa
+                                    vm.classes[cls.to_u64()].setattr_checked = true
+                                }
+                                if !vm.classes[cls.to_u64()].has_setattr && lookup_attr_fast_sym(vm, cls, name) is .None {
+                                    inst_attr_set(mut vm, iid, name, v)
+                                    mut_fast_attr = true
+                                }
+                            }
+                        }
+                    }
+                    mut_i += 1
+                }
+            }
+        }
+        if !mut_fast_attr {
+            assign_target(prog, mut vm, env, targets[0], v)?
+        }
+    } else {
+        for t in targets { assign_target(prog, mut vm, env, t, v)? }
+    }
+}
+
+fn exec_ann_assign(prog: Program, mut vm: Vm, env: u32, target: u32, ann: u32, value: u32) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    if vm.envs[env.to_u64()].kind is .Class || vm.envs[env.to_u64()].kind is .Module {
+        let av = eval_expr(prog, mut vm, env, ann)?
+        if prog.exprs[target.to_u64()].kind is .Name(nsym) {
+            let ann_sym = vm_intern(mut vm, "__annotations__")
+            let mut_dict = false
+            let mut_did: u32 = 0
+            for pair in vm.envs[env.to_u64()].vars.clone() {
+                if pair.0 == ann_sym && pair.1 is .Dict(d0) { mut_dict = true; mut_did = d0 }
+            }
+            if !mut_dict {
+                let d = new_dict_empty(mut vm)
+                if d is .Dict(d1) { mut_did = d1; mut_dict = true }
+                env_define(mut vm, env, ann_sym, d)
+            }
+            let nm = sym_name(vm, nsym)
+            let key = new_str(mut vm, nm)
+            dict_set(prog, mut vm, mut_did, key, av)?
+        }
+    }
+    if value != NO_ID {
+        let v = eval_expr(prog, mut vm, env, value)?
+        assign_target(prog, mut vm, env, target, v)?
+    }
+}
+
+fn exec_assert(prog: Program, mut vm: Vm, env: u32, cond: u32, msg: u32) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let c = eval_expr(prog, mut vm, env, cond)?
+    if !truthy(prog, mut vm, c)? {
+        let args: Vec<Value> = Vec.new()
+        if msg != NO_ID {
+            let m = eval_expr(prog, mut vm, env, msg)?
+            args.push(m)
+        }
+        let inst = make_exc_instance(mut vm, CLS_ASSERTION_ERROR, move args)
+        fail err_from_instance(mut vm, inst)
+    }
+}
+
+fn exec_import(prog: Program, mut vm: Vm, env: u32, names: Vec<ImportAlias>) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    for alias in names {
+        let modname = prog.str_pool.get_cloned(alias.name.to_u64()) ?? ""
+        let m = import_module_scoped(prog, mut vm, modname.clone(), 0, "")?
+        if alias.asname != NO_ID {
+            env_define(mut vm, env, alias.asname, m)
+        } else {
+            let dot = modname.find(".") ?? modname.len()
+            let top = str_char_slice(modname, 0, dot)
+            let sym = vm_intern(mut vm, top.clone())
+            if top == modname { env_define(mut vm, env, sym, m) }
+            else {
+                let topm = import_module_scoped(prog, mut vm, top, 0, "")?
+                env_define(mut vm, env, sym, topm)
+            }
+        }
+    }
+}
+
+fn exec_import_from(prog: Program, mut vm: Vm, env: u32, module: u32, level: u32, names: Vec<ImportAlias>) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let modname = prog.str_pool.get_cloned(module.to_u64()) ?? ""
+    let pkg = current_package(mut vm, env)
+    let m = import_module_scoped(prog, mut vm, modname.clone(), level, pkg.clone())?
+    for alias in names {
+        let nm = prog.str_pool.get_cloned(alias.name.to_u64()) ?? ""
+        if nm == "*" {
+            let pairs = module_star_names(prog, mut vm, m)?
+            for pair in pairs { env_define(mut vm, env, pair.0, pair.1) }
+        } else {
+            let sym = vm_intern(mut vm, nm.clone())
+            let v = from_import_attr(prog, mut vm, m, modname, nm, level, pkg)?
+            let bind_sym = if alias.asname != NO_ID { alias.asname } else { sym }
+            env_define(mut vm, env, bind_sym, v)
+        }
+    }
+}
+
+fn exec_funcdef(prog: Program, mut vm: Vm, env: u32, sid: u32, name: u32, params: Vec<Param>, body: Block, decorators: Vec<u32>, is_async: bool) -> () needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let fline = prog.stmts[sid.to_u64()].line
+    let fn_val = make_user_function(prog, mut vm, env, name, params, body, is_async, fline)?
+    let final = apply_decorators(prog, mut vm, decorators.clone(), env, fn_val)?
+    env_define(mut vm, env, name, final)
+}
+
 fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     if vm.has_threads { vm_thread_checkpoint(prog, mut vm)? }
     if vm.max_steps != 0 || vm.deadline_ns != 0 || vm.interrupts_armed { vm_tick(mut vm)? }
@@ -120,100 +299,12 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs { std.
         .Expr(e) => {
             let expr_v = eval_expr(prog, mut vm, env, e)?
             if vm.repl_echo && env == 0 {
-                let hook = sys_displayhook_attr(vm)
-                if hook is .Some(.Builtin(hb)) && hb == .DisplayHook {
-                    if !(expr_v is .None) { let _ = repl_display_value(prog, mut vm, expr_v)? }
-                } else if hook is .Some(hv) {
-                    let _ = call_value(prog, mut vm, hv, [expr_v], Vec.new())?
-                } else if !(expr_v is .None) {
-                    let _ = repl_display_value(prog, mut vm, expr_v)?
-                }
+                exec_expr_repl_echo(prog, mut vm, expr_v)?
             }
             .Normal
         }
         .Assign { targets, value } => {
-            let v = eval_expr(prog, mut vm, env, value)?
-            if targets.len() == 1 && prog.exprs[targets[0].to_u64()].kind is .Name(sym) {
-                let teid = targets[0]
-                let mut_done = false
-                if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
-                    let nv = vm.envs[env.to_u64()].vars.len()
-                    if vm.cur_dyn_prog < 0 && teid.to_u64() < vm.expr_slots.len() {
-                        let sv = vm.expr_slots[teid.to_u64()]
-                        if sv != 0 {
-                            let idx = (sv - 1).to_u64()
-                            if idx < nv && vm.envs[env.to_u64()].vars[idx].0 == sym {
-                                vm.envs[env.to_u64()].vars[idx] = (sym, v)
-                                mut_done = true
-                            }
-                        }
-                    }
-                    if !mut_done {
-                        let mut_i: u64 = 0
-                        while mut_i < nv {
-                            if vm.envs[env.to_u64()].vars[mut_i].0 == sym {
-                                vm.envs[env.to_u64()].vars[mut_i] = (sym, v)
-                                expr_slot_store(mut vm, teid, 0, mut_i)
-                                mut_done = true
-                                mut_i = nv
-                            } else {
-                                mut_i += 1
-                            }
-                        }
-                    }
-                }
-                if !mut_done { env_set(mut vm, env, sym, v)? }
-            } else if targets.len() == 1 && prog.exprs[targets[0].to_u64()].kind is .Subscript { obj, index } {
-                let o = eval_expr(prog, mut vm, env, obj)?
-                let k = eval_expr(prog, mut vm, env, index)?
-                if o is .Dict(did) && k is .Int(n) {
-                    dict_set(prog, mut vm, did, k, v)?
-                } else if o is .List(lid) && k is .Int(i) {
-                    let n = vm.lists[lid.to_u64()].len()
-                    let mut_idx = i
-                    if mut_idx < 0 { mut_idx += n.to_i64() }
-                    if mut_idx < 0 || mut_idx >= n.to_i64() {
-                        fail make_err(CLS_INDEX_ERROR, "list assignment index out of range")
-                    }
-                    vm.lists[lid.to_u64()][mut_idx.to_u64()] = v
-                } else {
-                    subscript_set(prog, mut vm, o, k, v)?
-                }
-            } else if targets.len() == 1 && prog.exprs[targets[0].to_u64()].kind is .Attr { obj, name } {
-                let mut_fast_attr = false
-                if prog.exprs[obj.to_u64()].kind is .Name(osym) {
-                    if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
-                        let nv = vm.envs[env.to_u64()].vars.len()
-                        let mut_i: u64 = 0
-                        while mut_i < nv && !mut_fast_attr {
-                            let p = vm.envs[env.to_u64()].vars[mut_i]
-                            if p.0 == osym {
-                                if p.1 is .Instance(iid) {
-                                    let cls = inst_class(vm, iid.to_u64())
-                                    if cls >= CLS_COUNT && !sym_is(vm, name, "__class__") && !sym_is(vm, name, "__dict__") && !sym_is(vm, name, "_base") && !sym_is(vm, name, "_set") && !sym_is(vm, name, "_bytes") && !sym_is(vm, name, "_dict") && !sym_is(vm, name, "__func_id") && !sym_is(vm, name, "__gen") {
-                                        if !vm.classes[cls.to_u64()].setattr_checked {
-                                            let sa_opt = sym_lookup(vm, "__setattr__")
-                                            let has_sa = if sa_opt is .Some(sa_sym) { lookup_attr_fast_sym(vm, cls, sa_sym) is .Some(_) } else { false }
-                                            vm.classes[cls.to_u64()].has_setattr = has_sa
-                                            vm.classes[cls.to_u64()].setattr_checked = true
-                                        }
-                                        if !vm.classes[cls.to_u64()].has_setattr && lookup_attr_fast_sym(vm, cls, name) is .None {
-                                            inst_attr_set(mut vm, iid, name, v)
-                                            mut_fast_attr = true
-                                        }
-                                    }
-                                }
-                            }
-                            mut_i += 1
-                        }
-                    }
-                }
-                if !mut_fast_attr {
-                    assign_target(prog, mut vm, env, targets[0], v)?
-                }
-            } else {
-                for t in targets { assign_target(prog, mut vm, env, t, v)? }
-            }
+            exec_assign(prog, mut vm, env, targets, value)?
             .Normal
         }
         .AugAssign { target, op, value } => {
@@ -221,29 +312,7 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs { std.
             .Normal
         }
         .AnnAssign { target, ann, value } => {
-            if vm.envs[env.to_u64()].kind is .Class || vm.envs[env.to_u64()].kind is .Module {
-                let av = eval_expr(prog, mut vm, env, ann)?
-                if prog.exprs[target.to_u64()].kind is .Name(nsym) {
-                    let ann_sym = vm_intern(mut vm, "__annotations__")
-                    let mut_dict = false
-                    let mut_did: u32 = 0
-                    for pair in vm.envs[env.to_u64()].vars.clone() {
-                        if pair.0 == ann_sym && pair.1 is .Dict(d0) { mut_dict = true; mut_did = d0 }
-                    }
-                    if !mut_dict {
-                        let d = new_dict_empty(mut vm)
-                        if d is .Dict(d1) { mut_did = d1; mut_dict = true }
-                        env_define(mut vm, env, ann_sym, d)
-                    }
-                    let nm = sym_name(vm, nsym)
-                    let key = new_str(mut vm, nm)
-                    dict_set(prog, mut vm, mut_did, key, av)?
-                }
-            }
-            if value != NO_ID {
-                let v = eval_expr(prog, mut vm, env, value)?
-                assign_target(prog, mut vm, env, target, v)?
-            }
+            exec_ann_assign(prog, mut vm, env, target, ann, value)?
             .Normal
         }
         .Pass => .Normal,
@@ -257,16 +326,7 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs { std.
             .Normal
         }
         .Assert { cond, msg } => {
-            let c = eval_expr(prog, mut vm, env, cond)?
-            if !truthy(prog, mut vm, c)? {
-                let args: Vec<Value> = Vec.new()
-                if msg != NO_ID {
-                    let m = eval_expr(prog, mut vm, env, msg)?
-                    args.push(m)
-                }
-                let inst = make_exc_instance(mut vm, CLS_ASSERTION_ERROR, move args)
-                fail err_from_instance(mut vm, inst)
-            }
+            exec_assert(prog, mut vm, env, cond, msg)?
             .Normal
         }
         .Delete(targets) => {
@@ -300,10 +360,7 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs { std.
         .With { items, body } => exec_with(prog, mut vm, env, items, 0, body)?,
         .AsyncWith { items, body } => exec_async_with(prog, mut vm, env, items, 0, body)?,
         .FuncDef { name, params, body, decorators, is_async } => {
-            let fline = prog.stmts[sid.to_u64()].line
-            let fn_val = make_user_function(prog, mut vm, env, name, params, body, is_async, fline)?
-            let final = apply_decorators(prog, mut vm, decorators.clone(), env, fn_val)?
-            env_define(mut vm, env, name, final)
+            exec_funcdef(prog, mut vm, env, sid, name, params, body, decorators, is_async)?
             .Normal
         }
         .ClassDef { name, bases, keywords, body, decorators } => {
@@ -311,40 +368,11 @@ fn exec_stmt(prog: Program, mut vm: Vm, env: u32, sid: u32) -> Flow needs { std.
             .Normal
         }
         .Import { names } => {
-            for alias in names {
-                let modname = prog.str_pool.get_cloned(alias.name.to_u64()) ?? ""
-                let m = import_module_scoped(prog, mut vm, modname.clone(), 0, "")?
-                if alias.asname != NO_ID {
-                    env_define(mut vm, env, alias.asname, m)
-                } else {
-                    let dot = modname.find(".") ?? modname.len()
-                    let top = str_char_slice(modname, 0, dot)
-                    let sym = vm_intern(mut vm, top.clone())
-                    if top == modname { env_define(mut vm, env, sym, m) }
-                    else {
-                        let topm = import_module_scoped(prog, mut vm, top, 0, "")?
-                        env_define(mut vm, env, sym, topm)
-                    }
-                }
-            }
+            exec_import(prog, mut vm, env, names)?
             .Normal
         }
         .ImportFrom { module, level, names } => {
-            let modname = prog.str_pool.get_cloned(module.to_u64()) ?? ""
-            let pkg = current_package(mut vm, env)
-            let m = import_module_scoped(prog, mut vm, modname.clone(), level, pkg.clone())?
-            for alias in names {
-                let nm = prog.str_pool.get_cloned(alias.name.to_u64()) ?? ""
-                if nm == "*" {
-                    let pairs = module_star_names(prog, mut vm, m)?
-                    for pair in pairs { env_define(mut vm, env, pair.0, pair.1) }
-                } else {
-                    let sym = vm_intern(mut vm, nm.clone())
-                    let v = from_import_attr(prog, mut vm, m, modname, nm, level, pkg)?
-                    let bind_sym = if alias.asname != NO_ID { alias.asname } else { sym }
-                    env_define(mut vm, env, bind_sym, v)
-                }
-            }
+            exec_import_from(prog, mut vm, env, module, level, names)?
             .Normal
         }
     }
@@ -1898,7 +1926,7 @@ fn expr_slot_store(mut vm: Vm, eid: u32, depth: u64, slot: u64) {
 }
 
 fn eval_expr(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
-    if vm.expr_depth >= 500 {
+    if vm.expr_depth >= MAX_EXPR_DEPTH {
         fail make_err(CLS_RECURSION_ERROR, "maximum expression depth exceeded")
     }
     vm.expr_depth += 1
@@ -1928,156 +1956,8 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs
                 _ => eval_const(prog, mut vm, cid)?,
             }
         }
-        .Name(sym) => {
-            if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
-                if vm.cur_dyn_prog < 0 && eid.to_u64() < vm.expr_slots.len() {
-                    let sv = vm.expr_slots[eid.to_u64()]
-                    if sv != 0 {
-                        let depth = (sv >> 24).to_u64()
-                        let slot = ((sv & 0xFFFFFF) - 1).to_u64()
-                        let mut_ce = env
-                        let mut_d: u64 = 0
-                        while mut_d < depth && mut_ce != NO_ENV {
-                            mut_ce = vm.envs[mut_ce.to_u64()].parent
-                            mut_d += 1
-                        }
-                        if mut_ce != NO_ENV && slot < vm.envs[mut_ce.to_u64()].vars.len() {
-                            let p = vm.envs[mut_ce.to_u64()].vars[slot]
-                            if p.0 == sym {
-                                let pv = p.1
-                                if pv is .Unbound {
-                                    let nm = sym_name(vm, sym)
-                                    fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${nm}' referenced before assignment")
-                                }
-                                return pv
-                            }
-                        }
-                    }
-                }
-                let mut_ce = env
-                let mut_d: u64 = 0
-                let mut_complete = false
-                let searching = true
-                while searching {
-                    if mut_ce == NO_ENV { searching = false } else {
-                        let frame_g = vm.envs[mut_ce.to_u64()].globals_decl.len()
-                        let frame_n = vm.envs[mut_ce.to_u64()].nonlocals_decl.len()
-                        if frame_g > 0 || frame_n > 0 {
-                            searching = false
-                        } else {
-                            let nv = vm.envs[mut_ce.to_u64()].vars.len()
-                            let mut_i: u64 = 0
-                            let mut_found = false
-                            while mut_i < nv {
-                                let p = vm.envs[mut_ce.to_u64()].vars[mut_i]
-                                if p.0 == sym {
-                                    let pv = p.1
-                                    if pv is .Unbound {
-                                        let nm = sym_name(vm, sym)
-                                        fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${nm}' referenced before assignment")
-                                    }
-                                    expr_slot_store(mut vm, eid, mut_d, mut_i)
-                                    return pv
-                                }
-                                mut_i += 1
-                            }
-                            let _ = mut_found
-                            let par = vm.envs[mut_ce.to_u64()].parent
-                            if par == NO_ENV {
-                                mut_complete = true
-                                searching = false
-                            } else {
-                                mut_ce = par
-                                mut_d += 1
-                                if mut_d >= 256 { searching = false }
-                            }
-                        }
-                    }
-                }
-                if mut_complete {
-                    if builtin_lookup_allowed(vm, env, sym) is .Some(bv) { return bv }
-                    let nm = sym_name(vm, sym)
-                    fail make_err(CLS_NAME_ERROR, "name '${nm}' is not defined")
-                }
-            }
-            match env_get(vm, env, sym) {
-                .Some(v) => {
-                    if v is .Unbound {
-                        let nm = sym_name(vm, sym)
-                        fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${nm}' referenced before assignment")
-                    }
-                    v
-                }
-                .None => {
-                    let nm = sym_name(vm, sym)
-                    fail make_err(CLS_NAME_ERROR, "name '${nm}' is not defined")
-                }
-            }
-        }
-        .Bin { op, left, right } => {
-            let a = eval_expr(prog, mut vm, env, left)?
-            let b = eval_expr(prog, mut vm, env, right)?
-            if a is .Int(x) && b is .Int(y) {
-                if op is .Add {
-                    match add_checked(x, y) {
-                        .Some(r) => return .Int(r),
-                        .None => {}
-                    }
-                } else if op is .Sub {
-                    match sub_checked(x, y) {
-                        .Some(r) => return .Int(r),
-                        .None => {}
-                    }
-                } else if op is .Mul {
-                    match mul_checked(x, y) {
-                        .Some(r) => return .Int(r),
-                        .None => {}
-                    }
-                } else if op is .Mod {
-                    if y == 0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "integer division or modulo by zero") }
-                    if x == std.i64.MIN && y == -1 {
-                        return .Int(0)
-                    }
-                    let r = wrap_rem(x, y)
-                    let v = if r != 0 && ((r < 0) != (y < 0)) { r + y } else { r }
-                    return .Int(v)
-                } else if op is .FloorDiv {
-                    if y == 0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "integer division or modulo by zero") }
-                    if !(x == std.i64.MIN && y == -1) {
-                        let q = wrap_div(x, y)
-                        let r = wrap_rem(x, y)
-                        let v = if r != 0 && ((r < 0) != (y < 0)) { q - 1 } else { q }
-                        return .Int(v)
-                    }
-                }
-            }
-            if a is .Complex(ca) && b is .Complex(cb) {
-                if op is .Add || op is .Sub || op is .Mul {
-                    let za = vm.complexes[ca.to_u64()]
-                    let zb = vm.complexes[cb.to_u64()]
-                    if op is .Add { return new_complex(mut vm, za.re + zb.re, za.im + zb.im) }
-                    if op is .Sub { return new_complex(mut vm, za.re - zb.re, za.im - zb.im) }
-                    return new_complex(mut vm, za.re * zb.re - za.im * zb.im, za.re * zb.im + za.im * zb.re)
-                }
-            }
-            if (a is .Float(_) || b is .Float(_)) && !(a is .Complex(_)) && !(b is .Complex(_)) {
-                if as_float(a) is .Some(x) {
-                    if as_float(b) is .Some(y) {
-                        if op is .Add { return .Float(x + y) }
-                        if op is .Sub { return .Float(x - y) }
-                        if op is .Mul { return .Float(x * y) }
-                        if op is .Div {
-                            if y == 0.0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "float division by zero") }
-                            return .Float(x / y)
-                        }
-                        if op is .FloorDiv || op is .Mod {
-                            // handled by the generic float path (signed-zero/Inf/NaN semantics)
-                        }
-                    }
-                }
-            }
-            bin_op(prog, mut vm, op, a, b)?
-        }
+        .Name(sym) => eval_name(mut vm, env, eid, sym)?,
+        .Bin { op, left, right } => eval_bin(prog, mut vm, env, op, left, right)?,
         .Unary { op, operand } => {
             let v = eval_expr(prog, mut vm, env, operand)?
             if op is .USub {
@@ -2099,116 +1979,7 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs
                 if truthy(prog, mut vm, a)? { a } else { eval_expr(prog, mut vm, env, right)? }
             }
         }
-        .Compare { left, ops, comparators } => {
-            if ops.len() == 1 && comparators.len() == 1 {
-                if prog.exprs[left.to_u64()].kind is .Name(lsym) {
-                    if prog.exprs[comparators[0].to_u64()].kind is .Name(rsym) {
-                        if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
-                            let lv: Option<Value> = .None
-                            let rv: Option<Value> = .None
-                            let mut_lv = lv
-                            let mut_rv = rv
-                            let nv = vm.envs[env.to_u64()].vars.len()
-                            let mut_i: u64 = 0
-                            while mut_i < nv {
-                                let p = vm.envs[env.to_u64()].vars[mut_i]
-                                if p.0 == lsym { mut_lv = .Some(p.1) }
-                                if p.0 == rsym { mut_rv = .Some(p.1) }
-                                mut_i += 1
-                            }
-                            if mut_lv is .Some(a) && mut_rv is .Some(b) && a is .Int(x) && b is .Int(y) {
-                                let c = ops[0]
-                                if c is .Lt { return .Bool(x < y) }
-                                if c is .Le { return .Bool(x <= y) }
-                                if c is .Gt { return .Bool(x > y) }
-                                if c is .Ge { return .Bool(x >= y) }
-                                if c is .Eq { return .Bool(x == y) }
-                                if c is .Ne { return .Bool(x != y) }
-                            }
-                        }
-                    }
-                }
-
-            }
-            let first = eval_expr(prog, mut vm, env, left)?
-            if ops.len() == 1 && comparators.len() == 1 && first is .Float(x) {
-                let rhs0 = eval_expr(prog, mut vm, env, comparators[0])?
-                if rhs0 is .Float(y) {
-                    let c = ops[0]
-                    if c is .Lt { return .Bool(x < y) }
-                    if c is .Le { return .Bool(x <= y) }
-                    if c is .Gt { return .Bool(x > y) }
-                    if c is .Ge { return .Bool(x >= y) }
-                    if c is .Eq { return .Bool(x == y) }
-                    if c is .Ne { return .Bool(x != y) }
-                    return .Bool(compare_op(prog, mut vm, c, first, rhs0)?)
-                }
-                if rhs0 is .Int(y) {
-                    if y >= -9007199254740992 && y <= 9007199254740992 {
-                        let fy = y.to_f64()
-                        let c = ops[0]
-                        if c is .Lt { return .Bool(x < fy) }
-                        if c is .Le { return .Bool(x <= fy) }
-                        if c is .Gt { return .Bool(x > fy) }
-                        if c is .Ge { return .Bool(x >= fy) }
-                        if c is .Eq { return .Bool(x == fy) }
-                        if c is .Ne { return .Bool(x != fy) }
-                    }
-                }
-                return .Bool(compare_op(prog, mut vm, ops[0], first, rhs0)?)
-            }
-            if ops.len() == 1 && comparators.len() == 1 && first is .Str(sid) {
-                let op0 = ops[0]
-                if op0 is .In || op0 is .NotIn {
-                    let rhs0 = eval_expr(prog, mut vm, env, comparators[0])?
-                    if rhs0 is .Str(pid) {
-                        let found = if sid == pid { true } else { vm.strings[pid.to_u64()].contains(vm.strings[sid.to_u64()]) }
-                        if op0 is .In { return .Bool(found) }
-                        return .Bool(!found)
-                    }
-                    return .Bool(compare_op(prog, mut vm, op0, first, rhs0)?)
-                }
-            }
-            if ops.len() == 1 && comparators.len() == 1 && first is .Int(x) {
-                let rhs0 = eval_expr(prog, mut vm, env, comparators[0])?
-                if rhs0 is .Int(y) {
-                    let c = ops[0]
-                    if c is .Lt { return .Bool(x < y) }
-                    if c is .Le { return .Bool(x <= y) }
-                    if c is .Gt { return .Bool(x > y) }
-                    if c is .Ge { return .Bool(x >= y) }
-                    if c is .Eq { return .Bool(x == y) }
-                    if c is .Ne { return .Bool(x != y) }
-                    let rv = compare_op(prog, mut vm, c, first, rhs0)?
-                    return .Bool(rv)
-                }
-                let mut_prev = first
-                let mut_cur = rhs0
-                let result = true
-                let going = true
-                let r2 = compare_op(prog, mut vm, ops[0], mut_prev, mut_cur)?
-                let _ = result
-                let _ = going
-                let _ = mut_cur
-                return .Bool(r2)
-            }
-            let mut_prev = first
-            let result = true
-            let going = true
-            for i in 0..ops.len() {
-                if going {
-                    let rhs = eval_expr(prog, mut vm, env, comparators[i])?
-                    if !compare_op(prog, mut vm, ops[i], mut_prev, rhs)? {
-                        result = false
-                        going = false
-                    } else {
-                        mut_prev = rhs
-                    }
-                }
-            }
-            let _ = going
-            .Bool(result)
-        }
+        .Compare { left, ops, comparators } => eval_compare(prog, mut vm, env, left, ops, comparators)?,
         .IfExp { cond, body, orelse } => {
             let c = eval_expr(prog, mut vm, env, cond)?
             if truthy(prog, mut vm, c)? {
@@ -2217,25 +1988,7 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs
                 eval_expr(prog, mut vm, env, orelse)?
             }
         }
-        .Lambda { params, body } => {
-            let mut_cenv = env
-            if vm.envs[env.to_u64()].kind is .Class { mut_cenv = vm.envs[env.to_u64()].parent }
-            let defaults: Vec<Value> = Vec.new()
-            for p in params {
-                if p.default != NO_ID {
-                    let d = eval_expr(prog, mut vm, env, p.default)?
-                    defaults.push(d)
-                } else {
-                    defaults.push(.None)
-                }
-            }
-            let lv = make_lambda(mut vm, "<lambda>", params.clone(), defaults, body, mut_cenv)
-            if lv is .Func(lfid) {
-                vm.funcs[lfid.to_u64()].first_line = prog.exprs[eid.to_u64()].line
-                if expr_has_yield(prog, body) { vm.funcs[lfid.to_u64()].is_gen = true }
-            }
-            lv
-        }
+        .Lambda { params, body } => eval_lambda(prog, mut vm, env, eid, params, body)?,
         .Call { func, args } => eval_call(prog, mut vm, env, func, args)?,
         .Attr { obj, name } => {
             let o = eval_expr(prog, mut vm, env, obj)?
@@ -2245,242 +1998,22 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs
             }
             get_attr(prog, mut vm, o, name)?
         }
-        .Subscript { obj, index } => {
-            let o = eval_expr(prog, mut vm, env, obj)?
-            let k = eval_expr(prog, mut vm, env, index)?
-            if o is .Dict(did) && k is .Int(n) {
-                match dict_get_int(prog, mut vm, did, n)? {
-                    .Some(v) => v,
-                    .None => fail key_error(mut vm, k),
-                }
-            } else if o is .List(lid) && k is .Int(i) {
-                let n = vm.lists[lid.to_u64()].len()
-                let mut_idx = i
-                if mut_idx < 0 { mut_idx += n.to_i64() }
-                if mut_idx < 0 || mut_idx >= n.to_i64() {
-                    fail make_err(CLS_INDEX_ERROR, "list index out of range")
-                }
-                vm.lists[lid.to_u64()][mut_idx.to_u64()]
-            } else if o is .Tuple(tid) && k is .Int(i) {
-                let n = vm.tuples[tid.to_u64()].len()
-                let mut_idx = i
-                if mut_idx < 0 { mut_idx += n.to_i64() }
-                if mut_idx < 0 || mut_idx >= n.to_i64() {
-                    fail make_err(CLS_INDEX_ERROR, "tuple index out of range")
-                }
-                vm.tuples[tid.to_u64()][mut_idx.to_u64()]
-            } else if o is .Str(sid) && k is .Int(i) {
-                str_meta_ensure(mut vm, sid)
-                let n = vm.str_charlens[sid.to_u64()]
-                let mut_idx = i
-                if mut_idx < 0 { mut_idx += n.to_i64() }
-                if mut_idx < 0 || mut_idx >= n.to_i64() {
-                    fail make_err(CLS_INDEX_ERROR, "string index out of range")
-                }
-                if vm.str_ascii[sid.to_u64()] == 1 {
-                    let b = vm.strings[sid.to_u64()].byte(mut_idx.to_u64())
-                    char_str_value(mut vm, b.to_u32())
-                } else {
-                    match str_char_at(vm.strings[sid.to_u64()], mut_idx.to_u64()) {
-                        .Some(cp) => char_str_value(mut vm, cp),
-                        .None => new_str(mut vm, ""),
-                    }
-                }
-            } else {
-                subscript_get(prog, mut vm, o, k)?
-            }
-        }
+        .Subscript { obj, index } => eval_subscript(prog, mut vm, env, obj, index)?,
         .Slice { lower, upper, step } => {
             let lo: Value = if lower == NO_ID { .None } else { eval_expr(prog, mut vm, env, lower)? }
             let hi: Value = if upper == NO_ID { .None } else { eval_expr(prog, mut vm, env, upper)? }
             let st: Value = if step == NO_ID { .None } else { eval_expr(prog, mut vm, env, step)? }
             new_slice(mut vm, lo, hi, st)
         }
-        .List(items) => {
-            let vals: Vec<Value> = Vec.new()
-            for it in items {
-                if prog.exprs[it.to_u64()].kind is .Starred(inner) {
-                    let seq = eval_expr(prog, mut vm, env, inner)?
-                    let xs = collect_iter(prog, mut vm, seq)?
-                    for x in xs { vals.push(x) }
-                } else {
-                    let v = eval_expr(prog, mut vm, env, it)?
-                    vals.push(v)
-                }
-            }
-            new_list(mut vm, move vals)
-        }
-        .Tuple(items) => {
-            let vals: Vec<Value> = Vec.new()
-            for it in items {
-                if prog.exprs[it.to_u64()].kind is .Starred(inner) {
-                    let seq = eval_expr(prog, mut vm, env, inner)?
-                    let xs = collect_iter(prog, mut vm, seq)?
-                    for x in xs { vals.push(x) }
-                } else {
-                    let v = eval_expr(prog, mut vm, env, it)?
-                    vals.push(v)
-                }
-            }
-            new_tuple(mut vm, move vals)
-        }
-        .Set(items) => {
-            let s = new_set_empty(mut vm)
-            if s is .Set(sid) {
-                for it in items {
-                    if prog.exprs[it.to_u64()].kind is .Starred(inner) {
-                        let seq = eval_expr(prog, mut vm, env, inner)?
-                        let xs = collect_iter(prog, mut vm, seq)?
-                        for x in xs { let _ = set_add(prog, mut vm, sid, x)? }
-                    } else {
-                        let v = eval_expr(prog, mut vm, env, it)?
-                        let _ = set_add(prog, mut vm, sid, v)?
-                    }
-                }
-            }
-            s
-        }
-        .Dict(entries) => {
-            let d = new_dict_empty(mut vm)
-            if d is .Dict(did) {
-                for pair in entries {
-                    if pair.0 == NO_ID {
-                        let src = eval_expr(prog, mut vm, env, pair.1)?
-                        if src is .Dict(sid) {
-                            let es = vm.dicts.get_cloned(sid.to_u64()) ?? Vec.new()
-                            for en in es { dict_set(prog, mut vm, did, en.0, en.1)? }
-                        } else {
-                            fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, src)}' object is not a mapping")
-                        }
-                    } else {
-                        let k = eval_expr(prog, mut vm, env, pair.0)?
-                        let v = eval_expr(prog, mut vm, env, pair.1)?
-                        dict_set(prog, mut vm, did, k, v)?
-                    }
-                }
-            }
-            d
-        }
-        .ListComp { elt, gens } => {
-            if gens.len() == 1 {
-                let g = gens[0]
-                if !g.is_async && g.ifs.len() == 0 {
-                    if prog.exprs[g.target.to_u64()].kind is .Name(tsym) {
-                        let iterable = eval_expr(prog, mut vm, env, g.iter)?
-                        if iterable is .Range(rid) {
-                            let r = vm.ranges[rid.to_u64()]
-                            let cenv = new_comp_env(mut vm, env)
-                            vm.envs[cenv.to_u64()].vars.push((tsym, .Int(r.start)))
-                            let nlen = range_len(r)
-                            let init_cap = if nlen > 1024 { 1024 } else { nlen }
-                            let out: Vec<Value> = Vec.with_capacity(init_cap)
-                            let mut_cur = r.start
-                            let mut_going = true
-                            if r.step > 0 {
-                                while mut_going && mut_cur < r.stop {
-                                    if out.len() >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "list comprehension exceeds size limit") }
-                                    vm.envs[cenv.to_u64()].vars[0] = (tsym, .Int(mut_cur))
-                                    out.push(eval_expr(prog, mut vm, cenv, elt)?)
-                                    match add_checked(mut_cur, r.step) {
-                                        .Some(nxt) => { mut_cur = nxt }
-                                        .None => { mut_going = false }
-                                    }
-                                }
-                            } else if r.step < 0 {
-                                while mut_going && mut_cur > r.stop {
-                                    if out.len() >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "list comprehension exceeds size limit") }
-                                    vm.envs[cenv.to_u64()].vars[0] = (tsym, .Int(mut_cur))
-                                    out.push(eval_expr(prog, mut vm, cenv, elt)?)
-                                    match add_checked(mut_cur, r.step) {
-                                        .Some(nxt) => { mut_cur = nxt }
-                                        .None => { mut_going = false }
-                                    }
-                                }
-                            }
-                            return new_list(mut vm, move out)
-                        }
-                    }
-                }
-            }
-            let cenv = new_comp_env(mut vm, env)
-            let out: Vec<Value> = Vec.new()
-            comp_collect(prog, mut vm, cenv, gens, 0, elt, mut out)?
-            new_list(mut vm, move out)
-        }
-        .SetComp { elt, gens } => {
-            let cenv = new_comp_env(mut vm, env)
-            let tmp: Vec<Value> = Vec.new()
-            comp_collect(prog, mut vm, cenv, gens, 0, elt, mut tmp)?
-            let s = new_set_empty(mut vm)
-            if s is .Set(sid) {
-                for x in tmp { let _ = set_add(prog, mut vm, sid, x)? }
-            }
-            s
-        }
-        .DictComp { key, value, gens } => {
-            let cenv = new_comp_env(mut vm, env)
-            let ks: Vec<Value> = Vec.new()
-            let vs: Vec<Value> = Vec.new()
-            comp_collect_dict(prog, mut vm, cenv, gens, 0, key, value, mut ks, mut vs)?
-            let d = new_dict_empty(mut vm)
-            if d is .Dict(did) {
-                for i in 0..ks.len() { dict_set(prog, mut vm, did, ks[i], vs[i])? }
-            }
-            d
-        }
-        .GenExp { elt, gens } => {
-            let mut_is_async_gen = false
-            for gg in gens.clone() { if gg.is_async { mut_is_async_gen = true } }
-            let code_id = ensure_genexp_code(prog, mut vm, eid)?
-            let gen_env = new_env(mut vm, env, .Function)
-            let gid = vm.gens.len().to_u32()
-            vm.gens.push(GenObj {
-                kind: if mut_is_async_gen { .AsyncGen } else { .Generator },
-                code_id,
-                env: gen_env,
-                ip: 0,
-                stack: Vec.new(),
-                deleg: .None,
-                state: .New,
-                yield_ip: 0,
-                leave_kind: 0,
-                leave_value: .None,
-                leave_ip: 0,
-                pend_cls: CLS_RUNTIME_ERROR,
-                pend_inst: .None,
-                has_pending: false,
-                active_cls: CLS_RUNTIME_ERROR,
-                active_inst: .None,
-                has_active: false,
-                ret_val: .None,
-                owner_class: vm.cur_owner,
-                func_name: "<genexpr>",
-                marks: Vec.new(),
-                awaiting_await: false,
-                async_wrap_target: NO_ID,
-                async_action: 0,
-                async_value: .None,
-                async_started: false,
-                saved_envs: Vec.new(),
-                func_id: std.u32.MAX,
-                dyn_prog: vm.cur_dyn_prog,
-                first_line: prog.exprs[eid.to_u64()].line,
-                filename: vm.filename.clone(),
-            })
-            .Gen(gid)
-        }
-        .NamedExpr { target, value } => {
-            let v = eval_expr(prog, mut vm, env, value)?
-            let mut_target_env = env
-            let guard: u64 = 0
-            while mut_target_env != NO_ENV && vm.envs[mut_target_env.to_u64()].is_comp && guard < 1000 {
-                mut_target_env = vm.envs[mut_target_env.to_u64()].parent
-                guard += 1
-            }
-            if mut_target_env == NO_ENV { mut_target_env = 0 }
-            assign_target(prog, mut vm, mut_target_env, target, v)?
-            v
-        }
+        .List(items) => eval_seq_literal(prog, mut vm, env, items, false)?,
+        .Tuple(items) => eval_seq_literal(prog, mut vm, env, items, true)?,
+        .Set(items) => eval_set_literal(prog, mut vm, env, items)?,
+        .Dict(entries) => eval_dict_literal(prog, mut vm, env, entries)?,
+        .ListComp { elt, gens } => eval_list_comp(prog, mut vm, env, elt, gens)?,
+        .SetComp { elt, gens } => eval_set_comp(prog, mut vm, env, elt, gens)?,
+        .DictComp { key, value, gens } => eval_dict_comp(prog, mut vm, env, key, value, gens)?,
+        .GenExp { elt, gens } => eval_gen_exp(prog, mut vm, env, eid, elt, gens)?,
+        .NamedExpr { target, value } => eval_named_expr(prog, mut vm, env, target, value)?,
         .Starred(_) => fail make_err(CLS_SYNTAX_ERROR, "can't use starred expression here"),
         .FStr(parts) => eval_fstring(prog, mut vm, env, parts)?,
         .Yield(_) | .YieldFrom(_) => fail make_err(CLS_RUNTIME_ERROR, "generators are not supported yet"),
@@ -2490,6 +2023,505 @@ fn eval_expr_inner(prog: Program, mut vm: Vm, env: u32, eid: u32) -> Value needs
         },
         .Ellipsis => .Ellipsis,
     }
+}
+
+fn eval_name(mut vm: Vm, env: u32, eid: u32, sym: u32) -> Value fails { PyErr } {
+    if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+        if vm.cur_dyn_prog < 0 && eid.to_u64() < vm.expr_slots.len() {
+            let sv = vm.expr_slots[eid.to_u64()]
+            if sv != 0 {
+                let depth = (sv >> 24).to_u64()
+                let slot = ((sv & 0xFFFFFF) - 1).to_u64()
+                let mut_ce = env
+                let mut_d: u64 = 0
+                while mut_d < depth && mut_ce != NO_ENV {
+                    mut_ce = vm.envs[mut_ce.to_u64()].parent
+                    mut_d += 1
+                }
+                if mut_ce != NO_ENV && slot < vm.envs[mut_ce.to_u64()].vars.len() {
+                    let p = vm.envs[mut_ce.to_u64()].vars[slot]
+                    if p.0 == sym {
+                        let pv = p.1
+                        if pv is .Unbound {
+                            let nm = sym_name(vm, sym)
+                            fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${nm}' referenced before assignment")
+                        }
+                        return pv
+                    }
+                }
+            }
+        }
+        let mut_ce = env
+        let mut_d: u64 = 0
+        let mut_complete = false
+        let searching = true
+        while searching {
+            if mut_ce == NO_ENV { searching = false } else {
+                let frame_g = vm.envs[mut_ce.to_u64()].globals_decl.len()
+                let frame_n = vm.envs[mut_ce.to_u64()].nonlocals_decl.len()
+                if frame_g > 0 || frame_n > 0 {
+                    searching = false
+                } else {
+                    let nv = vm.envs[mut_ce.to_u64()].vars.len()
+                    let mut_i: u64 = 0
+                    while mut_i < nv {
+                        let p = vm.envs[mut_ce.to_u64()].vars[mut_i]
+                        if p.0 == sym {
+                            let pv = p.1
+                            if pv is .Unbound {
+                                let nm = sym_name(vm, sym)
+                                fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${nm}' referenced before assignment")
+                            }
+                            expr_slot_store(mut vm, eid, mut_d, mut_i)
+                            return pv
+                        }
+                        mut_i += 1
+                    }
+                    let par = vm.envs[mut_ce.to_u64()].parent
+                    if par == NO_ENV {
+                        mut_complete = true
+                        searching = false
+                    } else {
+                        mut_ce = par
+                        mut_d += 1
+                        if mut_d >= 256 { searching = false }
+                    }
+                }
+            }
+        }
+        if mut_complete {
+            if builtin_lookup_allowed(vm, env, sym) is .Some(bv) { return bv }
+            let nm = sym_name(vm, sym)
+            fail make_err(CLS_NAME_ERROR, "name '${nm}' is not defined")
+        }
+    }
+    match env_get(vm, env, sym) {
+        .Some(v) => {
+            if v is .Unbound {
+                let nm = sym_name(vm, sym)
+                fail make_err(CLS_UNBOUND_LOCAL_ERROR, "local variable '${nm}' referenced before assignment")
+            }
+            v
+        }
+        .None => {
+            let nm = sym_name(vm, sym)
+            fail make_err(CLS_NAME_ERROR, "name '${nm}' is not defined")
+        }
+    }
+}
+
+fn eval_bin(prog: Program, mut vm: Vm, env: u32, op: BinOp, left: u32, right: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let a = eval_expr(prog, mut vm, env, left)?
+    let b = eval_expr(prog, mut vm, env, right)?
+    if a is .Int(x) && b is .Int(y) {
+        if op is .Add {
+            match add_checked(x, y) {
+                .Some(r) => return .Int(r),
+                .None => {}
+            }
+        } else if op is .Sub {
+            match sub_checked(x, y) {
+                .Some(r) => return .Int(r),
+                .None => {}
+            }
+        } else if op is .Mul {
+            match mul_checked(x, y) {
+                .Some(r) => return .Int(r),
+                .None => {}
+            }
+        } else if op is .Mod {
+            if y == 0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "integer division or modulo by zero") }
+            if x == std.i64.MIN && y == -1 {
+                return .Int(0)
+            }
+            let r = wrap_rem(x, y)
+            let v = if r != 0 && ((r < 0) != (y < 0)) { r + y } else { r }
+            return .Int(v)
+        } else if op is .FloorDiv {
+            if y == 0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "integer division or modulo by zero") }
+            if !(x == std.i64.MIN && y == -1) {
+                let q = wrap_div(x, y)
+                let r = wrap_rem(x, y)
+                let v = if r != 0 && ((r < 0) != (y < 0)) { q - 1 } else { q }
+                return .Int(v)
+            }
+        }
+    }
+    if a is .Complex(ca) && b is .Complex(cb) {
+        if op is .Add || op is .Sub || op is .Mul {
+            let za = vm.complexes[ca.to_u64()]
+            let zb = vm.complexes[cb.to_u64()]
+            if op is .Add { return new_complex(mut vm, za.re + zb.re, za.im + zb.im) }
+            if op is .Sub { return new_complex(mut vm, za.re - zb.re, za.im - zb.im) }
+            return new_complex(mut vm, za.re * zb.re - za.im * zb.im, za.re * zb.im + za.im * zb.re)
+        }
+    }
+    if (a is .Float(_) || b is .Float(_)) && !(a is .Complex(_)) && !(b is .Complex(_)) {
+        if as_float(a) is .Some(x) {
+            if as_float(b) is .Some(y) {
+                if op is .Add { return .Float(x + y) }
+                if op is .Sub { return .Float(x - y) }
+                if op is .Mul { return .Float(x * y) }
+                if op is .Div {
+                    if y == 0.0 { fail make_err(CLS_ZERO_DIVISION_ERROR, "float division by zero") }
+                    return .Float(x / y)
+                }
+                if op is .FloorDiv || op is .Mod {
+                    // handled by the generic float path (signed-zero/Inf/NaN semantics)
+                }
+            }
+        }
+    }
+    bin_op(prog, mut vm, op, a, b)?
+}
+
+fn eval_compare(prog: Program, mut vm: Vm, env: u32, left: u32, ops: Vec<CmpOp>, comparators: Vec<u32>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    if ops.len() == 1 && comparators.len() == 1 {
+        if prog.exprs[left.to_u64()].kind is .Name(lsym) {
+            if prog.exprs[comparators[0].to_u64()].kind is .Name(rsym) {
+                if vm.envs[env.to_u64()].globals_decl.len() == 0 && vm.envs[env.to_u64()].nonlocals_decl.len() == 0 {
+                    let lv: Option<Value> = .None
+                    let rv: Option<Value> = .None
+                    let mut_lv = lv
+                    let mut_rv = rv
+                    let nv = vm.envs[env.to_u64()].vars.len()
+                    let mut_i: u64 = 0
+                    while mut_i < nv {
+                        let p = vm.envs[env.to_u64()].vars[mut_i]
+                        if p.0 == lsym { mut_lv = .Some(p.1) }
+                        if p.0 == rsym { mut_rv = .Some(p.1) }
+                        mut_i += 1
+                    }
+                    if mut_lv is .Some(a) && mut_rv is .Some(b) && a is .Int(x) && b is .Int(y) {
+                        let c = ops[0]
+                        if c is .Lt { return .Bool(x < y) }
+                        if c is .Le { return .Bool(x <= y) }
+                        if c is .Gt { return .Bool(x > y) }
+                        if c is .Ge { return .Bool(x >= y) }
+                        if c is .Eq { return .Bool(x == y) }
+                        if c is .Ne { return .Bool(x != y) }
+                    }
+                }
+            }
+        }
+    }
+    let first = eval_expr(prog, mut vm, env, left)?
+    if ops.len() == 1 && comparators.len() == 1 && first is .Float(x) {
+        let rhs0 = eval_expr(prog, mut vm, env, comparators[0])?
+        if rhs0 is .Float(y) {
+            let c = ops[0]
+            if c is .Lt { return .Bool(x < y) }
+            if c is .Le { return .Bool(x <= y) }
+            if c is .Gt { return .Bool(x > y) }
+            if c is .Ge { return .Bool(x >= y) }
+            if c is .Eq { return .Bool(x == y) }
+            if c is .Ne { return .Bool(x != y) }
+            return .Bool(compare_op(prog, mut vm, c, first, rhs0)?)
+        }
+        if rhs0 is .Int(y) {
+            if y >= -9007199254740992 && y <= 9007199254740992 {
+                let fy = y.to_f64()
+                let c = ops[0]
+                if c is .Lt { return .Bool(x < fy) }
+                if c is .Le { return .Bool(x <= fy) }
+                if c is .Gt { return .Bool(x > fy) }
+                if c is .Ge { return .Bool(x >= fy) }
+                if c is .Eq { return .Bool(x == fy) }
+                if c is .Ne { return .Bool(x != fy) }
+            }
+        }
+        return .Bool(compare_op(prog, mut vm, ops[0], first, rhs0)?)
+    }
+    if ops.len() == 1 && comparators.len() == 1 && first is .Str(sid) {
+        let op0 = ops[0]
+        if op0 is .In || op0 is .NotIn {
+            let rhs0 = eval_expr(prog, mut vm, env, comparators[0])?
+            if rhs0 is .Str(pid) {
+                let found = if sid == pid { true } else { vm.strings[pid.to_u64()].contains(vm.strings[sid.to_u64()]) }
+                if op0 is .In { return .Bool(found) }
+                return .Bool(!found)
+            }
+            return .Bool(compare_op(prog, mut vm, op0, first, rhs0)?)
+        }
+    }
+    if ops.len() == 1 && comparators.len() == 1 && first is .Int(x) {
+        let rhs0 = eval_expr(prog, mut vm, env, comparators[0])?
+        if rhs0 is .Int(y) {
+            let c = ops[0]
+            if c is .Lt { return .Bool(x < y) }
+            if c is .Le { return .Bool(x <= y) }
+            if c is .Gt { return .Bool(x > y) }
+            if c is .Ge { return .Bool(x >= y) }
+            if c is .Eq { return .Bool(x == y) }
+            if c is .Ne { return .Bool(x != y) }
+            let rv = compare_op(prog, mut vm, c, first, rhs0)?
+            return .Bool(rv)
+        }
+        let r2 = compare_op(prog, mut vm, ops[0], first, rhs0)?
+        return .Bool(r2)
+    }
+    let mut_prev = first
+    let result = true
+    let going = true
+    for i in 0..ops.len() {
+        if going {
+            let rhs = eval_expr(prog, mut vm, env, comparators[i])?
+            if !compare_op(prog, mut vm, ops[i], mut_prev, rhs)? {
+                result = false
+                going = false
+            } else {
+                mut_prev = rhs
+            }
+        }
+    }
+    let _ = going
+    .Bool(result)
+}
+
+fn eval_lambda(prog: Program, mut vm: Vm, env: u32, eid: u32, params: Vec<Param>, body: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let mut_cenv = env
+    if vm.envs[env.to_u64()].kind is .Class { mut_cenv = vm.envs[env.to_u64()].parent }
+    let defaults: Vec<Value> = Vec.new()
+    for p in params {
+        if p.default != NO_ID {
+            let d = eval_expr(prog, mut vm, env, p.default)?
+            defaults.push(d)
+        } else {
+            defaults.push(.None)
+        }
+    }
+    let lv = make_lambda(mut vm, "<lambda>", params.clone(), defaults, body, mut_cenv)
+    if lv is .Func(lfid) {
+        vm.funcs[lfid.to_u64()].first_line = prog.exprs[eid.to_u64()].line
+        if expr_has_yield(prog, body) { vm.funcs[lfid.to_u64()].is_gen = true }
+    }
+    lv
+}
+
+fn eval_subscript(prog: Program, mut vm: Vm, env: u32, obj: u32, index: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let o = eval_expr(prog, mut vm, env, obj)?
+    let k = eval_expr(prog, mut vm, env, index)?
+    if o is .Dict(did) && k is .Int(n) {
+        match dict_get_int(prog, mut vm, did, n)? {
+            .Some(v) => v,
+            .None => fail key_error(mut vm, k),
+        }
+    } else if o is .List(lid) && k is .Int(i) {
+        let n = vm.lists[lid.to_u64()].len()
+        let mut_idx = i
+        if mut_idx < 0 { mut_idx += n.to_i64() }
+        if mut_idx < 0 || mut_idx >= n.to_i64() {
+            fail make_err(CLS_INDEX_ERROR, "list index out of range")
+        }
+        vm.lists[lid.to_u64()][mut_idx.to_u64()]
+    } else if o is .Tuple(tid) && k is .Int(i) {
+        let n = vm.tuples[tid.to_u64()].len()
+        let mut_idx = i
+        if mut_idx < 0 { mut_idx += n.to_i64() }
+        if mut_idx < 0 || mut_idx >= n.to_i64() {
+            fail make_err(CLS_INDEX_ERROR, "tuple index out of range")
+        }
+        vm.tuples[tid.to_u64()][mut_idx.to_u64()]
+    } else if o is .Str(sid) && k is .Int(i) {
+        str_meta_ensure(mut vm, sid)
+        let n = vm.str_charlens[sid.to_u64()]
+        let mut_idx = i
+        if mut_idx < 0 { mut_idx += n.to_i64() }
+        if mut_idx < 0 || mut_idx >= n.to_i64() {
+            fail make_err(CLS_INDEX_ERROR, "string index out of range")
+        }
+        if vm.str_ascii[sid.to_u64()] == 1 {
+            let b = vm.strings[sid.to_u64()].byte(mut_idx.to_u64())
+            char_str_value(mut vm, b.to_u32())
+        } else {
+            match str_char_at(vm.strings[sid.to_u64()], mut_idx.to_u64()) {
+                .Some(cp) => char_str_value(mut vm, cp),
+                .None => new_str(mut vm, ""),
+            }
+        }
+    } else {
+        subscript_get(prog, mut vm, o, k)?
+    }
+}
+
+fn eval_seq_literal(prog: Program, mut vm: Vm, env: u32, items: Vec<u32>, as_tuple: bool) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let vals: Vec<Value> = Vec.new()
+    for it in items {
+        if prog.exprs[it.to_u64()].kind is .Starred(inner) {
+            let seq = eval_expr(prog, mut vm, env, inner)?
+            let xs = collect_iter(prog, mut vm, seq)?
+            for x in xs { vals.push(x) }
+        } else {
+            let v = eval_expr(prog, mut vm, env, it)?
+            vals.push(v)
+        }
+    }
+    if as_tuple { new_tuple(mut vm, move vals) } else { new_list(mut vm, move vals) }
+}
+
+fn eval_set_literal(prog: Program, mut vm: Vm, env: u32, items: Vec<u32>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let s = new_set_empty(mut vm)
+    if s is .Set(sid) {
+        for it in items {
+            if prog.exprs[it.to_u64()].kind is .Starred(inner) {
+                let seq = eval_expr(prog, mut vm, env, inner)?
+                let xs = collect_iter(prog, mut vm, seq)?
+                for x in xs { let _ = set_add(prog, mut vm, sid, x)? }
+            } else {
+                let v = eval_expr(prog, mut vm, env, it)?
+                let _ = set_add(prog, mut vm, sid, v)?
+            }
+        }
+    }
+    s
+}
+
+fn eval_dict_literal(prog: Program, mut vm: Vm, env: u32, entries: Vec<(u32, u32)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let d = new_dict_empty(mut vm)
+    if d is .Dict(did) {
+        for pair in entries {
+            if pair.0 == NO_ID {
+                let src = eval_expr(prog, mut vm, env, pair.1)?
+                if src is .Dict(sid) {
+                    let es = vm.dicts.get_cloned(sid.to_u64()) ?? Vec.new()
+                    for en in es { dict_set(prog, mut vm, did, en.0, en.1)? }
+                } else {
+                    fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, src)}' object is not a mapping")
+                }
+            } else {
+                let k = eval_expr(prog, mut vm, env, pair.0)?
+                let v = eval_expr(prog, mut vm, env, pair.1)?
+                dict_set(prog, mut vm, did, k, v)?
+            }
+        }
+    }
+    d
+}
+
+fn eval_list_comp(prog: Program, mut vm: Vm, env: u32, elt: u32, gens: Vec<CompFor>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    if gens.len() == 1 {
+        let g = gens[0]
+        if !g.is_async && g.ifs.len() == 0 {
+            if prog.exprs[g.target.to_u64()].kind is .Name(tsym) {
+                let iterable = eval_expr(prog, mut vm, env, g.iter)?
+                if iterable is .Range(rid) {
+                    let r = vm.ranges[rid.to_u64()]
+                    let cenv = new_comp_env(mut vm, env)
+                    vm.envs[cenv.to_u64()].vars.push((tsym, .Int(r.start)))
+                    let nlen = range_len(r)
+                    let init_cap = if nlen > 1024 { 1024 } else { nlen }
+                    let out: Vec<Value> = Vec.with_capacity(init_cap)
+                    let mut_cur = r.start
+                    let mut_going = true
+                    if r.step > 0 {
+                        while mut_going && mut_cur < r.stop {
+                            if out.len() >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "list comprehension exceeds size limit") }
+                            vm.envs[cenv.to_u64()].vars[0] = (tsym, .Int(mut_cur))
+                            out.push(eval_expr(prog, mut vm, cenv, elt)?)
+                            match add_checked(mut_cur, r.step) {
+                                .Some(nxt) => { mut_cur = nxt }
+                                .None => { mut_going = false }
+                            }
+                        }
+                    } else if r.step < 0 {
+                        while mut_going && mut_cur > r.stop {
+                            if out.len() >= 20_000_000 { fail make_err(CLS_MEMORY_ERROR, "list comprehension exceeds size limit") }
+                            vm.envs[cenv.to_u64()].vars[0] = (tsym, .Int(mut_cur))
+                            out.push(eval_expr(prog, mut vm, cenv, elt)?)
+                            match add_checked(mut_cur, r.step) {
+                                .Some(nxt) => { mut_cur = nxt }
+                                .None => { mut_going = false }
+                            }
+                        }
+                    }
+                    return new_list(mut vm, move out)
+                }
+            }
+        }
+    }
+    let cenv = new_comp_env(mut vm, env)
+    let out: Vec<Value> = Vec.new()
+    comp_collect(prog, mut vm, cenv, gens, 0, elt, mut out)?
+    new_list(mut vm, move out)
+}
+
+fn eval_set_comp(prog: Program, mut vm: Vm, env: u32, elt: u32, gens: Vec<CompFor>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let cenv = new_comp_env(mut vm, env)
+    let tmp: Vec<Value> = Vec.new()
+    comp_collect(prog, mut vm, cenv, gens, 0, elt, mut tmp)?
+    let s = new_set_empty(mut vm)
+    if s is .Set(sid) {
+        for x in tmp { let _ = set_add(prog, mut vm, sid, x)? }
+    }
+    s
+}
+
+fn eval_dict_comp(prog: Program, mut vm: Vm, env: u32, key: u32, value: u32, gens: Vec<CompFor>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let cenv = new_comp_env(mut vm, env)
+    let ks: Vec<Value> = Vec.new()
+    let vs: Vec<Value> = Vec.new()
+    comp_collect_dict(prog, mut vm, cenv, gens, 0, key, value, mut ks, mut vs)?
+    let d = new_dict_empty(mut vm)
+    if d is .Dict(did) {
+        for i in 0..ks.len() { dict_set(prog, mut vm, did, ks[i], vs[i])? }
+    }
+    d
+}
+
+fn eval_gen_exp(prog: Program, mut vm: Vm, env: u32, eid: u32, elt: u32, gens: Vec<CompFor>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let _ = elt
+    let mut_is_async_gen = false
+    for gg in gens.clone() { if gg.is_async { mut_is_async_gen = true } }
+    let code_id = ensure_genexp_code(prog, mut vm, eid)?
+    let gen_env = new_env(mut vm, env, .Function)
+    let gid = vm.gens.len().to_u32()
+    vm.gens.push(GenObj {
+        kind: if mut_is_async_gen { .AsyncGen } else { .Generator },
+        code_id,
+        env: gen_env,
+        ip: 0,
+        stack: Vec.new(),
+        deleg: .None,
+        state: .New,
+        yield_ip: 0,
+        leave_kind: 0,
+        leave_value: .None,
+        leave_ip: 0,
+        pend_cls: CLS_RUNTIME_ERROR,
+        pend_inst: .None,
+        has_pending: false,
+        active_cls: CLS_RUNTIME_ERROR,
+        active_inst: .None,
+        has_active: false,
+        ret_val: .None,
+        owner_class: vm.cur_owner,
+        func_name: "<genexpr>",
+        marks: Vec.new(),
+        awaiting_await: false,
+        async_wrap_target: NO_ID,
+        async_action: 0,
+        async_value: .None,
+        async_started: false,
+        saved_envs: Vec.new(),
+        func_id: std.u32.MAX,
+        dyn_prog: vm.cur_dyn_prog,
+        first_line: prog.exprs[eid.to_u64()].line,
+        filename: vm.filename.clone(),
+    })
+    .Gen(gid)
+}
+
+fn eval_named_expr(prog: Program, mut vm: Vm, env: u32, target: u32, value: u32) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let v = eval_expr(prog, mut vm, env, value)?
+    let mut_target_env = env
+    let guard: u64 = 0
+    while mut_target_env != NO_ENV && vm.envs[mut_target_env.to_u64()].is_comp && guard < 1000 {
+        mut_target_env = vm.envs[mut_target_env.to_u64()].parent
+        guard += 1
+    }
+    if mut_target_env == NO_ENV { mut_target_env = 0 }
+    assign_target(prog, mut vm, mut_target_env, target, v)?
+    v
 }
 
 fn eval_const(prog: Program, mut vm: Vm, cid: u32) -> Value fails { PyErr } {
@@ -2760,154 +2792,158 @@ fn b_ends_name(vm: Vm, name: u32) -> bool {
 
 fn eval_call(prog: Program, mut vm: Vm, env: u32, func_e: u32, args: Vec<CallArg>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     if prog.exprs[func_e.to_u64()].kind is .Attr { obj, name } {
-        let o = eval_expr(prog, mut vm, env, obj)?
-        let nargs_call = args.len()
-        if o is .List(lid) && sym_is(vm, name, "append") && nargs_call == 1 {
+        return eval_attr_call(prog, mut vm, env, obj, name, args)?
+    }
+    let callee = eval_expr(prog, mut vm, env, func_e)?
+    eval_call_with_callee(prog, mut vm, env, callee, args)?
+}
+
+fn eval_attr_call(prog: Program, mut vm: Vm, env: u32, obj: u32, name: u32, args: Vec<CallArg>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let o = eval_expr(prog, mut vm, env, obj)?
+    let nargs_call = args.len()
+    if o is .List(lid) && sym_is(vm, name, "append") && nargs_call == 1 {
+        if args[0] is .Pos(e0) {
+            let a0 = eval_expr(prog, mut vm, env, e0)?
+            vm.lists[lid.to_u64()].push(a0)
+            return .None
+        }
+    }
+    if o is .Dict(did) && sym_is(vm, name, "get") {
+        if nargs_call == 1 {
             if args[0] is .Pos(e0) {
-                let a0 = eval_expr(prog, mut vm, env, e0)?
-                vm.lists[lid.to_u64()].push(a0)
-                return .None
+                let k = eval_expr(prog, mut vm, env, e0)?
+                match dict_get_with_key(prog, mut vm, did, k)? {
+                    .Some(v) => return v,
+                    .None => return .None,
+                }
             }
         }
-        if o is .Dict(did) && sym_is(vm, name, "get") {
-            if nargs_call == 1 {
-                if args[0] is .Pos(e0) {
+        if nargs_call == 2 {
+            if args[0] is .Pos(e0) {
+                if args[1] is .Pos(e1) {
                     let k = eval_expr(prog, mut vm, env, e0)?
+                    let dflt = eval_expr(prog, mut vm, env, e1)?
                     match dict_get_with_key(prog, mut vm, did, k)? {
                         .Some(v) => return v,
-                        .None => return .None,
-                    }
-                }
-            }
-            if nargs_call == 2 {
-                if args[0] is .Pos(e0) {
-                    if args[1] is .Pos(e1) {
-                        let k = eval_expr(prog, mut vm, env, e0)?
-                        let dflt = eval_expr(prog, mut vm, env, e1)?
-                        match dict_get_with_key(prog, mut vm, did, k)? {
-                            .Some(v) => return v,
-                            .None => return dflt,
-                        }
+                        .None => return dflt,
                     }
                 }
             }
         }
-        if o is .Str(sid) && sym_is(vm, name, "isascii") && nargs_call == 0 {
-            return .Bool(str_sid_ascii(mut vm, sid))
+    }
+    if o is .Str(sid) && sym_is(vm, name, "isascii") && nargs_call == 0 {
+        return .Bool(str_sid_ascii(mut vm, sid))
+    }
+    if o is .Str(sid) && sym_is(vm, name, "split") && nargs_call == 1 {
+        if args[0] is .Pos(e0) {
+            let a0 = eval_expr(prog, mut vm, env, e0)?
+            if a0 is .Str(pid) {
+                if split_ascii_sep(prog, mut vm, sid, pid) is .Some(v) { return v }
+            }
+            let callee = get_attr(prog, mut vm, o, name)?
+            let pos: Vec<Value> = [a0]
+            return call_value(prog, mut vm, callee, move pos, Vec.new())?
         }
-        if o is .Str(sid) && sym_is(vm, name, "split") && nargs_call == 1 {
+    }
+    if o is .Str(sid) && sym_is(vm, name, "join") && nargs_call == 1 {
+        if args[0] is .Pos(e0) {
+            let a0 = eval_expr(prog, mut vm, env, e0)?
+            if a0 is .List(lid) {
+                if join_list_fast(mut vm, sid, lid) is .Some(v) { return v }
+            }
+            let callee = get_attr(prog, mut vm, o, name)?
+            let pos: Vec<Value> = [a0]
+            return call_value(prog, mut vm, callee, move pos, Vec.new())?
+        }
+    }
+    if o is .Str(sid) && (sym_is(vm, name, "startswith") || sym_is(vm, name, "endswith")) {
+        if nargs_call == 1 {
             if args[0] is .Pos(e0) {
                 let a0 = eval_expr(prog, mut vm, env, e0)?
-                if a0 is .Str(pid) {
-                    if split_ascii_sep(prog, mut vm, sid, pid) is .Some(v) { return v }
+                if a0 is .Str(pid) && str_sid_ascii(mut vm, sid) && str_sid_ascii(mut vm, pid) {
+                    let n = vm.str_charlens[sid.to_u64()]
+                    let plen = vm.strings[pid.to_u64()].len()
+                    if plen > n { return .Bool(false) }
+                    let ok = if sym_is(vm, name, "startswith") {
+                        let v: view str = vm.strings[sid.to_u64()][0..plen]
+                        let pv: view str = vm.strings[pid.to_u64()]
+                        v == pv
+                    } else {
+                        let v: view str = vm.strings[sid.to_u64()][n - plen..n]
+                        let pv: view str = vm.strings[pid.to_u64()]
+                        v == pv
+                    }
+                    return .Bool(ok)
                 }
                 let callee = get_attr(prog, mut vm, o, name)?
                 let pos: Vec<Value> = [a0]
                 return call_value(prog, mut vm, callee, move pos, Vec.new())?
             }
         }
-        if o is .Str(sid) && sym_is(vm, name, "join") && nargs_call == 1 {
+        if nargs_call == 2 {
             if args[0] is .Pos(e0) {
-                let a0 = eval_expr(prog, mut vm, env, e0)?
-                if a0 is .List(lid) {
-                    if join_list_fast(mut vm, sid, lid) is .Some(v) { return v }
-                }
-                let callee = get_attr(prog, mut vm, o, name)?
-                let pos: Vec<Value> = [a0]
-                return call_value(prog, mut vm, callee, move pos, Vec.new())?
-            }
-        }
-        if o is .Str(sid) && (sym_is(vm, name, "startswith") || sym_is(vm, name, "endswith")) {
-            if nargs_call == 1 {
-                if args[0] is .Pos(e0) {
+                if args[1] is .Pos(e1) {
                     let a0 = eval_expr(prog, mut vm, env, e0)?
-                    if a0 is .Str(pid) && str_sid_ascii(mut vm, sid) && str_sid_ascii(mut vm, pid) {
+                    let a1 = eval_expr(prog, mut vm, env, e1)?
+                    if a0 is .Str(pid) && a1 is .Int(start_i) && str_sid_ascii(mut vm, sid) && str_sid_ascii(mut vm, pid) {
                         let n = vm.str_charlens[sid.to_u64()]
                         let plen = vm.strings[pid.to_u64()].len()
-                        if plen > n { return .Bool(false) }
-                        let ok = if sym_is(vm, name, "startswith") {
-                            let v: view str = vm.strings[sid.to_u64()][0..plen]
-                            let pv: view str = vm.strings[pid.to_u64()]
-                            v == pv
-                        } else {
-                            let v: view str = vm.strings[sid.to_u64()][n - plen..n]
-                            let pv: view str = vm.strings[pid.to_u64()]
-                            v == pv
-                        }
-                        return .Bool(ok)
-                    }
-                    let callee = get_attr(prog, mut vm, o, name)?
-                    let pos: Vec<Value> = [a0]
-                    return call_value(prog, mut vm, callee, move pos, Vec.new())?
-                }
-            }
-            if nargs_call == 2 {
-                if args[0] is .Pos(e0) {
-                    if args[1] is .Pos(e1) {
-                        let a0 = eval_expr(prog, mut vm, env, e0)?
-                        let a1 = eval_expr(prog, mut vm, env, e1)?
-                        if a0 is .Str(pid) && a1 is .Int(start_i) && str_sid_ascii(mut vm, sid) && str_sid_ascii(mut vm, pid) {
-                            let n = vm.str_charlens[sid.to_u64()]
-                            let plen = vm.strings[pid.to_u64()].len()
-                            let mut_st: i64 = start_i
-                            if mut_st < 0 { mut_st += n.to_i64(); if mut_st < 0 { mut_st = 0 } }
-                            if mut_st <= n.to_i64() {
-                                let st = mut_st.to_u64()
-                                if b_ends_name(vm, name) {
-                                    if n - st >= plen {
-                                        let v: view str = vm.strings[sid.to_u64()][n - plen..n]
-                                        let pv: view str = vm.strings[pid.to_u64()]
-                                        return .Bool(v == pv)
-                                    }
-                                    return .Bool(false)
-                                }
-                                if st + plen <= n {
-                                    let v: view str = vm.strings[sid.to_u64()][st..st + plen]
+                        let mut_st: i64 = start_i
+                        if mut_st < 0 { mut_st += n.to_i64(); if mut_st < 0 { mut_st = 0 } }
+                        if mut_st <= n.to_i64() {
+                            let st = mut_st.to_u64()
+                            if b_ends_name(vm, name) {
+                                if n - st >= plen {
+                                    let v: view str = vm.strings[sid.to_u64()][n - plen..n]
                                     let pv: view str = vm.strings[pid.to_u64()]
                                     return .Bool(v == pv)
                                 }
+                                return .Bool(false)
                             }
-                            return .Bool(false)
+                            if st + plen <= n {
+                                let v: view str = vm.strings[sid.to_u64()][st..st + plen]
+                                let pv: view str = vm.strings[pid.to_u64()]
+                                return .Bool(v == pv)
+                            }
                         }
-                        let callee = get_attr(prog, mut vm, o, name)?
-                        let pos: Vec<Value> = [a0, a1]
-                        return call_value(prog, mut vm, callee, move pos, Vec.new())?
+                        return .Bool(false)
                     }
+                    let callee = get_attr(prog, mut vm, o, name)?
+                    let pos: Vec<Value> = [a0, a1]
+                    return call_value(prog, mut vm, callee, move pos, Vec.new())?
                 }
             }
         }
-        if o is .Instance(iid) {
-            if !sym_is(vm, name, "__class__") && !sym_is(vm, name, "__dict__") {
-                let mut_shadow = inst_attr_find(vm, iid, name) is .Some(_)
-                if !mut_shadow {
-                    let cls = inst_class(vm, iid.to_u64())
-                    if lookup_attr_fast_sym(vm, cls, name) is .Some(.Func(fid)) {
-                        if nargs_call == 0 {
-                            return call_function_fast(prog, mut vm, fid, o, .None, .None, .None, 1)?
-                        }
-                        if nargs_call == 1 {
-                            if args[0] is .Pos(e0) {
-                                let a0 = eval_expr(prog, mut vm, env, e0)?
-                                return call_function_fast(prog, mut vm, fid, o, a0, .None, .None, 2)?
-                            }
-                        }
-                        if nargs_call == 2 {
-                            if args[0] is .Pos(e0) {
-                                if args[1] is .Pos(e1) {
-                                    let a0 = eval_expr(prog, mut vm, env, e0)?
-                                    let a1 = eval_expr(prog, mut vm, env, e1)?
-                                    return call_function_fast(prog, mut vm, fid, o, a0, a1, .None, 3)?
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let callee = get_attr(prog, mut vm, o, name)?
-        return eval_call_with_callee(prog, mut vm, env, callee, args)?
     }
-    let callee = eval_expr(prog, mut vm, env, func_e)?
+    if o is .Instance(iid) {
+        if !sym_is(vm, name, "__class__") && !sym_is(vm, name, "__dict__") {
+            let mut_shadow = inst_attr_find(vm, iid, name) is .Some(_)
+            if !mut_shadow {
+                let cls = inst_class(vm, iid.to_u64())
+                if lookup_attr_fast_sym(vm, cls, name) is .Some(.Func(fid)) {
+                    if nargs_call == 0 {
+                        return call_function_fast(prog, mut vm, fid, o, .None, .None, .None, 1)?
+                    }
+                    if nargs_call == 1 {
+                        if args[0] is .Pos(e0) {
+                            let a0 = eval_expr(prog, mut vm, env, e0)?
+                            return call_function_fast(prog, mut vm, fid, o, a0, .None, .None, 2)?
+                        }
+                    }
+                    if nargs_call == 2 {
+                        if args[0] is .Pos(e0) {
+                            if args[1] is .Pos(e1) {
+                                let a0 = eval_expr(prog, mut vm, env, e0)?
+                                let a1 = eval_expr(prog, mut vm, env, e1)?
+                                return call_function_fast(prog, mut vm, fid, o, a0, a1, .None, 3)?
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let callee = get_attr(prog, mut vm, o, name)?
     eval_call_with_callee(prog, mut vm, env, callee, args)?
 }
 
@@ -2959,6 +2995,11 @@ fn eval_call_with_callee(prog: Program, mut vm: Vm, env: u32, callee: Value, arg
             }
         }
     }
+    eval_call_general(prog, mut vm, env, callee, args)?
+}
+
+fn eval_call_general(prog: Program, mut vm: Vm, env: u32, callee: Value, args: Vec<CallArg>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    let nargs_call = args.len()
     if nargs_call == 5 {
         if callee is .Builtin(b5) {
             if b5 == .ReFast {

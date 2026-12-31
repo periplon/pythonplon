@@ -4,6 +4,11 @@ namespace pythonplon.domain
 
 pub const NO_ENV: u32 = std.u32.MAX
 pub const NO_CLASS: u32 = std.u32.MAX
+/// Host-safe ceilings for Python call recursion and expression evaluation so
+/// untrusted recursion raises `RecursionError` instead of overflowing the
+/// native stack (including in unoptimized `--dev` test builds on 8 MiB stacks).
+pub const MAX_RECURSION_LIMIT: u32 = 200
+pub const MAX_EXPR_DEPTH: u32 = 300
 
 @derive(Copy, std.Eq, std.Show)
 pub enum EnvKind {
@@ -282,7 +287,7 @@ pub fn vm_init(prog: Program) -> Vm {
         const_strings: Vec.new(),
         const_bytes: Vec.new(),
         depth: 0,
-        max_depth: 900,
+        max_depth: MAX_RECURSION_LIMIT,
         exc_stack: Vec.new(),
         argv: ["prog"],
         supers: Vec.new(),
@@ -521,7 +526,7 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         const_strings: Vec.new(),
         const_bytes: Vec.new(),
         depth: 0,
-        max_depth: 900,
+        max_depth: MAX_RECURSION_LIMIT,
         exc_stack: Vec.new(),
         argv: Vec.new(),
         supers: Vec.new(),

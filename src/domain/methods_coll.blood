@@ -727,13 +727,50 @@ fn set_method(prog: Program, mut vm: Vm, b: BuiltinId, recv_sid: u32, args: Vec<
     fail make_err(CLS_RUNTIME_ERROR, "set method not implemented")
 }
 
-fn int_from_bytes_impl(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
-    if args.len() < 1 || args.len() > 3 { fail make_err(CLS_TYPE_ERROR, "from_bytes() takes 1 to 3 arguments") }
-    let bid = match byteslike_id(vm, args[0]) {
-        .Some(id) => id,
-        .None => fail make_err(CLS_TYPE_ERROR, "from_bytes() argument must be bytes-like"),
+fn bytes_from_from_bytes_arg(prog: Program, mut vm: Vm, bytes_v: Value) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    if byteslike_id(vm, bytes_v) is .Some(bid) {
+        return vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
     }
-    let raw = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
+    if bytes_v is .Str(_) || bytes_v is .Int(_) || bytes_v is .Big(_) || bytes_v is .Bool(_) {
+        fail make_err(CLS_TYPE_ERROR, "cannot convert '${type_name(vm, bytes_v)}' object to bytes")
+    }
+    let items = collect_iter(prog, mut vm, bytes_v)?
+    let out: Vec<u8> = Vec.with_capacity(items.len())
+    for x in items {
+        let mut_iv = x
+        if !(mut_iv is .Int(_) || mut_iv is .Bool(_) || mut_iv is .Big(_)) {
+            if get_dunder(mut vm, mut_iv, "__index__") is .Some(m) {
+                mut_iv = call_value(prog, mut vm, m, Vec.new(), Vec.new())?
+            }
+        }
+        let n: i64 = match mut_iv {
+            .Int(k) => k,
+            .Bool(b) => if b { 1 } else { 0 },
+            .Big(bid) => {
+                let bv = vm.bigs.get_cloned(bid.to_u64()) ?? big_zero()
+                match big_fits_i64(bv) {
+                    .Some(k) => k,
+                    .None => fail make_err(CLS_VALUE_ERROR, "bytes must be in range(0, 256)"),
+                }
+            }
+            _ => fail make_err(CLS_TYPE_ERROR, "'${type_name(vm, x)}' object cannot be interpreted as an integer"),
+        }
+        if n < 0 || n > 255 { fail make_err(CLS_VALUE_ERROR, "bytes must be in range(0, 256)") }
+        out.push_byte(n.to_u8())
+    }
+    out
+}
+
+fn int_from_bytes_impl(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Threads, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+    if args.len() > 3 { fail make_err(CLS_TYPE_ERROR, "from_bytes() takes 1 to 3 arguments") }
+    let bytes_v = if args.len() >= 1 {
+        args[0]
+    } else if kw_lookup(vm, kwargs, "bytes") is .Some(bv) {
+        bv
+    } else {
+        fail make_err(CLS_TYPE_ERROR, "from_bytes() takes 1 to 3 arguments")
+    }
+    let raw = bytes_from_from_bytes_arg(prog, mut vm, bytes_v)?
     let bo_v = if args.len() >= 2 { args[1] } else { kw_lookup(vm, kwargs, "byteorder") ?? new_str(mut vm, "big") }
     let bo = match bo_v { .Str(sid) => str_content(vm, sid), _ => fail make_err(CLS_TYPE_ERROR, "byteorder must be str") }
     let little = if bo == "little" { true } else if bo == "big" { false } else { fail make_err(CLS_VALUE_ERROR, "byteorder must be either 'little' or 'big'") }
@@ -888,6 +925,7 @@ fn big_method(prog: Program, mut vm: Vm, b: BuiltinId, recv: Value, args: Vec<Va
         return new_tuple(mut vm, move pair)
     }
     if b is .IntToBytes { return int_to_bytes(prog, mut vm, recv, args, kwargs)? }
+    if b is .IntFromBytes { return int_from_bytes_impl(prog, mut vm, args, kwargs)? }
     if b is .IntBitLength { return .Int(big_bit_len(bval).to_i64()) }
     if b is .IntBitCount { return .Int(big_bit_count(bval).to_i64()) }
     fail make_err(CLS_RUNTIME_ERROR, "int method not implemented")
