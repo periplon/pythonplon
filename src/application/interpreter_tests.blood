@@ -693,6 +693,13 @@ for bad_range in [[256], [-1], [10**30]]:
         assert False
     except ValueError:
         pass
+# Windows drive-letter paths stay absolute across repeated abspath/normpath calls
+import _vfs
+_bs = chr(92)
+_win_p = "D:" + _bs + "a" + _bs + "_temp" + _bs + "probe.txt"
+assert _vfs.abspath(_win_p) == "D:/a/_temp/probe.txt"
+assert _vfs.abspath(_vfs.abspath(_win_p)) == "D:/a/_temp/probe.txt"
+assert _vfs.normpath("D:" + _bs + "a" + _bs + "b" + _bs + ".." + _bs + "c") == "D:/a/c"
 # Nested tuple isinstance depth cap
 t = (int,)
 for _ in range(150):

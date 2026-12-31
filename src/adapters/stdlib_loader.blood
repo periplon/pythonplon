@@ -10,7 +10,8 @@ const MAX_TOTAL_MODULE_BYTES: u64 = 33_554_432
 
 fn join_path(a: str, b: str) -> str {
     if a.len() == 0 { return b.clone() }
-    if a.byte(a.len() - 1) == 47 { return "${a}${b}" }
+    let last = a.byte(a.len() - 1)
+    if last == 47 || last == 92 { return "${a}${b}" }
     "${a}/${b}"
 }
 
@@ -32,7 +33,13 @@ priv fn path_within_root(resolved_root: str, resolved_file: str) -> bool {
     if resolved_file == resolved_root { return true }
     if resolved_root == "/" { return resolved_file.starts_with("/") }
     if !resolved_file.starts_with(resolved_root) { return false }
-    resolved_file.len() > resolved_root.len() && resolved_file.byte(resolved_root.len()) == 47
+    let root_last = resolved_root.byte(resolved_root.len() - 1)
+    if root_last == 47 || root_last == 92 {
+        return resolved_file.len() > resolved_root.len()
+    }
+    if resolved_file.len() <= resolved_root.len() { return false }
+    let sep = resolved_file.byte(resolved_root.len())
+    sep == 47 || sep == 92
 }
 
 priv fn probe_module_path(root: str, candidate: str) -> bool needs { std.sys.Fs, pythonplon.ports.HostGuard } {

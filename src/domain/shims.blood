@@ -4497,18 +4497,22 @@ def as_path(p):
         return p.__fspath__()
     return p
 
+_BS = chr(92)
+_UNC = _BS + _BS
+
+def _is_win_drive(p):
+    return len(p) >= 2 and p[1] == ":" and (("A" <= p[0] <= "Z") or ("a" <= p[0] <= "z"))
+
+def _is_abs_path(p):
+    return p.startswith("/") or _is_win_drive(p) or p.startswith(_UNC)
+
 def join2(a, b):
-    if a == "" or a.endswith("/"):
+    if a == "" or a.endswith("/") or a.endswith(_BS):
         return a + b
     return a + "/" + b
 
-def normpath(p):
-    if p == "":
-        return "."
-    initial_slashes = p.startswith("/")
-    if initial_slashes and p.startswith("//") and not p.startswith("///"):
-        initial_slashes = 2
-    parts = p.split("/")
+def _norm_segments(rest, is_abs):
+    parts = rest.split("/")
     out = []
     for part in parts:
         if part == "" or part == ".":
@@ -4516,11 +4520,31 @@ def normpath(p):
         if part == "..":
             if len(out) > 0 and out[len(out) - 1] != "..":
                 out.pop()
-            elif not initial_slashes:
+            elif not is_abs:
                 out.append("..")
         else:
             out.append(part)
-    res = "/".join(out)
+    return "/".join(out)
+
+def normpath(p):
+    if p == "":
+        return "."
+    if _is_win_drive(p):
+        drive = p[:2]
+        rest = p[2:].replace(_BS, "/")
+        has_sep = rest.startswith("/")
+        res = _norm_segments(rest, has_sep)
+        if has_sep:
+            return drive + "/" + res
+        if res == "":
+            return drive + "."
+        return drive + res
+    if p.startswith(_UNC):
+        return p
+    initial_slashes = p.startswith("/")
+    if initial_slashes and p.startswith("//") and not p.startswith("///"):
+        initial_slashes = 2
+    res = _norm_segments(p, bool(initial_slashes))
     if initial_slashes:
         return "/" * initial_slashes + res
     if res == "":
@@ -4529,7 +4553,7 @@ def normpath(p):
 
 def abspath(p):
     p = as_path(p)
-    if p.startswith("/"):
+    if _is_abs_path(p):
         return normpath(p)
     return normpath(join2(cwd[0], p))
 

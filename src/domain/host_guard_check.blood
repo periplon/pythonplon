@@ -49,27 +49,93 @@ pub fn guard_io_denial(channel: str, op: str, target: str) -> Option<std.sys.IoE
     }
 }
 
+priv fn is_path_sep(b: u8) -> bool {
+    b == 47 || b == 92
+}
+
+priv fn is_win_drive(p: str) -> bool {
+    if p.len() < 2 || p.byte(1) != 58 { return false }
+    let c = p.byte(0)
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+}
+
+priv fn is_abs_path(p: str) -> bool {
+    if p.len() == 0 { return false }
+    is_path_sep(p.byte(0)) || is_win_drive(p)
+}
+
+priv fn is_root_path(p: str) -> bool {
+    if p == "/" || p == "\\" { return true }
+    is_win_drive(p) && (p.len() == 2 || (p.len() == 3 && is_path_sep(p.byte(2))))
+}
+
+priv fn path_join_sep(base: str, leaf: str) -> str {
+    if base.len() == 0 { return leaf.clone() }
+    if is_path_sep(base.byte(base.len() - 1)) { return "${base}${leaf}" }
+    "${base}/${leaf}"
+}
+
 priv fn path_split_last(p: str) -> (str, str) {
+    let min_end: u64 = if is_win_drive(p) && p.len() >= 3 && is_path_sep(p.byte(2)) { 3 } else { 1 }
     let end = p.len()
-    while end > 1 && p.byte(end - 1) == 47 { end -= 1 }
+    while end > min_end && is_path_sep(p.byte(end - 1)) { end -= 1 }
     let trimmed: view str = p[0..end]
     let ts = trimmed.to_owned()
-    let slash = ts.rfind("/") ?? std.u64.MAX
-    if slash == std.u64.MAX {
+    let last_sep: u64 = std.u64.MAX
+    let mut_i: u64 = ts.len()
+    while mut_i > 0 {
+        mut_i -= 1
+        if is_path_sep(ts.byte(mut_i)) {
+            last_sep = mut_i
+            break
+        }
+    }
+    if last_sep == std.u64.MAX {
         return (".", ts)
     }
-    if slash == 0 {
+    if last_sep == 0 {
         let leaf: view str = ts[1..ts.len()]
         return ("/", leaf.to_owned())
     }
-    let parent: view str = ts[0..slash]
-    let leaf: view str = ts[slash + 1..ts.len()]
+    if is_win_drive(ts) && last_sep == 2 {
+        let root: view str = ts[0..3]
+        let leaf: view str = ts[3..ts.len()]
+        return (root.to_owned(), leaf.to_owned())
+    }
+    let parent: view str = ts[0..last_sep]
+    let leaf: view str = ts[last_sep + 1..ts.len()]
     (parent.to_owned(), leaf.to_owned())
 }
 
 priv fn lexical_normalize(p: str) -> str {
-    let is_abs = p.len() > 0 && p.byte(0) == 47
-    let parts = p.split("/")
+    let normalized_seps = p.replace("\\", "/")
+    if is_win_drive(normalized_seps) {
+        let drv_v: view str = normalized_seps[0..2]
+        let drv = drv_v.to_owned()
+        let rest_v: view str = normalized_seps[2..normalized_seps.len()]
+        let rest = rest_v.to_owned()
+        let has_sep = rest.len() > 0 && rest.byte(0) == 47
+        let parts = rest.split("/")
+        let stack: Vec<str> = Vec.new()
+        for seg in parts {
+            if seg.len() == 0 || seg == "." { continue }
+            if seg == ".." {
+                if stack.len() > 0 && stack[stack.len() - 1] != ".." {
+                    stack.truncate(stack.len() - 1)
+                } else if !has_sep {
+                    stack.push("..")
+                }
+            } else {
+                stack.push(seg.clone())
+            }
+        }
+        let joined = std.text.join(stack, "/")
+        if has_sep { return "${drv}/${joined}" }
+        if joined.len() == 0 { return "${drv}." }
+        return "${drv}${joined}"
+    }
+    let is_abs = normalized_seps.len() > 0 && normalized_seps.byte(0) == 47
+    let parts = normalized_seps.split("/")
     let stack: Vec<str> = Vec.new()
     for seg in parts {
         if seg.len() == 0 || seg == "." { continue }
@@ -105,9 +171,9 @@ pub fn resolve_canonical_for_guard(path: str) -> str needs { std.sys.Fs } {
             return lexical_normalize(r)
         }
         // Make relative paths absolute against resolved CWD before walking up.
-        let abs_cur = if mut_cur.len() == 0 || mut_cur.byte(0) != 47 {
+        let abs_cur = if !is_abs_path(mut_cur) {
             let cwd: str = try { std.sys.Fs.resolve(".")? } catch { std.sys.IoError { .. } => "." }
-            if mut_cur.len() == 0 { cwd } else if cwd == "/" { "/${mut_cur}" } else { "${cwd}/${mut_cur}" }
+            if mut_cur.len() == 0 { cwd } else { path_join_sep(cwd, mut_cur) }
         } else {
             mut_cur.clone()
         }
@@ -119,12 +185,10 @@ pub fn resolve_canonical_for_guard(path: str) -> str needs { std.sys.Fs } {
         }
         if link_target is .Some(lt) {
             let (parent_dir, _leaf) = path_split_last(abs_cur)
-            if lt.len() > 0 && lt.byte(0) == 47 {
+            if is_abs_path(lt) {
                 mut_cur = lt
-            } else if parent_dir == "/" {
-                mut_cur = "/${lt}"
             } else {
-                mut_cur = "${parent_dir}/${lt}"
+                mut_cur = path_join_sep(parent_dir, lt)
             }
             hops += 1
             continue
@@ -135,7 +199,7 @@ pub fn resolve_canonical_for_guard(path: str) -> str needs { std.sys.Fs } {
         let walk = norm.clone()
         let resolved_base = ""
         let depth: u32 = 0
-        while walk.len() > 0 && walk != "/" && depth < 128 {
+        while walk.len() > 0 && !is_root_path(walk) && depth < 128 {
             let (pdir, leaf) = path_split_last(walk)
             tail.push(leaf)
             let anc: Option<str> = try {
@@ -161,11 +225,7 @@ pub fn resolve_canonical_for_guard(path: str) -> str needs { std.sys.Fs } {
         while ti > 0 {
             ti -= 1
             let seg = tail[ti]
-            if rebuilt == "/" {
-                rebuilt = "/${seg}"
-            } else {
-                rebuilt = "${rebuilt}/${seg}"
-            }
+            rebuilt = path_join_sep(rebuilt, seg)
             let seg_link: Option<str> = try {
                 .Some(std.sys.Fs.read_link(rebuilt)?)
             } catch {
@@ -173,16 +233,14 @@ pub fn resolve_canonical_for_guard(path: str) -> str needs { std.sys.Fs } {
             }
             if seg_link is .Some(lt2) {
                 let (pdir2, _l2) = path_split_last(rebuilt)
-                let next_p = if lt2.len() > 0 && lt2.byte(0) == 47 {
+                let next_p = if is_abs_path(lt2) {
                     lt2
-                } else if pdir2 == "/" {
-                    "/${lt2}"
                 } else {
-                    "${pdir2}/${lt2}"
+                    path_join_sep(pdir2, lt2)
                 }
                 while ti > 0 {
                     ti -= 1
-                    next_p = "${next_p}/${tail[ti]}"
+                    next_p = path_join_sep(next_p, tail[ti])
                 }
                 mut_cur = next_p
                 hops += 1
