@@ -157,9 +157,6 @@ pub fn host_thread_yield(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
     vm.exc_stack = saved_exc
     vm.cur_dyn_prog = saved_dp
     vm.filename = saved_fn
-    if vm.limit_hit {
-        fail make_err(CLS_TIMEOUT_ERROR, "execution limit exceeded")
-    }
     if mut_timed_out || (deadline > 0 && std.perf.now_ns().to_i64() > deadline) {
         vm.limit_hit = true
         fail make_err(CLS_TIMEOUT_ERROR, "execution timed out")
@@ -176,6 +173,13 @@ pub fn host_thread_yield(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Ve
             vm.limit_hit = true
             fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
         }
+    }
+    if max_steps > 0 && vm.steps > max_steps {
+        vm.limit_hit = true
+        fail make_err(CLS_TIMEOUT_ERROR, "execution step budget exceeded")
+    }
+    if vm.limit_hit {
+        fail make_err(CLS_TIMEOUT_ERROR, "execution limit exceeded")
     }
     Value.None
 }

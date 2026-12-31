@@ -146,22 +146,42 @@ if [[ "${probe_v}" == "1" && "${probe_only}" == "1" ]]; then
   exec "${CLANG}" "$@"
 fi
 if [[ "${compile}" == "1" ]]; then
-  exec "${CLANG}" "$@" "${COMPILE_FLAGS[@]}"
+  before=()
+  after=()
+  seen_dd=0
+  for a in "$@"; do
+    if [[ "${seen_dd}" == "0" && "${a}" == "--" ]]; then
+      seen_dd=1
+      after+=("${a}")
+    elif [[ "${seen_dd}" == "1" ]]; then
+      after+=("${a}")
+    else
+      before+=("${a}")
+    fi
+  done
+  exec "${CLANG}" ${before[@]+"${before[@]}"} ${COMPILE_FLAGS[@]+"${COMPILE_FLAGS[@]}"} ${after[@]+"${after[@]}"}
 fi
-filtered=()
+before=()
+after=()
+seen_dd=0
 skip_ld_val=0
 for a in "$@"; do
   if [[ "${skip_ld_val}" == "1" ]]; then
     skip_ld_val=0
     continue
   fi
+  if [[ "${seen_dd}" == "1" ]]; then
+    after+=("${a}")
+    continue
+  fi
   case "${a}" in
+    --) seen_dd=1; after+=("${a}") ;;
     -fuse-ld=*|--ld-path=*) ;;
     --ld-path) skip_ld_val=1 ;;
-    *) filtered+=("${a}") ;;
+    *) before+=("${a}") ;;
   esac
 done
-exec "${CLANG}" "--ld-path=${LLD}" "${LINK_FLAGS[@]}" "${filtered[@]}" -Wl,-z,nopack-relative-relocs
+exec "${CLANG}" "--ld-path=${LLD}" ${LINK_FLAGS[@]+"${LINK_FLAGS[@]}"} ${before[@]+"${before[@]}"} -Wl,-z,nopack-relative-relocs ${after[@]+"${after[@]}"}
 EOF
   } > "${shim_path}"
   chmod 0755 "${shim_path}"
