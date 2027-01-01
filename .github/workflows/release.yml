@@ -199,7 +199,7 @@ jobs:
             -w /work \
             -e "VERSION=${VERSION}" \
             -e "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}" \
-            -e "BLOOD_CLANG=clang-16" \
+            -e "BLOOD_CLANG=clang-19" \
             -e "HOST_UID=${host_uid}" \
             -e "HOST_GID=${host_gid}" \
             "${bookworm_image}" \
@@ -209,7 +209,7 @@ jobs:
               trap '\''if [[ -e dist ]]; then chown -R "${HOST_UID}:${HOST_GID}" dist; fi'\'' EXIT
               apt-get update -q
               apt-get install -yq --no-install-recommends \
-                clang-16 lld-16 llvm-16 binutils binutils-aarch64-linux-gnu \
+                clang-19 lld-19 llvm-19 binutils binutils-aarch64-linux-gnu \
                 gcc-aarch64-linux-gnu libc6-arm64-cross libc6-dev-arm64-cross \
                 linux-libc-dev-arm64-cross qemu-user python3
               bash scripts/build-linux.sh all "${VERSION}" dist

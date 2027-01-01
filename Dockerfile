@@ -51,7 +51,7 @@ RUN mkdir -m 0755 -p /stdlib/python3.9 /rootfs/work && \
     install -D -m 0644 /stdlib/python3.9/LICENSE.txt /rootfs/usr/share/licenses/python3.9/LICENSE.txt
 
 # ------------------------------------------------------------------------------
-# Stage 1: Native Source Builder (Debian 12 Bookworm / glibc 2.36 / Clang 16)
+# Stage 1: Native Source Builder (Debian 12 Bookworm / glibc 2.36 / Clang 19)
 # Pruned completely by BuildKit when building `--target *-prebuilt`.
 # ------------------------------------------------------------------------------
 FROM debian-base AS builder
@@ -68,16 +68,16 @@ RUN --mount=type=cache,id=apt-cache-${TARGETARCH},target=/var/cache/apt,sharing=
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       binutils \
       ca-certificates \
-      clang-16 \
+      clang-19 \
       curl \
       libc6-dev \
-      lld-16 \
-      llvm-16 && \
-    ln -sf /usr/bin/clang-16 /usr/local/bin/clang && \
-    ln -sf /usr/bin/ld.lld-16 /usr/local/bin/ld.lld && \
-    ln -sf /usr/bin/llvm-strip-16 /usr/local/bin/llvm-strip
+      lld-19 \
+      llvm-19 && \
+    ln -sf /usr/bin/clang-19 /usr/local/bin/clang && \
+    ln -sf /usr/bin/ld.lld-19 /usr/local/bin/ld.lld && \
+    ln -sf /usr/bin/llvm-strip-19 /usr/local/bin/llvm-strip
 
-ENV BLOOD_CC=clang-16 \
+ENV BLOOD_CC=clang-19 \
     BLOOD_CPU=${BLOOD_CPU} \
     BLOOD_DIRECT_LD=0 \
     BLOOD_NO_RELR=1 \

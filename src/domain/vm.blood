@@ -222,7 +222,7 @@ pub struct Vm {
     deadline_ns: i64
     limit_hit: bool
     guard_channel: str
-    net_fds: Vec<Option<i32>>
+    net_fds: Vec<Option<std.os.Fd>>
     thread_holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>
     thread_registry: std.sync.Shared<std.sync.Mutex<Vec<std.sys.Thread<u64>>>>
     env_vars: Vec<(str, str)>
@@ -332,7 +332,7 @@ pub fn vm_init(prog: Program) -> Vm {
         poll_ticks: 0,
         capture_stdin: "",
         guard_channel: "",
-        net_fds: Vec.new(),
+        net_fds: Vec.new_linear(),
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -373,6 +373,15 @@ pub fn vm_init(prog: Program) -> Vm {
 
 
 
+fn drop_net_fds_raw(move fds: Vec<Option<std.os.Fd>>) {
+    std.Vec.drain_with(move fds, { move opt =>
+        match move opt {
+            .Some(fd) => { let _ = std.os.into_raw(move fd) }
+            .None => {}
+        }
+    })
+}
+
 fn drop_vm_opt(move opt: Option<Vm>) {
     match opt {
         .Some(v) => drop_vm(move v),
@@ -381,6 +390,7 @@ fn drop_vm_opt(move opt: Option<Vm>) {
 }
 
 fn drop_vm(move vm: Vm) {
+    drop_net_fds_raw(move vm.net_fds)
     io_drop_vm_io(vm.io)
     std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
@@ -480,7 +490,7 @@ pub fn vm_clone(vm: Vm) -> Vm {
         poll_ticks: vm.poll_ticks,
         capture_stdin: vm.capture_stdin.clone(),
         guard_channel: vm.guard_channel.clone(),
-        net_fds: Vec.new(),
+        net_fds: Vec.new_linear(),
     }
     std.sync.Shared.release_mutex_with(move holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move registry, drop_thread_vec)
@@ -571,11 +581,12 @@ pub fn vm_placeholder(vm: Vm) -> Vm {
         poll_ticks: vm.poll_ticks,
         capture_stdin: "",
         guard_channel: "",
-        net_fds: Vec.new(),
+        net_fds: Vec.new_linear(),
     }
 }
 
 pub fn vm_dispose_placeholder(move vm: Vm) {
+    drop_net_fds_raw(move vm.net_fds)
     io_drop_vm_io(vm.io)
     std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
@@ -591,19 +602,18 @@ pub fn vm_take_blocking(holder: std.sync.Shared<std.sync.Mutex<Option<Vm>>>) -> 
     }
 }
 
-fn close_vm_net_fds(mut vm: Vm) needs { std.sys.Net } {
-    for i in 0..vm.net_fds.len() {
-        if vm.net_fds[i] is .Some(raw) {
-            vm.net_fds[i] = .None
-            let fd = std.os.from_raw(raw)
-            std.sys.Net.close_quiet(move fd)
+fn close_vm_net_fds(move fds: Vec<Option<std.os.Fd>>) needs { std.sys.Net } {
+    std.Vec.drain_with(move fds, { move opt =>
+        match move opt {
+            .Some(fd) => std.sys.Net.close_quiet(move fd)
+            .None => {}
         }
-    }
+    })
 }
 
 pub fn vm_dispose(move vm: Vm) needs { std.sys.Clock, std.sys.Net } {
     if !vm.has_threads {
-        close_vm_net_fds(mut vm)
+        close_vm_net_fds(move vm.net_fds)
         io_drop_vm_io(vm.io)
         std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
         std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
@@ -629,7 +639,7 @@ pub fn vm_dispose(move vm: Vm) needs { std.sys.Clock, std.sys.Net } {
     let back = vm_take_blocking(vm.thread_holder)
     let old = std.mem.replace(mut vm, move back)
     vm_dispose_placeholder(move old)
-    close_vm_net_fds(mut vm)
+    close_vm_net_fds(move vm.net_fds)
     io_drop_vm_io(vm.io)
     std.sync.Shared.release_mutex_with(move vm.thread_holder, drop_vm_opt)
     std.sync.Shared.release_mutex_with(move vm.thread_registry, drop_thread_vec)
