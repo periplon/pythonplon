@@ -26,39 +26,72 @@ fn net_validate_port(port: i64) -> u16 fails { PyErr } {
     port.to_u16()
 }
 
-fn net_register_fd(mut vm: Vm, raw: i32) -> i64 fails { PyErr } {
-    for i in 0..vm.net_fds.len() {
-        if vm.net_fds[i] is .None {
-            vm.net_fds[i] = .Some(raw)
-            return (i + 3).to_i64()
+fn net_drop_opt_fd(move opt: Option<std.os.Fd>) needs { std.sys.Net } {
+    match move opt {
+        .Some(fd) => std.sys.Net.close_quiet(move fd)
+        .None => {}
+    }
+}
+
+fn net_register_fd(mut vm: Vm, move fd: std.os.Fd) -> i64 needs { std.sys.Net } fails { PyErr } {
+    let mut_free: Option<u64> = .None
+    let slots = std.Vec.view_linear(vm.net_fds)
+    for i in 0..slots.len() {
+        if slots[i] is .None {
+            mut_free = .Some(i)
+            break
         }
     }
+    if mut_free is .Some(i) {
+        let last = vm.net_fds.len()
+        std.Vec.push_linear(mut vm.net_fds, .Some(move fd))
+        std.Vec.swap(mut vm.net_fds, i, last)
+        let old = std.Vec.pop_linear(mut vm.net_fds) catch { std.NotFound { .. } => Option<std.os.Fd>.None }
+        net_drop_opt_fd(move old)
+        return (i + 3).to_i64()
+    }
     if vm.net_fds.len() >= MAX_VM_SOCKETS {
+        std.sys.Net.close_quiet(move fd)
         fail make_err(CLS_OS_ERROR, "too many open sockets")
     }
     let idx = vm.net_fds.len()
-    vm.net_fds.push(.Some(raw))
+    std.Vec.push_linear(mut vm.net_fds, .Some(move fd))
     (idx + 3).to_i64()
 }
 
-fn net_lookup_fd(vm: Vm, handle: i64) -> i32 fails { PyErr } {
+fn net_lookup_slot(vm: Vm, handle: i64) -> u64 fails { PyErr } {
     if handle < 3 {
         fail PyErr { cls: CLS_OS_ERROR, msg: "Bad file descriptor", err_no: 9 }
     }
     let idx = (handle - 3).to_u64()
-    if idx >= vm.net_fds.len() {
+    let slots = std.Vec.view_linear(vm.net_fds)
+    if idx >= slots.len() {
         fail PyErr { cls: CLS_OS_ERROR, msg: "Bad file descriptor", err_no: 9 }
     }
-    match vm.net_fds[idx] {
-        .Some(raw) => raw
+    if slots[idx] is .None {
+        fail PyErr { cls: CLS_OS_ERROR, msg: "Bad file descriptor", err_no: 9 }
+    }
+    idx
+}
+
+fn net_take_fd(mut vm: Vm, handle: i64) -> std.os.Fd fails { PyErr } {
+    let idx = net_lookup_slot(vm, handle)?
+    let last = vm.net_fds.len()
+    std.Vec.push_linear(mut vm.net_fds, Option<std.os.Fd>.None)
+    std.Vec.swap(mut vm.net_fds, idx, last)
+    let taken = std.Vec.pop_linear(mut vm.net_fds) catch { std.NotFound { .. } => Option<std.os.Fd>.None }
+    match move taken {
+        .Some(fd) => fd
         .None => fail PyErr { cls: CLS_OS_ERROR, msg: "Bad file descriptor", err_no: 9 }
     }
 }
 
-fn net_take_fd(mut vm: Vm, handle: i64) -> i32 fails { PyErr } {
-    let raw = net_lookup_fd(vm, handle)?
-    vm.net_fds[(handle - 3).to_u64()] = .None
-    raw
+fn net_put_back_fd(mut vm: Vm, idx: u64, move fd: std.os.Fd) needs { std.sys.Net } {
+    let last = vm.net_fds.len()
+    std.Vec.push_linear(mut vm.net_fds, .Some(move fd))
+    std.Vec.swap(mut vm.net_fds, idx, last)
+    let old = std.Vec.pop_linear(mut vm.net_fds) catch { std.NotFound { .. } => Option<std.os.Fd>.None }
+    net_drop_opt_fd(move old)
 }
 
 fn net_restore_blocking(fd: std.os.Fd) needs { std.sys.Net } {
@@ -91,10 +124,10 @@ pub fn host_net_connect(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec
     if guard_denial(vm.guard_channel, "net.connect", socket_addr_text(addr), "connect") is .Some(e) { fail e }
     if vm.interrupts_armed || vm.deadline_ns > 0 {
         let started = std.sys.Net.connect_start(addr) catch { e => fail host_io_error(e) }
-        let raw: i32 = match started {
+        let fd: std.os.Fd = match move started {
             .Connected { fd } => {
                 net_restore_blocking(fd)
-                std.os.into_raw(move fd)
+                move fd
             }
             .InProgress { fd } => {
                 let mut_done = false
@@ -135,27 +168,14 @@ pub fn host_net_connect(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec
                     fail host_io_error(e)
                 }
                 net_restore_blocking(fd)
-                std.os.into_raw(move fd)
+                move fd
             }
         }
-        let handle = net_register_fd(mut vm, raw) catch {
-            e => {
-                let f2 = std.os.from_raw(raw)
-                std.sys.Net.close_quiet(move f2)
-                fail e
-            }
-        }
+        let handle = net_register_fd(mut vm, move fd)?
         return .Int(handle)
     }
     let fd = std.sys.Net.connect(addr, Option.None) catch { e => fail host_io_error(e) }
-    let raw = std.os.into_raw(fd)
-    let handle = net_register_fd(mut vm, raw) catch {
-        e => {
-            let f2 = std.os.from_raw(raw)
-            std.sys.Net.close_quiet(move f2)
-            fail e
-        }
-    }
+    let handle = net_register_fd(mut vm, move fd)?
     .Int(handle)
 }
 
@@ -174,14 +194,7 @@ pub fn host_net_listen(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<
     let opts = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 128, v6_only: Option.None }
     if guard_denial(vm.guard_channel, "net.listen", socket_addr_text(addr), "listen") is .Some(e) { fail e }
     let fd = std.sys.Net.listen(addr, opts) catch { e => fail host_io_error(e) }
-    let raw = std.os.into_raw(fd)
-    let handle = net_register_fd(mut vm, raw) catch {
-        e => {
-            let f2 = std.os.from_raw(raw)
-            std.sys.Net.close_quiet(move f2)
-            fail e
-        }
-    }
+    let handle = net_register_fd(mut vm, move fd)?
     .Int(handle)
 }
 
@@ -191,57 +204,50 @@ pub fn host_net_accept(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<
     need_count("net_accept", args, 1, 1)?
     let handle = net_arg_int(mut vm, args, 0, "net_accept")?
     if guard_denial(vm.guard_channel, "net.accept", "${handle}", "accept") is .Some(e) { fail e }
-    let raw = net_lookup_fd(vm, handle)?
-    let lfd = std.os.from_raw(raw)
+    let idx = net_lookup_slot(vm, handle)?
+    let lfd = net_take_fd(mut vm, handle)?
     if vm.deadline_ns > 0 || vm.interrupts_armed {
-        std.sys.Net.set_nonblocking(lfd, true) catch { e => { let _ = std.os.into_raw(lfd); fail host_io_error(e) } }
+        std.sys.Net.set_nonblocking(lfd, true) catch { e => { net_put_back_fd(mut vm, idx, move lfd); fail host_io_error(e) } }
         loop {
-            let got: Option<i32> = try {
-                let cfd = std.sys.Net.accept_nonblocking(lfd)?
-                Option.Some(std.os.into_raw(cfd))
+            let mut_err: Option<std.sys.IoError> = .None
+            let accepted: Option<std.os.Fd> = try {
+                Option<std.os.Fd>.Some(std.sys.Net.accept_nonblocking(lfd)?)
             } catch {
                 e => {
-                    if e.kind is .WouldBlock { Option.None } else {
-                        net_restore_blocking(lfd)
-                        let _ = std.os.into_raw(lfd)
-                        fail host_io_error(e)
+                    if !(e.kind is .WouldBlock) {
+                        mut_err = .Some(e)
                     }
+                    Option<std.os.Fd>.None
                 }
             }
-            if got is .Some(v) {
+            if mut_err is .Some(e) {
+                net_drop_opt_fd(move accepted)
                 net_restore_blocking(lfd)
-                let cfd = std.os.from_raw(v)
-                net_restore_blocking(cfd)
-                let craw = std.os.into_raw(cfd)
-                let _ = std.os.into_raw(lfd)
-                let ch = net_register_fd(mut vm, craw) catch {
-                    e => {
-                        let f2 = std.os.from_raw(craw)
-                        std.sys.Net.close_quiet(move f2)
-                        fail e
-                    }
+                net_put_back_fd(mut vm, idx, move lfd)
+                fail host_io_error(e)
+            }
+            match move accepted {
+                .Some(cfd) => {
+                    net_restore_blocking(lfd)
+                    net_restore_blocking(cfd)
+                    net_put_back_fd(mut vm, idx, move lfd)
+                    let ch = net_register_fd(mut vm, move cfd)?
+                    return .Int(ch)
                 }
-                return .Int(ch)
+                .None => {}
             }
             net_deadline_wait(mut vm) catch {
                 e => {
                     net_restore_blocking(lfd)
-                    let _ = std.os.into_raw(lfd)
+                    net_put_back_fd(mut vm, idx, move lfd)
                     fail e
                 }
             }
         }
     }
-    let cfd = std.sys.Net.accept(lfd) catch { e => { let _ = std.os.into_raw(lfd); fail host_io_error(e) } }
-    let _ = std.os.into_raw(lfd)
-    let craw = std.os.into_raw(cfd)
-    let ch = net_register_fd(mut vm, craw) catch {
-        e => {
-            let f2 = std.os.from_raw(craw)
-            std.sys.Net.close_quiet(move f2)
-            fail e
-        }
-    }
+    let cfd = std.sys.Net.accept(lfd) catch { e => { net_put_back_fd(mut vm, idx, move lfd); fail host_io_error(e) } }
+    net_put_back_fd(mut vm, idx, move lfd)
+    let ch = net_register_fd(mut vm, move cfd)?
     .Int(ch)
 }
 
@@ -257,10 +263,10 @@ pub fn host_net_send(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     let data = vm.bytes_objs.get_cloned(bid.to_u64()) ?? Vec.new()
     let n = data.len()
     if guard_denial(vm.guard_channel, "net.send", "${handle}", "${n} bytes") is .Some(e) { fail e }
-    let raw = net_lookup_fd(vm, handle)?
-    let fd = std.os.from_raw(raw)
+    let idx = net_lookup_slot(vm, handle)?
+    let fd = net_take_fd(mut vm, handle)?
     if (vm.deadline_ns > 0 || vm.interrupts_armed) && n > 0 {
-        std.sys.Net.set_nonblocking(fd, true) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
+        std.sys.Net.set_nonblocking(fd, true) catch { e => { net_put_back_fd(mut vm, idx, move fd); fail host_io_error(e) } }
         let tx = std.bytes.Bytes.new()
         tx.push_bytes(data)
         let mut_off: u64 = 0
@@ -271,7 +277,7 @@ pub fn host_net_send(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
                 e => {
                     if e.kind is .WouldBlock { Option.None } else {
                         net_restore_blocking(fd)
-                        let _ = std.os.into_raw(fd)
+                        net_put_back_fd(mut vm, idx, move fd)
                         fail host_io_error(e)
                     }
                 }
@@ -280,31 +286,31 @@ pub fn host_net_send(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
                 let kk = k
                 if kk == 0 {
                     net_restore_blocking(fd)
-                    let _ = std.os.into_raw(fd)
+                    net_put_back_fd(mut vm, idx, move fd)
                     fail make_err(CLS_OS_ERROR, "send failed")
                 }
                 mut_off += kk
                 if mut_off >= n {
                     net_restore_blocking(fd)
-                    let _ = std.os.into_raw(fd)
+                    net_put_back_fd(mut vm, idx, move fd)
                     return .Int(n.to_i64())
                 }
             }
             net_deadline_wait(mut vm) catch {
                 e => {
                     net_restore_blocking(fd)
-                    let _ = std.os.into_raw(fd)
+                    net_put_back_fd(mut vm, idx, move fd)
                     fail e
                 }
             }
         }
     }
-    std.sys.Net.send(fd, data) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
-    let _ = std.os.into_raw(fd)
+    std.sys.Net.send(fd, data) catch { e => { net_put_back_fd(mut vm, idx, move fd); fail host_io_error(e) } }
+    net_put_back_fd(mut vm, idx, move fd)
     .Int(n.to_i64())
 }
 
-pub fn host_net_recv(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, std.sys.Fs, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
+pub fn host_net_recv(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u32, Value)>) -> Value needs { std.sys.Net, pythonplon.ports.HostGuard, pythonplon.ports.Interrupts, std.sys.Clock } fails { PyErr } {
     let _ = prog
     let _ = kwargs
     need_count("net_recv", args, 2, 2)?
@@ -314,11 +320,11 @@ pub fn host_net_recv(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
     let want_raw = want_i.to_u64()
     let want = if want_raw > MAX_NET_RECV_BYTES { MAX_NET_RECV_BYTES } else { want_raw }
     if guard_denial(vm.guard_channel, "net.recv", "${handle}", "${want} bytes") is .Some(e) { fail e }
-    let raw = net_lookup_fd(vm, handle)?
-    let fd = std.os.from_raw(raw)
+    let idx = net_lookup_slot(vm, handle)?
+    let fd = net_take_fd(mut vm, handle)?
     let init_cap = if want > 65536 { 65536 } else { want }
     if (vm.deadline_ns > 0 || vm.interrupts_armed) && want > 0 {
-        std.sys.Net.set_nonblocking(fd, true) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
+        std.sys.Net.set_nonblocking(fd, true) catch { e => { net_put_back_fd(mut vm, idx, move fd); fail host_io_error(e) } }
         let buf = std.bytes.Bytes.with_capacity(init_cap)
         loop {
             buf.clear()
@@ -328,29 +334,29 @@ pub fn host_net_recv(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(u
                 e => {
                     if e.kind is .WouldBlock { Option.None } else {
                         net_restore_blocking(fd)
-                        let _ = std.os.into_raw(fd)
+                        net_put_back_fd(mut vm, idx, move fd)
                         fail host_io_error(e)
                     }
                 }
             }
             if got_opt is .Some(_) {
                 net_restore_blocking(fd)
-                let _ = std.os.into_raw(fd)
+                net_put_back_fd(mut vm, idx, move fd)
                 let data = std.bytes.Bytes.into_vec(move buf)
                 return new_bytes(mut vm, move data)
             }
             net_deadline_wait(mut vm) catch {
                 e => {
                     net_restore_blocking(fd)
-                    let _ = std.os.into_raw(fd)
+                    net_put_back_fd(mut vm, idx, move fd)
                     fail e
                 }
             }
         }
     }
     let buf = std.bytes.Bytes.with_capacity(init_cap)
-    let got = std.sys.Net.recv_upto(fd, mut buf, want) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
-    let _ = std.os.into_raw(fd)
+    let got = std.sys.Net.recv_upto(fd, mut buf, want) catch { e => { net_put_back_fd(mut vm, idx, move fd); fail host_io_error(e) } }
+    net_put_back_fd(mut vm, idx, move fd)
     let _ = got
     let data = std.bytes.Bytes.into_vec(move buf)
     new_bytes(mut vm, move data)
@@ -362,8 +368,7 @@ pub fn host_net_close(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: Vec<(
     need_count("net_close", args, 1, 1)?
     let handle = net_arg_int(mut vm, args, 0, "net_close")?
     if guard_denial(vm.guard_channel, "net.close", "${handle}", "close") is .Some(e) { fail e }
-    let raw = net_take_fd(mut vm, handle)?
-    let fd = std.os.from_raw(raw)
+    let fd = net_take_fd(mut vm, handle)?
     std.sys.Net.close(move fd) catch { e => fail host_io_error(e) }
     .None
 }
@@ -374,10 +379,10 @@ pub fn host_net_local_port(prog: Program, mut vm: Vm, args: Vec<Value>, kwargs: 
     need_count("net_local_port", args, 1, 1)?
     let handle = net_arg_int(mut vm, args, 0, "net_local_port")?
     if guard_denial(vm.guard_channel, "net.local_port", "${handle}", "local_port") is .Some(e) { fail e }
-    let raw = net_lookup_fd(vm, handle)?
-    let fd = std.os.from_raw(raw)
-    let p = std.sys.Net.local_port(fd) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
-    let _ = std.os.into_raw(fd)
+    let idx = net_lookup_slot(vm, handle)?
+    let fd = net_take_fd(mut vm, handle)?
+    let p = std.sys.Net.local_port(fd) catch { e => { net_put_back_fd(mut vm, idx, move fd); fail host_io_error(e) } }
+    net_put_back_fd(mut vm, idx, move fd)
     .Int(p.to_i64())
 }
 
@@ -387,24 +392,17 @@ pub fn host_net_accept_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwa
     need_count("net_accept_nonblock", args, 1, 1)?
     let handle = net_arg_int(mut vm, args, 0, "net_accept_nonblock")?
     if guard_denial(vm.guard_channel, "net.accept", "${handle}", "accept_nonblocking") is .Some(e) { fail e }
-    let raw = net_lookup_fd(vm, handle)?
-    let lfd = std.os.from_raw(raw)
-    let res: Option<i32> = try {
-        let cfd = std.sys.Net.accept_nonblocking(lfd)?
-        Option.Some(std.os.into_raw(cfd))
+    let idx = net_lookup_slot(vm, handle)?
+    let lfd = net_take_fd(mut vm, handle)?
+    let res: Option<std.os.Fd> = try {
+        Option<std.os.Fd>.Some(std.sys.Net.accept_nonblocking(lfd)?)
     } catch {
-        std.sys.IoError { .. } => Option.None
+        std.sys.IoError { .. } => Option<std.os.Fd>.None
     }
-    let _ = std.os.into_raw(lfd)
-    match res {
-        .Some(v) => {
-            let ch = net_register_fd(mut vm, v) catch {
-                e => {
-                    let f2 = std.os.from_raw(v)
-                    std.sys.Net.close_quiet(move f2)
-                    fail e
-                }
-            }
+    net_put_back_fd(mut vm, idx, move lfd)
+    match move res {
+        .Some(cfd) => {
+            let ch = net_register_fd(mut vm, move cfd)?
             .Int(ch)
         }
         .None => .Int(-1)
@@ -418,10 +416,10 @@ pub fn host_net_set_nonblocking(prog: Program, mut vm: Vm, args: Vec<Value>, kwa
     let handle = net_arg_int(mut vm, args, 0, "net_set_nonblocking")?
     let on = as_int(args[1]) ?? 0
     if guard_denial(vm.guard_channel, "net.set_nonblocking", "${handle}", "set_nonblocking") is .Some(e) { fail e }
-    let raw = net_lookup_fd(vm, handle)?
-    let fd = std.os.from_raw(raw)
-    std.sys.Net.set_nonblocking(fd, on != 0) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
-    let _ = std.os.into_raw(fd)
+    let idx = net_lookup_slot(vm, handle)?
+    let fd = net_take_fd(mut vm, handle)?
+    std.sys.Net.set_nonblocking(fd, on != 0) catch { e => { net_put_back_fd(mut vm, idx, move fd); fail host_io_error(e) } }
+    net_put_back_fd(mut vm, idx, move fd)
     Value.None
 }
 
@@ -435,9 +433,9 @@ pub fn host_net_recv_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwarg
     let want_raw = want_i.to_u64()
     let want = if want_raw > MAX_NET_RECV_BYTES { MAX_NET_RECV_BYTES } else { want_raw }
     if guard_denial(vm.guard_channel, "net.recv", "${handle}", "recv_nonblocking") is .Some(e) { fail e }
-    let raw = net_lookup_fd(vm, handle)?
-    let fd = std.os.from_raw(raw)
-    std.sys.Net.set_nonblocking(fd, true) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
+    let idx = net_lookup_slot(vm, handle)?
+    let fd = net_take_fd(mut vm, handle)?
+    std.sys.Net.set_nonblocking(fd, true) catch { e => { net_put_back_fd(mut vm, idx, move fd); fail host_io_error(e) } }
     let init_cap = if want > 65536 { 65536 } else { want }
     let buf = std.bytes.Bytes.with_capacity(init_cap)
     let res: Option<u64> = try {
@@ -446,8 +444,8 @@ pub fn host_net_recv_nonblock(prog: Program, mut vm: Vm, args: Vec<Value>, kwarg
     } catch {
         std.sys.IoError { .. } => Option.None
     }
-    std.sys.Net.set_nonblocking(fd, false) catch { e => { let _ = std.os.into_raw(fd); fail host_io_error(e) } }
-    let _ = std.os.into_raw(fd)
+    std.sys.Net.set_nonblocking(fd, false) catch { e => { net_put_back_fd(mut vm, idx, move fd); fail host_io_error(e) } }
+    net_put_back_fd(mut vm, idx, move fd)
     match res {
         .None => Value.None,
         .Some(_) => {

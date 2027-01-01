@@ -11,27 +11,41 @@ pub enum LineOutcome {
     Fallback
 }
 
-fn term_write(client: pythonplon.domain.IoClient, tty_raw: i32, s: str) needs { std.sys.Fs } {
+enum TermOut {
+    StdErr
+    StdOut
+    Tty { fd: std.os.Fd }
+}
+
+fn close_term_out(move tty_out: TermOut) needs { std.sys.Fs } {
+    match move tty_out {
+        .Tty { fd } => std.sys.Fs.close_quiet(move fd)
+        .StdOut => {}
+        .StdErr => {}
+    }
+}
+
+fn term_write(client: pythonplon.domain.IoClient, tty_out: TermOut, s: str) needs { std.sys.Fs } {
     if s.len() == 0 { return () }
-    if tty_raw == -2 {
-        let rep = pythonplon.domain.io_request(client, .WriteOut, s.clone())
-        let _ = rep
-        return ()
-    }
-    if tty_raw >= 0 {
-        let wfd = std.os.from_raw(tty_raw)
-        let payload = std.bytes.of_str(s)
-        let _ok: bool = try {
-            std.sys.Fs.write_all(wfd, payload)?
-            true
-        } catch {
-            std.sys.IoError { .. } => false
+    match tty_out {
+        .StdOut => {
+            let rep = pythonplon.domain.io_request(client, .WriteOut, s)
+            let _ = rep
         }
-        let _ = std.os.into_raw(move wfd)
-        return ()
+        .Tty { fd } => {
+            let payload = std.bytes.of_str(s)
+            let _ok: bool = try {
+                std.sys.Fs.write_all(fd, payload)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+        }
+        .StdErr => {
+            let rep = pythonplon.domain.io_request(client, .WriteErr, s)
+            let _ = rep
+        }
     }
-    let rep = pythonplon.domain.io_request(client, .WriteErr, s.clone())
-    let _ = rep
 }
 
 fn read_raw_byte(client: pythonplon.domain.IoClient) -> Option<u8> {
@@ -192,7 +206,7 @@ fn render_body(st: pythonplon.domain.EditorState, prompt: str, cont: str) -> str
     out
 }
 
-fn redraw_line(client: pythonplon.domain.IoClient, tty_raw: i32, st: pythonplon.domain.EditorState, prompt: str, cont: str, cols: u64, mut first: bool, mut prev_row: u64, mut prev_col: u64) needs { std.sys.Fs } {
+fn redraw_line(client: pythonplon.domain.IoClient, tty_out: TermOut, st: pythonplon.domain.EditorState, prompt: str, cont: str, cols: u64, mut first: bool, mut prev_row: u64, mut prev_col: u64) needs { std.sys.Fs } {
     let out: str = ""
     if !first {
         out.push("\r")
@@ -208,7 +222,7 @@ fn redraw_line(client: pythonplon.domain.IoClient, tty_raw: i32, st: pythonplon.
     if er > cr { out.push("\x1b[${er - cr}A") }
     out.push("\r")
     if cc > 0 { out.push("\x1b[${cc}C") }
-    term_write(client, tty_raw, out)
+    term_write(client, tty_out, out)
     prev_row = cr
     prev_col = cc
 }
@@ -245,13 +259,13 @@ fn format_completions(items: Vec<str>, cols: u64) -> str {
             out.push("  ")
             line_w += 2
         }
-        out.push(item.clone())
+        out.push(item)
         line_w += w
     }
     out
 }
 
-fn show_completions(client: pythonplon.domain.IoClient, tty_raw: i32, items: Vec<str>, cols: u64, mut first: bool, mut prev_row: u64, mut prev_col: u64) needs { std.sys.Fs } {
+fn show_completions(client: pythonplon.domain.IoClient, tty_out: TermOut, items: Vec<str>, cols: u64, mut first: bool, mut prev_row: u64, mut prev_col: u64) needs { std.sys.Fs } {
     let out: str = ""
     if !first {
         out.push("\r")
@@ -260,14 +274,13 @@ fn show_completions(client: pythonplon.domain.IoClient, tty_raw: i32, items: Vec
     }
     out.push(format_completions(items, cols))
     out.push("\r\n")
-    term_write(client, tty_raw, out)
+    term_write(client, tty_out, out)
     first = true
     prev_row = 0
     prev_col = 0
 }
 
-fn tty_cols() -> u64 needs { std.sys.Tty } {
-    let fd = std.os.from_raw(0)
+fn tty_cols(fd: std.os.Fd) -> u64 needs { std.sys.Tty } {
     let width: u64 = 80
     let _ok: bool = try {
         let ws = std.sys.Tty.winsize(fd)?
@@ -276,16 +289,15 @@ fn tty_cols() -> u64 needs { std.sys.Tty } {
     } catch {
         std.sys.IoError { .. } => false
     }
-    let _ = std.os.into_raw(move fd)
     width
 }
 
-fn editor_raw_loop(client: pythonplon.domain.IoClient, tty_raw: i32, session: pythonplon.app.ReplSession, mut history: pythonplon.domain.History, prompt: str, cont_prompt: str, cols: u64) -> LineOutcome needs { std.sys.Fs } {
+fn editor_raw_loop(client: pythonplon.domain.IoClient, tty_out: TermOut, session: pythonplon.app.ReplSession, mut history: pythonplon.domain.History, prompt: str, cont_prompt: str, cols: u64) -> LineOutcome needs { std.sys.Fs } {
     let st = pythonplon.domain.editor_new()
     let first = true
     let prev_row: u64 = 0
     let prev_col: u64 = 0
-    redraw_line(client, tty_raw, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
+    redraw_line(client, tty_out, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
     while true {
         let kopt = read_key(client)
         if kopt is .None { return LineOutcome.Eof }
@@ -293,51 +305,51 @@ fn editor_raw_loop(client: pythonplon.domain.IoClient, tty_raw: i32, session: py
         let action = pythonplon.domain.editor_apply(mut st, move key)
         match action {
             .Continue => {
-                redraw_line(client, tty_raw, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
+                redraw_line(client, tty_out, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
             }
             .ClearScreen => {
-                term_write(client, tty_raw, "\x1b[2J\x1b[H")
+                term_write(client, tty_out, "\x1b[2J\x1b[H")
                 first = true
                 prev_row = 0
                 prev_col = 0
-                redraw_line(client, tty_raw, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
+                redraw_line(client, tty_out, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
             }
             .MoveUp => {
                 let moved = pythonplon.domain.editor_move_up(mut st)
                 if !moved {
                     let _ = pythonplon.domain.history_prev(mut history, mut st)
                 }
-                redraw_line(client, tty_raw, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
+                redraw_line(client, tty_out, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
             }
             .MoveDown => {
                 let moved = pythonplon.domain.editor_move_down(mut st)
                 if !moved {
                     let _ = pythonplon.domain.history_next(mut history, mut st)
                 }
-                redraw_line(client, tty_raw, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
+                redraw_line(client, tty_out, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
             }
             .Tab => {
-                let (start, items) = pythonplon.app.repl_completions(session, st.buf.clone(), st.cursor)
+                let (start, items) = pythonplon.app.repl_completions(session, st.buf, st.cursor)
                 let n = items.len()
                 if n == 1 {
                     pythonplon.domain.editor_replace_span(mut st, start, st.cursor, items[0].clone())
-                    redraw_line(client, tty_raw, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
+                    redraw_line(client, tty_out, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
                 } else if n > 1 {
-                    let lcp = common_prefix(items.clone())
+                    let lcp = common_prefix(items)
                     let token: str = st.buf[start..st.cursor].clone()
                     if token.len() > 0 && lcp.len() > token.len() && lcp.starts_with(token) {
                         pythonplon.domain.editor_replace_span(mut st, start, st.cursor, lcp)
-                        redraw_line(client, tty_raw, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
+                        redraw_line(client, tty_out, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
                     } else {
-                        show_completions(client, tty_raw, items, cols, mut first, mut prev_row, mut prev_col)
-                        redraw_line(client, tty_raw, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
+                        show_completions(client, tty_out, items, cols, mut first, mut prev_row, mut prev_col)
+                        redraw_line(client, tty_out, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
                     }
                 } else {
-                    redraw_line(client, tty_raw, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
+                    redraw_line(client, tty_out, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
                 }
             }
             .Cancel => {
-                term_write(client, tty_raw, "^C\r\n")
+                term_write(client, tty_out, "^C\r\n")
                 return LineOutcome.Cancel
             }
             .Eof => {
@@ -346,10 +358,10 @@ fn editor_raw_loop(client: pythonplon.domain.IoClient, tty_raw: i32, session: py
             .Submit { text } => {
                 if st.cursor < st.buf.len() {
                     st.cursor = st.buf.len()
-                    redraw_line(client, tty_raw, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
+                    redraw_line(client, tty_out, st, prompt, cont_prompt, cols, mut first, mut prev_row, mut prev_col)
                 }
-                term_write(client, tty_raw, "\r\n")
-                pythonplon.domain.history_add(mut history, text.clone())
+                term_write(client, tty_out, "\r\n")
+                pythonplon.domain.history_add(mut history, text)
                 return LineOutcome.Submit { text }
             }
         }
@@ -357,55 +369,77 @@ fn editor_raw_loop(client: pythonplon.domain.IoClient, tty_raw: i32, session: py
     LineOutcome.Eof
 }
 
-pub fn read_line_editor(client: pythonplon.domain.IoClient, session: pythonplon.app.ReplSession, mut history: pythonplon.domain.History, prompt: str, cont_prompt: str) -> LineOutcome needs { std.sys.Tty, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
-    let tty_raw: i32 = -1
-    if !std.sys.Stdio.is_tty(2) {
-        let opened: Option<std.os.Fd> = try {
-            .Some(std.sys.Fs.open("/dev/tty", std.sys.OpenHow.WriteOnly)?)
+fn open_stdin_tty_fd() -> Option<std.os.Fd> needs { std.sys.Fs } {
+    if std.os.windows() {
+        return try {
+            Option<std.os.Fd>.Some(std.sys.Fs.open("CONIN$", std.sys.OpenHow.ReadWrite)?)
         } catch {
-            std.sys.IoError { .. } => .None
+            std.sys.IoError { .. } => Option<std.os.Fd>.None
         }
-        match opened {
-            .Some(tfd) => { tty_raw = std.os.into_raw(move tfd) }
+    }
+    let fd0: Option<std.os.Fd> = try {
+        Option<std.os.Fd>.Some(std.sys.Fs.open("/dev/fd/0", std.sys.OpenHow.Read)?)
+    } catch {
+        std.sys.IoError { .. } => Option<std.os.Fd>.None
+    }
+    match move fd0 {
+        .Some(fd) => .Some(move fd)
+        .None => try {
+            Option<std.os.Fd>.Some(std.sys.Fs.open("/dev/tty", std.sys.OpenHow.Read)?)
+        } catch {
+            std.sys.IoError { .. } => Option<std.os.Fd>.None
+        }
+    }
+}
+
+pub fn read_line_editor(client: pythonplon.domain.IoClient, session: pythonplon.app.ReplSession, mut history: pythonplon.domain.History, prompt: str, cont_prompt: str) -> LineOutcome needs { std.sys.Tty, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let tty_out: TermOut = if std.sys.Stdio.is_tty(2) {
+        .StdErr
+    } else {
+        let opened: Option<std.os.Fd> = try {
+            Option<std.os.Fd>.Some(std.sys.Fs.open("/dev/tty", std.sys.OpenHow.WriteOnly)?)
+        } catch {
+            std.sys.IoError { .. } => Option<std.os.Fd>.None
+        }
+        match move opened {
+            .Some(tfd) => TermOut.Tty { fd: move tfd }
             .None => {
                 if std.sys.Stdio.is_tty(1) {
-                    tty_raw = -2
+                    TermOut.StdOut
                 } else {
                     return LineOutcome.Fallback
                 }
             }
         }
     }
-    let fd = std.os.from_raw(0)
+    let fd_opt = open_stdin_tty_fd()
+    let .Some(fd) = move fd_opt else {
+        close_term_out(move tty_out)
+        return LineOutcome.Fallback
+    }
     let raw: Option<std.sys.TtyMode> = try {
         .Some(std.sys.Tty.raw_mode(fd)?)
     } catch {
         std.sys.IoError { .. } => .None
     }
     if raw is .None {
-        let _ = std.os.into_raw(move fd)
-        if tty_raw >= 0 {
-            let tfd = std.os.from_raw(tty_raw)
-            std.sys.Fs.close_quiet(move tfd)
-        }
+        std.sys.Fs.close_quiet(move fd)
+        close_term_out(move tty_out)
         return LineOutcome.Fallback
     }
     let saved = raw ?? std.sys.TtyMode { words: [0, 0, 0, 0, 0, 0, 0, 0, 0] }
-    let cols = tty_cols()
-    term_write(client, tty_raw, "\x1b[?2004h")
-    let outcome = editor_raw_loop(client, tty_raw, session, mut history, prompt, cont_prompt, cols)
-    term_write(client, tty_raw, "\x1b[?2004l\x1b[?25h")
+    let cols = tty_cols(fd)
+    term_write(client, tty_out, "\x1b[?2004h")
+    let outcome = editor_raw_loop(client, tty_out, session, mut history, prompt, cont_prompt, cols)
+    term_write(client, tty_out, "\x1b[?2004l\x1b[?25h")
     let restore_err: Option<std.sys.IoError> = try {
         std.sys.Tty.restore(fd, saved)?
         .None
     } catch {
         e => .Some(e)
     }
-    let _ = std.os.into_raw(move fd)
-    if tty_raw >= 0 {
-        let tfd = std.os.from_raw(tty_raw)
-        std.sys.Fs.close_quiet(move tfd)
-    }
+    std.sys.Fs.close_quiet(move fd)
+    close_term_out(move tty_out)
     if restore_err is .Some(e) { fail e }
     outcome
 }

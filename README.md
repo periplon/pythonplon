@@ -182,10 +182,10 @@ rules and key decisions.
 
 ## Development
 
-Requires Blood 0.0.27 (pinned in `package.blood` and `scripts/blood-toolchain.env`) and Clang 16+.
+Requires Blood 0.0.30 (pinned in `package.blood` and `scripts/blood-toolchain.env`) and Clang 16+ (Clang 18+ or Apple Clang 17+ on non-Windows arm64).
 
 ```sh
-blood test                      # Blood unit tests (84 tests across lexer/parser/embedding/REPL/editor/language)
+blood test                      # Blood unit tests (96 tests across lexer/parser/embedding/REPL/editor/language)
 blood check                     # type/ownership/failure checking
 blood lint                      # 0 errors, 0 warnings (advice-only; embedding API exports allowed in blood-lint.json)
 blood build pythonplon.cli.main -o ./pythonplon

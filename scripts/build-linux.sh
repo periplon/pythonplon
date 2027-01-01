@@ -63,14 +63,14 @@ LLD="$(resolve_lld)"
 resolve_strip() {
   local target="$1" c
   if [[ "${target}" == "linux-arm64" ]]; then
-    for c in aarch64-linux-gnu-strip llvm-strip llvm-strip-18 llvm-strip-16; do
+    for c in aarch64-linux-gnu-strip llvm-strip llvm-strip-19 llvm-strip-18 llvm-strip-16; do
       if command -v "${c}" >/dev/null 2>&1; then
         command -v "${c}"
         return 0
       fi
     done
   else
-    for c in llvm-strip llvm-strip-18 llvm-strip-16 strip; do
+    for c in llvm-strip llvm-strip-19 llvm-strip-18 llvm-strip-16 strip; do
       if command -v "${c}" >/dev/null 2>&1; then
         command -v "${c}"
         return 0
